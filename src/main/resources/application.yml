@@ -1,0 +1,43 @@
+spring:
+  application:
+    name: agentscope-platform-java
+  config:
+    import:
+      - optional:file:.env.local[.properties]
+      - optional:file:../AgentScope_project/.env.local[.properties]
+  datasource:
+    url: jdbc:mysql://${TIDB_HOST:127.0.0.1}:${TIDB_PORT:4000}/${TIDB_DATABASE:agentscope_platform}?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${TIDB_USER:agentscope_app}
+    password: ${TIDB_PASSWORD:}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      pool-name: platform-tidb-pool
+      connection-timeout: 5000
+      validation-timeout: 3000
+      maximum-pool-size: 10
+      minimum-idle: 1
+      max-lifetime: 1800000
+  sql:
+    init:
+      mode: never
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+    default-property-inclusion: non_null
+
+server:
+  address: ${APP_HOST:127.0.0.1}
+  port: ${APP_PORT:8000}
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+
+platform:
+  database-name: ${TIDB_DATABASE:agentscope_platform}
+  deepseek-api-key: ${DEEPSEEK_API_KEY:}
