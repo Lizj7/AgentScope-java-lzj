@@ -11,7 +11,22 @@ AgentScope Java 2.0.3。
 - 不包含 Flyway 或 Liquibase；
 - 不启用 Hibernate/JPA DDL；
 - `spring.sql.init.mode=never`；
-- 当前唯一数据库操作是健康检查的 `SELECT 1`。
+- 所有业务数据库操作均为 `SELECT`，不执行 DDL、DML 或数据迁移。
+
+已实现的兼容只读接口：
+
+- `GET /api/v1/health`
+- `GET /api/v1/skills`、`GET /api/v1/skills/{id}`
+- `GET /api/v1/agents`、`GET /api/v1/agents/{id}`
+- `GET /api/v1/mcp-servers`
+- `GET /api/v1/runs`
+- `GET /api/v1/sessions`、`GET /api/v1/sessions/{id}`
+- `GET /api/v1/skill-builder/sessions`
+- `GET /api/v1/skill-builder/sessions/{id}`
+- `GET /api/v1/customer-relations?keyword=...`
+
+列表和详情响应保持原 FastAPI 的 snake_case 字段及 `null` 字段，资源不存在时返回
+`{"detail": "..."}`。阶段 1 不提供任何写接口，也不会接管 Agent 运行流量。
 
 ## 工程结构
 
@@ -22,10 +37,10 @@ AgentScope Java 2.0.3。
 - `config`：Spring Boot 配置映射。
 - `domain`：纯 Java 领域模型和端口。
 - `persistence`：TiDB/MySQL 数据访问适配器。
-- `workflow`：声明式工作流和门禁。
-- `runtime`：AgentScope Java、MCP、SKILL 快照和运行事件适配。
-- `skillbuilder`：对话式 SKILL 创建器。
-- `mcp`：客户关系与风险敞口 MCP 能力。
+- `workflow`：后续阶段的声明式工作流和门禁。
+- `runtime`：后续阶段的 AgentScope Java、MCP、SKILL 快照和运行事件适配。
+- `skillbuilder`：后续阶段的对话式 SKILL 创建器。
+- `mcp`：后续阶段的客户关系与风险敞口 MCP 能力。
 
 ## 本地运行
 

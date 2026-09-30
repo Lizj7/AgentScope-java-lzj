@@ -22,7 +22,6 @@ spring:
       mode: never
   jackson:
     property-naming-strategy: SNAKE_CASE
-    default-property-inclusion: non_null
 
 server:
   address: ${APP_HOST:127.0.0.1}
