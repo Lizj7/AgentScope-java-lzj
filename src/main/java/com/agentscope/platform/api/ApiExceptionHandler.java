@@ -1,11 +1,16 @@
 package com.agentscope.platform.api;
 
 import jakarta.validation.ConstraintViolationException;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
@@ -13,6 +18,13 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 public class ApiExceptionHandler {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ApiExceptionHandler.class);
+
+    @ExceptionHandler(ApiRequestException.class)
+    public ResponseEntity<DetailResponse> handleApiRequestException(
+            ApiRequestException exception) {
+        return ResponseEntity.status(exception.getStatus())
+                .body(new DetailResponse(exception.getDetail()));
+    }
 
     @ExceptionHandler(ResourceNotFoundException.class)
     public ResponseEntity<DetailResponse> handleResourceNotFoundException(
@@ -26,6 +38,28 @@ public class ApiExceptionHandler {
             ConstraintViolationException exception) {
         return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
                 .body(new DetailResponse(exception.getMessage()));
+    }
+
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ResponseEntity<DetailResponse> handleMethodArgumentNotValidException(
+            MethodArgumentNotValidException exception) {
+        List<Map<String, Object>> errors = exception.getBindingResult().getFieldErrors().stream()
+                .map(error -> {
+                    Map<String, Object> detail = new LinkedHashMap<>();
+                    detail.put("type", error.getCode());
+                    detail.put("loc", List.of("body", error.getField()));
+                    detail.put("msg", error.getDefaultMessage());
+                    return detail;
+                })
+                .toList();
+        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
+                .body(new DetailResponse(errors));
+    }
+
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<DetailResponse> handleHttpMessageNotReadableException() {
+        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
+                .body(new DetailResponse("Invalid request body"));
     }
 
     @ExceptionHandler(DataAccessException.class)

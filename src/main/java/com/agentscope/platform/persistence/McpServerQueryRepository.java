@@ -5,6 +5,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -19,6 +20,14 @@ public class McpServerQueryRepository {
             ORDER BY updated_at DESC
             """;
 
+    private static final String SELECT_SERVER = """
+            SELECT id, name, display_name, description, transport, command, args_json,
+                   url, cwd, env_refs_json, header_env_refs_json, tool_allowlist_json,
+                   execution_timeout, status, created_at, updated_at
+            FROM pmg_mcp_server
+            WHERE id = ?
+            """;
+
     private final JdbcTemplate jdbcTemplate;
 
     private final JsonColumnMapper jsonColumnMapper;
@@ -30,6 +39,12 @@ public class McpServerQueryRepository {
 
     public List<McpServerView> findAll() {
         return jdbcTemplate.query(SELECT_SERVERS, this::mapServer);
+    }
+
+    public Optional<McpServerView> findById(String serverId) {
+        return jdbcTemplate.query(SELECT_SERVER, this::mapServer, serverId)
+                .stream()
+                .findFirst();
     }
 
     private McpServerView mapServer(ResultSet resultSet, int rowNumber) throws SQLException {

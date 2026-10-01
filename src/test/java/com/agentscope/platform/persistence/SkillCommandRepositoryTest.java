@@ -1,0 +1,226 @@
+package com.agentscope.platform.persistence;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.agentscope.platform.api.dto.SkillRequests.SkillCreateRequest;
+import com.agentscope.platform.api.dto.SkillRequests.SkillVersionCreateRequest;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import javax.sql.DataSource;
+import org.h2.jdbcx.JdbcDataSource;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+class SkillCommandRepositoryTest {
+
+    private JdbcTemplate jdbcTemplate;
+
+    private SkillCommandRepository repository;
+
+    private TransactionTemplate transactionTemplate;
+
+    private ExecutorService executor;
+
+    @BeforeEach
+    void setUp() {
+        JdbcDataSource dataSource = new JdbcDataSource();
+        dataSource.setURL("jdbc:h2:mem:skill-command;MODE=MySQL;DB_CLOSE_DELAY=-1");
+        jdbcTemplate = new JdbcTemplate(dataSource);
+        createSchema();
+        repository = repository(dataSource);
+        transactionTemplate = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
+        executor = Executors.newFixedThreadPool(2);
+    }
+
+    @AfterEach
+    void tearDown() {
+        executor.shutdownNow();
+        jdbcTemplate.execute("DROP ALL OBJECTS");
+    }
+
+    @Test
+    void shouldNeverModifyAnExistingVersionWhenPublishingANewOne() {
+        String skillId = transactionTemplate.execute(status -> repository.insertSkill(
+                skillRequest(true),
+                List.of()));
+        String originalVersionId = latestVersionId(skillId);
+        jdbcTemplate.update(
+                """
+                        INSERT INTO pmg_skill_asset (
+                            id, skill_version_id, resource_type, relative_path, content,
+                            media_type, size_bytes, checksum
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                "asset-1",
+                originalVersionId,
+                "reference",
+                "references/rules.md",
+                "immutable rules",
+                "text/markdown",
+                15,
+                "checksum");
+
+        String draftVersionId = transactionTemplate.execute(status -> {
+            SkillCommandRepository.SkillIdentity skill = repository.lockSkill(skillId).orElseThrow();
+            return repository.insertVersion(
+                    skill,
+                    new SkillVersionCreateRequest("draft-v2", "draft", false, null),
+                    List.of());
+        });
+
+        assertThat(latestVersionId(skillId)).isEqualTo(originalVersionId);
+        assertThat(versionValue(originalVersionId, "markdown")).isEqualTo("initial-v1");
+        assertThat(versionValue(originalVersionId, "status")).isEqualTo("published");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT content FROM pmg_skill_asset WHERE skill_version_id = ?",
+                String.class,
+                draftVersionId)).isEqualTo("immutable rules");
+
+        String publishedVersionId = transactionTemplate.execute(status -> {
+            SkillCommandRepository.SkillIdentity skill = repository.lockSkill(skillId).orElseThrow();
+            return repository.insertVersion(
+                    skill,
+                    new SkillVersionCreateRequest("published-v3", "publish", true, null),
+                    List.of());
+        });
+
+        assertThat(latestVersionId(skillId)).isEqualTo(publishedVersionId);
+        assertThat(versionValue(originalVersionId, "markdown")).isEqualTo("initial-v1");
+        assertThat(versionValue(originalVersionId, "status")).isEqualTo("published");
+    }
+
+    @Test
+    void shouldSerializeConcurrentVersionNumbersWithARowLock() throws Exception {
+        String skillId = transactionTemplate.execute(status -> repository.insertSkill(
+                skillRequest(false),
+                List.of()));
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+
+        Future<String> first = executor.submit(
+                () -> createConcurrentVersion(skillId, "concurrent-a", ready, start));
+        Future<String> second = executor.submit(
+                () -> createConcurrentVersion(skillId, "concurrent-b", ready, start));
+        ready.await();
+        start.countDown();
+
+        assertThat(List.of(first.get(), second.get())).doesNotHaveDuplicates();
+        assertThat(jdbcTemplate.queryForList(
+                "SELECT version_no FROM pmg_skill_version ORDER BY version_no",
+                Integer.class)).containsExactly(1, 2, 3);
+    }
+
+    private String createConcurrentVersion(
+            String skillId,
+            String markdown,
+            CountDownLatch ready,
+            CountDownLatch start) throws InterruptedException {
+        ready.countDown();
+        start.await();
+        return transactionTemplate.execute(status -> {
+            SkillCommandRepository.SkillIdentity skill = repository.lockSkill(skillId).orElseThrow();
+            return repository.insertVersion(
+                    skill,
+                    new SkillVersionCreateRequest(markdown, "concurrent", false, null),
+                    List.of());
+        });
+    }
+
+    private SkillCommandRepository repository(DataSource dataSource) {
+        return new SkillCommandRepository(
+                new NamedParameterJdbcTemplate(dataSource),
+                new JsonColumnMapper(new ObjectMapper()));
+    }
+
+    private SkillCreateRequest skillRequest(boolean publish) {
+        return new SkillCreateRequest(
+                "test-skill",
+                "Test skill",
+                "description",
+                "capability",
+                "initial-v1",
+                publish,
+                List.of());
+    }
+
+    private String latestVersionId(String skillId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT latest_version_id FROM pmg_skill WHERE id = ?",
+                String.class,
+                skillId);
+    }
+
+    private String versionValue(String versionId, String column) {
+        return jdbcTemplate.queryForObject(
+                "SELECT " + column + " FROM pmg_skill_version WHERE id = ?",
+                String.class,
+                versionId);
+    }
+
+    private void createSchema() {
+        jdbcTemplate.execute("""
+                CREATE TABLE pmg_skill (
+                    id VARCHAR(36) PRIMARY KEY,
+                    name VARCHAR(128) NOT NULL UNIQUE,
+                    display_name VARCHAR(160) NOT NULL,
+                    description CLOB NOT NULL,
+                    skill_type VARCHAR(24) NOT NULL,
+                    status VARCHAR(20) NOT NULL,
+                    latest_version_id VARCHAR(36),
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+                )
+                """);
+        jdbcTemplate.execute("""
+                CREATE TABLE pmg_skill_version (
+                    id VARCHAR(36) PRIMARY KEY,
+                    skill_id VARCHAR(36) NOT NULL,
+                    version_no INT NOT NULL,
+                    markdown CLOB NOT NULL,
+                    checksum VARCHAR(64) NOT NULL,
+                    status VARCHAR(20) NOT NULL,
+                    change_note VARCHAR(500) NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                    UNIQUE (skill_id, version_no)
+                )
+                """);
+        jdbcTemplate.execute("""
+                CREATE TABLE pmg_skill_asset (
+                    id VARCHAR(36) PRIMARY KEY,
+                    skill_version_id VARCHAR(36) NOT NULL,
+                    resource_type VARCHAR(20) NOT NULL,
+                    relative_path VARCHAR(500) NOT NULL,
+                    content CLOB NOT NULL,
+                    media_type VARCHAR(120) NOT NULL,
+                    size_bytes INT NOT NULL,
+                    checksum VARCHAR(64) NOT NULL
+                )
+                """);
+        jdbcTemplate.execute("""
+                CREATE TABLE pmg_mcp_server (
+                    id VARCHAR(36) PRIMARY KEY,
+                    name VARCHAR(128) NOT NULL,
+                    tool_allowlist_json CLOB NOT NULL
+                )
+                """);
+        jdbcTemplate.execute("""
+                CREATE TABLE pmg_skill_mcp_requirement (
+                    id VARCHAR(36) PRIMARY KEY,
+                    skill_id VARCHAR(36) NOT NULL,
+                    mcp_server_id VARCHAR(36) NOT NULL,
+                    required_tools_json CLOB NOT NULL,
+                    required BOOLEAN NOT NULL
+                )
+                """);
+    }
+}

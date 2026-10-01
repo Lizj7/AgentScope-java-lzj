@@ -1,0 +1,259 @@
+package com.agentscope.platform.persistence;
+
+import com.agentscope.platform.api.dto.SkillRequests.SkillCreateRequest;
+import com.agentscope.platform.api.dto.SkillRequests.SkillVersionCreateRequest;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+@Repository
+public class SkillCommandRepository {
+
+    private final NamedParameterJdbcTemplate jdbcTemplate;
+
+    private final JsonColumnMapper jsonColumnMapper;
+
+    public SkillCommandRepository(
+            NamedParameterJdbcTemplate jdbcTemplate,
+            JsonColumnMapper jsonColumnMapper) {
+        this.jdbcTemplate = jdbcTemplate;
+        this.jsonColumnMapper = jsonColumnMapper;
+    }
+
+    public String insertSkill(
+            SkillCreateRequest request,
+            List<McpRequirementSource> requirements) {
+        String skillId = UUID.randomUUID().toString();
+        String versionId = UUID.randomUUID().toString();
+        String state = request.publish() ? "published" : "draft";
+        String insertSkill = """
+                INSERT INTO pmg_skill (
+                    id, name, display_name, description, skill_type, status, latest_version_id
+                ) VALUES (
+                    :id, :name, :displayName, :description, :skillType, :status, :latestVersionId
+                )
+                """;
+        jdbcTemplate.update(insertSkill, new MapSqlParameterSource()
+                .addValue("id", skillId)
+                .addValue("name", request.name())
+                .addValue("displayName", request.displayName())
+                .addValue("description", request.description())
+                .addValue("skillType", request.skillType())
+                .addValue("status", state)
+                .addValue("latestVersionId", request.publish() ? versionId : null));
+        insertVersionRow(
+                versionId,
+                skillId,
+                1,
+                request.markdown(),
+                state,
+                "Initial version");
+        replaceRequirements(skillId, requirements);
+        return skillId;
+    }
+
+    public Optional<SkillIdentity> lockSkill(String skillId) {
+        String sql = """
+                SELECT id, name, skill_type
+                FROM pmg_skill
+                WHERE id = :id
+                FOR UPDATE
+                """;
+        return jdbcTemplate.query(
+                        sql,
+                        Map.of("id", skillId),
+                        (resultSet, rowNumber) -> new SkillIdentity(
+                                resultSet.getString("id"),
+                                resultSet.getString("name"),
+                                resultSet.getString("skill_type")))
+                .stream()
+                .findFirst();
+    }
+
+    public String insertVersion(
+            SkillIdentity skill,
+            SkillVersionCreateRequest request,
+            List<McpRequirementSource> requirements) {
+        int versionNumber = jdbcTemplate.queryForObject(
+                """
+                        SELECT COALESCE(MAX(version_no), 0)
+                        FROM pmg_skill_version
+                        WHERE skill_id = :skillId
+                        """,
+                Map.of("skillId", skill.id()),
+                Integer.class);
+        List<SkillAssetContent> previousAssets = loadLatestAssets(skill.id());
+        String versionId = UUID.randomUUID().toString();
+        String state = request.publish() ? "published" : "draft";
+        insertVersionRow(
+                versionId,
+                skill.id(),
+                versionNumber + 1,
+                request.markdown(),
+                state,
+                request.changeNote());
+        copyAssets(versionId, previousAssets);
+        if (request.mcpServerIds() != null) {
+            replaceRequirements(skill.id(), requirements);
+        }
+        if (request.publish()) {
+            jdbcTemplate.update(
+                    """
+                            UPDATE pmg_skill
+                            SET latest_version_id = :versionId,
+                                status = 'published',
+                                updated_at = CURRENT_TIMESTAMP
+                            WHERE id = :skillId
+                            """,
+                    Map.of("versionId", versionId, "skillId", skill.id()));
+        }
+        return versionId;
+    }
+
+    public List<McpRequirementSource> findMcpServers(List<String> serverIds) {
+        if (serverIds.isEmpty()) {
+            return List.of();
+        }
+        String sql = """
+                SELECT id, name, tool_allowlist_json
+                FROM pmg_mcp_server
+                WHERE id IN (:serverIds)
+                """;
+        return jdbcTemplate.query(
+                sql,
+                new MapSqlParameterSource("serverIds", serverIds),
+                (resultSet, rowNumber) -> new McpRequirementSource(
+                        resultSet.getString("id"),
+                        resultSet.getString("name"),
+                        jsonColumnMapper.stringList(
+                                resultSet.getObject("tool_allowlist_json"))));
+    }
+
+    private void insertVersionRow(
+            String versionId,
+            String skillId,
+            int versionNumber,
+            String markdown,
+            String status,
+            String changeNote) {
+        String sql = """
+                INSERT INTO pmg_skill_version (
+                    id, skill_id, version_no, markdown, checksum, status, change_note
+                ) VALUES (
+                    :id, :skillId, :versionNo, :markdown, :checksum, :status, :changeNote
+                )
+                """;
+        jdbcTemplate.update(sql, new MapSqlParameterSource()
+                .addValue("id", versionId)
+                .addValue("skillId", skillId)
+                .addValue("versionNo", versionNumber)
+                .addValue("markdown", markdown)
+                .addValue("checksum", sha256(markdown))
+                .addValue("status", status)
+                .addValue("changeNote", changeNote));
+    }
+
+    private List<SkillAssetContent> loadLatestAssets(String skillId) {
+        String sql = """
+                SELECT resource_type, relative_path, content, media_type, size_bytes, checksum
+                FROM pmg_skill_asset
+                WHERE skill_version_id = (
+                    SELECT id
+                    FROM pmg_skill_version
+                    WHERE skill_id = :skillId
+                    ORDER BY version_no DESC
+                    LIMIT 1
+                )
+                ORDER BY relative_path
+                """;
+        return jdbcTemplate.query(
+                sql,
+                Map.of("skillId", skillId),
+                (resultSet, rowNumber) -> new SkillAssetContent(
+                        resultSet.getString("resource_type"),
+                        resultSet.getString("relative_path"),
+                        resultSet.getString("content"),
+                        resultSet.getString("media_type"),
+                        resultSet.getInt("size_bytes"),
+                        resultSet.getString("checksum")));
+    }
+
+    private void copyAssets(String versionId, List<SkillAssetContent> assets) {
+        String sql = """
+                INSERT INTO pmg_skill_asset (
+                    id, skill_version_id, resource_type, relative_path, content,
+                    media_type, size_bytes, checksum
+                ) VALUES (
+                    :id, :versionId, :resourceType, :relativePath, :content,
+                    :mediaType, :sizeBytes, :checksum
+                )
+                """;
+        for (SkillAssetContent asset : assets) {
+            jdbcTemplate.update(sql, new MapSqlParameterSource()
+                    .addValue("id", UUID.randomUUID().toString())
+                    .addValue("versionId", versionId)
+                    .addValue("resourceType", asset.resourceType())
+                    .addValue("relativePath", asset.relativePath())
+                    .addValue("content", asset.content())
+                    .addValue("mediaType", asset.mediaType())
+                    .addValue("sizeBytes", asset.sizeBytes())
+                    .addValue("checksum", asset.checksum()));
+        }
+    }
+
+    private void replaceRequirements(
+            String skillId,
+            List<McpRequirementSource> requirements) {
+        jdbcTemplate.update(
+                "DELETE FROM pmg_skill_mcp_requirement WHERE skill_id = :skillId",
+                Map.of("skillId", skillId));
+        String sql = """
+                INSERT INTO pmg_skill_mcp_requirement (
+                    id, skill_id, mcp_server_id, required_tools_json, required
+                ) VALUES (
+                    :id, :skillId, :serverId, :requiredTools, TRUE
+                )
+                """;
+        for (McpRequirementSource requirement : requirements) {
+            jdbcTemplate.update(sql, new MapSqlParameterSource()
+                    .addValue("id", UUID.randomUUID().toString())
+                    .addValue("skillId", skillId)
+                    .addValue("serverId", requirement.id())
+                    .addValue(
+                            "requiredTools",
+                            jsonColumnMapper.toJson(requirement.toolAllowlist())));
+        }
+    }
+
+    private static String sha256(String value) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256 is unavailable", exception);
+        }
+    }
+
+    public record SkillIdentity(String id, String name, String skillType) {
+    }
+
+    public record McpRequirementSource(String id, String name, List<String> toolAllowlist) {
+    }
+
+    private record SkillAssetContent(
+            String resourceType,
+            String relativePath,
+            String content,
+            String mediaType,
+            int sizeBytes,
+            String checksum) {
+    }
+}

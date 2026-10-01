@@ -1,4 +1,4 @@
 package com.agentscope.platform.api;
 
-public record DetailResponse(String detail) {
+public record DetailResponse(Object detail) {
 }

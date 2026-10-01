@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.agentscope.platform.api.dto.AgentViews.AgentView;
+import com.agentscope.platform.application.PlatformCommandService;
 import com.agentscope.platform.application.PlatformQueryService;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -42,6 +43,9 @@ class QueryApiContractTest {
 
     @MockitoBean
     private PlatformQueryService queryService;
+
+    @MockitoBean
+    private PlatformCommandService commandService;
 
     @BeforeEach
     void returnEmptyListsByDefault() {

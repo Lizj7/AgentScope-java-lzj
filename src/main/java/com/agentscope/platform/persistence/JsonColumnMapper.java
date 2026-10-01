@@ -52,6 +52,14 @@ public class JsonColumnMapper {
         }
     }
 
+    public String toJson(Object value) {
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (JsonProcessingException exception) {
+            throw new IllegalArgumentException("Unable to serialize JSON database value", exception);
+        }
+    }
+
     private JsonNode readTree(Object value, JsonNode defaultValue) {
         if (value == null) {
             return defaultValue;
