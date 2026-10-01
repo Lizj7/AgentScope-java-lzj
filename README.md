@@ -58,8 +58,8 @@ AgentScope Java 2.0.3。
 
 ## 本地运行
 
-Java 环境必须是 JDK 17、Maven 3.9+。应用会按顺序尝试读取当前目录的
-`.env.local` 和原 Python 仓库的 `../AgentScope_project/.env.local`，也可以直接使用环境变量。
+Java 环境必须是 JDK 17、Maven 3.9+。应用读取当前目录中被 Git 忽略的
+`.env.local`，也可以直接使用环境变量。首次配置可复制 `.env.example` 后填写本地值。
 
 ```bash
 mvn clean verify

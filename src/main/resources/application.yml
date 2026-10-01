@@ -4,7 +4,6 @@ spring:
   config:
     import:
       - optional:file:.env.local[.properties]
-      - optional:file:../AgentScope_project/.env.local[.properties]
   datasource:
     url: jdbc:mysql://${TIDB_HOST:127.0.0.1}:${TIDB_PORT:4000}/${TIDB_DATABASE:agentscope_platform}?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&useSSL=false&allowPublicKeyRetrieval=true
     username: ${TIDB_USER:agentscope_app}
