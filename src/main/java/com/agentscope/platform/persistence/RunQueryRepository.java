@@ -5,6 +5,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -27,6 +28,16 @@ public class RunQueryRepository {
 
     public List<RunView> findRecent() {
         return jdbcTemplate.query(SELECT_RUNS, RunQueryRepository::mapRun);
+    }
+
+    public Optional<RunView> findById(String runId) {
+        String sql = """
+                SELECT id, agent_id, run_type, status, input_text, output_text,
+                       error_message, model_name, started_at, finished_at, created_at
+                FROM jng_agent_run
+                WHERE id = ?
+                """;
+        return jdbcTemplate.query(sql, RunQueryRepository::mapRun, runId).stream().findFirst();
     }
 
     private static RunView mapRun(ResultSet resultSet, int rowNumber) throws SQLException {

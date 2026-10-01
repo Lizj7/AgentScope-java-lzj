@@ -39,3 +39,11 @@ management:
 platform:
   database-name: ${TIDB_DATABASE:agentscope_platform}
   deepseek-api-key: ${DEEPSEEK_API_KEY:}
+  deepseek-base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
+  runtime-workers: ${PLATFORM_RUNTIME_WORKERS:4}
+  runtime-queue-capacity: ${PLATFORM_RUNTIME_QUEUE_CAPACITY:32}
+  runtime-lease-seconds: ${PLATFORM_RUNTIME_LEASE_SECONDS:900}
+  skill-cache-root: ${PLATFORM_SKILL_CACHE_ROOT:data/skill-cache}
+  runtime-run-root: ${PLATFORM_RUNTIME_RUN_ROOT:data/runtime-runs}
+  project-root: ${PLATFORM_PROJECT_ROOT:../AgentScope_project}
+  legacy-python-executable: ${PLATFORM_LEGACY_PYTHON_EXECUTABLE:../AgentScope_project/.venv/bin/python}

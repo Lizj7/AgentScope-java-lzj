@@ -13,6 +13,9 @@ import com.agentscope.platform.api.dto.SkillRequests.SkillVersionCreateRequest;
 import com.agentscope.platform.api.dto.SkillViews.SkillVersionView;
 import com.agentscope.platform.api.dto.SkillViews.SkillView;
 import com.agentscope.platform.application.PlatformCommandService;
+import com.agentscope.platform.application.RuntimeCommandService;
+import com.agentscope.platform.api.dto.RuntimeRequests.SessionCreateRequest;
+import com.agentscope.platform.api.dto.SessionViews.AgentSessionView;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -20,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
@@ -29,6 +33,12 @@ class ExistingTidbCommandIntegrationTest {
 
     @Autowired
     private PlatformCommandService commandService;
+
+    @Autowired
+    private RuntimeCommandService runtimeCommandService;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     @Test
     void shouldRoundTripConfigurationWritesAndRollbackAfterTheTest() {
@@ -110,6 +120,21 @@ class ExistingTidbCommandIntegrationTest {
                         versionTwo.id(),
                         List.of(capability.latestVersionId()),
                         List.of(mcp.id()))).bindings()).hasSize(2);
+
+        AgentSessionView runtimeSession = runtimeCommandService.createSession(
+                new SessionCreateRequest(agent.id(), "phase 3 transactional runtime smoke"));
+        assertThat(runtimeSession.status()).isEqualTo("running");
+        assertThat(runtimeSession.messages()).hasSize(1);
+        String stateJson = jdbcTemplate.queryForObject(
+                "SELECT CAST(state_json AS CHAR) FROM jng_agent_session WHERE id = ?",
+                String.class,
+                runtimeSession.id());
+        String snapshotJson = jdbcTemplate.queryForObject(
+                "SELECT CAST(binding_snapshot_json AS CHAR) FROM jng_agent_session WHERE id = ?",
+                String.class,
+                runtimeSession.id());
+        assertThat(stateJson).contains("agentscope-java");
+        assertThat(snapshotJson).contains("timeout_seconds", "search_customers");
     }
 
     private String workflow(String heading) {

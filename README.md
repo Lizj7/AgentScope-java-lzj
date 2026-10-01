@@ -5,7 +5,7 @@ AgentScope Java 2.0.3。
 
 ## 当前阶段
 
-当前已完成“阶段 2：配置写路径”。工程继续复用现有 TiDB 数据库：
+当前已完成“阶段 3：AgentScope Java 运行时”。工程继续复用现有 TiDB 数据库：
 
 - 不创建数据库；
 - 不包含 Flyway 或 Liquibase；
@@ -29,7 +29,7 @@ AgentScope Java 2.0.3。
 列表和详情响应保持原 FastAPI 的 snake_case 字段及 `null` 字段，资源不存在时返回
 `{"detail": "..."}`。
 
-阶段 2 已实现的配置写接口：
+配置写接口：
 
 - `POST /api/v1/skills`
 - `POST /api/v1/skills/{id}/versions`
@@ -39,8 +39,20 @@ AgentScope Java 2.0.3。
 
 已发布 orchestrator SKILL 必须包含合法的 `workflow` YAML frontmatter。版本内容只允许
 新增，使用 SKILL 行锁串行分配版本号；Agent 写入前会校验 SKILL 角色、MCP 依赖、服务状态
-和工具白名单。MCP 配置只接受环境变量名引用，不接受明文密钥。阶段 2 仍不接管 Agent
-运行流量，MCP 连接测试和 AgentScope Java 执行属于后续阶段。
+和工具白名单。MCP 配置只接受环境变量名引用，不接受明文密钥。
+
+阶段 3 新增运行接口：
+
+- `POST /api/v1/runs`：同步 DeepSeek 调试运行，提供受限的普通 Java Tool。
+- `POST /api/v1/sessions`：创建固定 SKILL/MCP 快照的异步工作流会话。
+- `POST /api/v1/sessions/{id}/retry`：从 Java 检查点恢复失败会话。
+- `POST /api/v1/sessions/{id}/interactions/{iid}/respond`：恢复人工检查点。
+
+运行时使用 AgentScope Java `HarnessAgent`、DeepSeek OpenAI 兼容模型、会话固定的只读
+SKILL 仓库和 MCP 工具白名单。`UpdateStage` 与 `PublishStageResult` 由声明式 workflow 门禁
+校验；工作流未到终态时不会交付最终文本。Session 状态带 `agentscope-java` 标记，明确拒绝
+恢复不兼容的 Python AgentState。MCP 过渡期继续连接原项目的 Python stdio server，业务 MCP
+的 Java 重写属于阶段 4。
 
 ## 工程结构
 
@@ -52,7 +64,7 @@ AgentScope Java 2.0.3。
 - `domain`：纯 Java 领域模型和端口。
 - `persistence`：TiDB/MySQL 数据访问适配器。
 - `workflow`：声明式工作流 frontmatter 解析和图校验。
-- `runtime`：后续阶段的 AgentScope Java、MCP、SKILL 快照和运行事件适配。
+- `runtime`：AgentScope Java、MCP、SKILL 快照、工作流工具和运行事件适配。
 - `skillbuilder`：后续阶段的对话式 SKILL 创建器。
 - `mcp`：后续阶段的客户关系与风险敞口 MCP 能力。
 
@@ -66,8 +78,8 @@ mvn clean verify
 mvn spring-boot:run
 ```
 
-默认测试使用内存数据库验证事务、版本不可变性和并发版本号。需要对现有 TiDB 执行会自动
-回滚的阶段 2 集成测试时运行：
+默认测试验证 API 契约、事务、版本不可变性、工作流门禁、Java 状态隔离和 SKILL 快照。
+需要对现有 TiDB 执行会自动回滚的集成测试时运行：
 
 ```bash
 RUN_TIDB_INTEGRATION_TESTS=true mvn -Dtest=ExistingTidbCommandIntegrationTest test

@@ -80,6 +80,11 @@ public class PlatformQueryService {
         return runRepository.findRecent();
     }
 
+    public RunView getRun(String runId) {
+        return runRepository.findById(runId)
+                .orElseThrow(() -> new ResourceNotFoundException("Agent run not found"));
+    }
+
     public List<AgentSessionView> listSessions() {
         return sessionRepository.findRecent();
     }
