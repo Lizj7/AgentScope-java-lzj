@@ -3,8 +3,10 @@ package com.agentscope.platform.api;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -12,10 +14,20 @@ import com.agentscope.platform.api.dto.AgentRequests.AgentBindingUpdateRequest;
 import com.agentscope.platform.api.dto.AgentRequests.AgentCreateRequest;
 import com.agentscope.platform.api.dto.AgentRequests.AgentUpdateRequest;
 import com.agentscope.platform.api.dto.McpServerInput;
+import com.agentscope.platform.api.dto.McpTestResult;
+import com.agentscope.platform.api.dto.McpTestResult.McpToolView;
 import com.agentscope.platform.api.dto.SkillRequests.SkillCreateRequest;
 import com.agentscope.platform.api.dto.SkillRequests.SkillVersionCreateRequest;
+import com.agentscope.platform.api.dto.SkillBuilderRequests.SkillBuilderAssetRequest;
+import com.agentscope.platform.api.dto.SkillBuilderRequests.SkillBuilderCreateRequest;
+import com.agentscope.platform.api.dto.SkillBuilderRequests.SkillBuilderDraftRequest;
+import com.agentscope.platform.api.dto.SkillBuilderRequests.SkillBuilderMessageRequest;
+import com.agentscope.platform.api.dto.SkillBuilderRequests.SkillBuilderPublishRequest;
+import com.agentscope.platform.application.McpConnectionTestService;
 import com.agentscope.platform.application.PlatformCommandService;
 import com.agentscope.platform.application.PlatformQueryService;
+import com.agentscope.platform.application.SkillBuilderCommandService;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
@@ -27,7 +39,8 @@ import org.springframework.test.web.servlet.MockMvc;
 @WebMvcTest(controllers = {
         SkillQueryController.class,
         AgentQueryController.class,
-        McpServerQueryController.class
+        McpServerQueryController.class,
+        SkillBuilderQueryController.class
 })
 @Import(ApiExceptionHandler.class)
 class CommandApiContractTest {
@@ -40,6 +53,12 @@ class CommandApiContractTest {
 
     @MockitoBean
     private PlatformCommandService commandService;
+
+    @MockitoBean
+    private SkillBuilderCommandService skillBuilderCommandService;
+
+    @MockitoBean
+    private McpConnectionTestService mcpConnectionTestService;
 
     @Test
     void shouldExposeSkillWriteRoutes() throws Exception {
@@ -94,6 +113,78 @@ class CommandApiContractTest {
                         .content(body))
                 .andExpect(status().isOk());
         verify(commandService).updateMcpServer(eq("server-1"), any(McpServerInput.class));
+
+        when(mcpConnectionTestService.test("server-1")).thenReturn(new McpTestResult(
+                "ok", "customer_relations", List.of(new McpToolView("search_customers", "Search"))));
+        mockMvc.perform(post("/api/v1/mcp-servers/server-1/test"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ok"))
+                .andExpect(jsonPath("$.tools[0].name").value("search_customers"));
+        verify(mcpConnectionTestService).test("server-1");
+    }
+
+    @Test
+    void shouldExposeAllSkillBuilderWriteRoutes() throws Exception {
+        mockMvc.perform(post("/api/v1/skill-builder/sessions")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"initial_message\":\"Create a review skill\"}"))
+                .andExpect(status().isCreated());
+        verify(skillBuilderCommandService).createSession(any(SkillBuilderCreateRequest.class));
+
+        mockMvc.perform(post("/api/v1/skill-builder/sessions/builder-1/messages")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"content\":\"Require human review\"}"))
+                .andExpect(status().isOk());
+        verify(skillBuilderCommandService).sendMessage(
+                eq("builder-1"), any(SkillBuilderMessageRequest.class));
+
+        mockMvc.perform(put("/api/v1/skill-builder/sessions/builder-1/draft")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "suggested_name": "review-skill",
+                                  "suggested_display_name": "Review skill",
+                                  "suggested_description": "Review content",
+                                  "suggested_skill_type": "capability",
+                                  "draft_markdown": "# Review"
+                                }
+                                """))
+                .andExpect(status().isOk());
+        verify(skillBuilderCommandService).updateDraft(
+                eq("builder-1"), any(SkillBuilderDraftRequest.class));
+
+        mockMvc.perform(post("/api/v1/skill-builder/sessions/builder-1/assets")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "resource_type": "reference",
+                                  "relative_path": "references/rules.md",
+                                  "content": "rules"
+                                }
+                                """))
+                .andExpect(status().isCreated());
+        verify(skillBuilderCommandService).addAsset(
+                eq("builder-1"), any(SkillBuilderAssetRequest.class));
+
+        mockMvc.perform(delete("/api/v1/skill-builder/sessions/builder-1/assets/asset-1"))
+                .andExpect(status().isNoContent());
+        verify(skillBuilderCommandService).deleteAsset("builder-1", "asset-1");
+
+        mockMvc.perform(post("/api/v1/skill-builder/sessions/builder-1/publish")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "name": "review-skill",
+                                  "display_name": "Review skill",
+                                  "description": "Review content",
+                                  "skill_type": "capability",
+                                  "markdown": "# Review",
+                                  "mcp_server_ids": []
+                                }
+                                """))
+                .andExpect(status().isOk());
+        verify(skillBuilderCommandService).publish(
+                eq("builder-1"), any(SkillBuilderPublishRequest.class));
     }
 
     @Test

@@ -2,6 +2,8 @@ package com.agentscope.platform.api;
 
 import com.agentscope.platform.api.dto.McpServerView;
 import com.agentscope.platform.api.dto.McpServerInput;
+import com.agentscope.platform.api.dto.McpTestResult;
+import com.agentscope.platform.application.McpConnectionTestService;
 import com.agentscope.platform.application.PlatformCommandService;
 import com.agentscope.platform.application.PlatformQueryService;
 import jakarta.validation.Valid;
@@ -24,11 +26,15 @@ public class McpServerQueryController {
 
     private final PlatformCommandService commandService;
 
+    private final McpConnectionTestService connectionTestService;
+
     public McpServerQueryController(
             PlatformQueryService queryService,
-            PlatformCommandService commandService) {
+            PlatformCommandService commandService,
+            McpConnectionTestService connectionTestService) {
         this.queryService = queryService;
         this.commandService = commandService;
+        this.connectionTestService = connectionTestService;
     }
 
     @GetMapping
@@ -47,5 +53,10 @@ public class McpServerQueryController {
             @PathVariable String serverId,
             @Valid @RequestBody McpServerInput input) {
         return commandService.updateMcpServer(serverId, input);
+    }
+
+    @PostMapping("/{serverId}/test")
+    public McpTestResult testMcpServer(@PathVariable String serverId) {
+        return connectionTestService.test(serverId);
     }
 }

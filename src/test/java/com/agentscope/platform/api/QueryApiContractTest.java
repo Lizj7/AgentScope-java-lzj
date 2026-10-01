@@ -10,6 +10,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.agentscope.platform.api.dto.AgentViews.AgentView;
 import com.agentscope.platform.application.PlatformCommandService;
 import com.agentscope.platform.application.PlatformQueryService;
+import com.agentscope.platform.application.McpConnectionTestService;
+import com.agentscope.platform.application.SkillBuilderCommandService;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.stream.Stream;
@@ -46,6 +48,12 @@ class QueryApiContractTest {
 
     @MockitoBean
     private PlatformCommandService commandService;
+
+    @MockitoBean
+    private SkillBuilderCommandService skillBuilderCommandService;
+
+    @MockitoBean
+    private McpConnectionTestService mcpConnectionTestService;
 
     @BeforeEach
     void returnEmptyListsByDefault() {

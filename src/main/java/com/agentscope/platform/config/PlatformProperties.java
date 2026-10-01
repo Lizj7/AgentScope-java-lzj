@@ -11,6 +11,8 @@ public class PlatformProperties {
 
     private String deepseekBaseUrl = "https://api.deepseek.com";
 
+    private String deepseekModel = "deepseek-chat";
+
     private int runtimeWorkers = 4;
 
     private int runtimeQueueCapacity = 32;
@@ -47,6 +49,14 @@ public class PlatformProperties {
 
     public void setDeepseekBaseUrl(String deepseekBaseUrl) {
         this.deepseekBaseUrl = deepseekBaseUrl;
+    }
+
+    public String getDeepseekModel() {
+        return deepseekModel;
+    }
+
+    public void setDeepseekModel(String deepseekModel) {
+        this.deepseekModel = deepseekModel;
     }
 
     public int getRuntimeWorkers() {

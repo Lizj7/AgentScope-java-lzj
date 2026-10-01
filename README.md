@@ -5,7 +5,7 @@ AgentScope Java 2.0.3。
 
 ## 当前阶段
 
-当前已完成“阶段 3：AgentScope Java 运行时”。工程继续复用现有 TiDB 数据库：
+当前已完成“阶段 3.5：Skill Builder 与 MCP 测试接口补齐”。工程继续复用现有 TiDB 数据库：
 
 - 不创建数据库；
 - 不包含 Flyway 或 Liquibase；
@@ -54,6 +54,20 @@ SKILL 仓库和 MCP 工具白名单。`UpdateStage` 与 `PublishStageResult` 由
 恢复不兼容的 Python AgentState。MCP 过渡期继续连接原项目的 Python stdio server，业务 MCP
 的 Java 重写属于阶段 4。
 
+阶段 3.5 补齐了原前端依赖的全部 Skill Builder 写接口：
+
+- `POST /api/v1/skill-builder/sessions`
+- `POST /api/v1/skill-builder/sessions/{id}/messages`
+- `PUT /api/v1/skill-builder/sessions/{id}/draft`
+- `POST /api/v1/skill-builder/sessions/{id}/assets`
+- `DELETE /api/v1/skill-builder/sessions/{id}/assets/{assetId}`
+- `POST /api/v1/skill-builder/sessions/{id}/publish`
+- `POST /api/v1/mcp-servers/{id}/test`
+
+Builder 使用独立、无业务 MCP 的 DeepSeek 模型调用，发布时复用现有 workflow 校验、不可变
+SKILL v1、资源快照和 MCP 依赖规则。资源只允许安全目录下的 UTF-8 文本，单文件最大 1 MB；
+已发布 Builder 会话只读。MCP 测试按服务白名单返回工具，并在成功和失败路径都关闭客户端。
+
 ## 工程结构
 
 这是一个单 Maven 模块、单 Spring Boot 服务。所有后端代码统一位于
@@ -65,7 +79,7 @@ SKILL 仓库和 MCP 工具白名单。`UpdateStage` 与 `PublishStageResult` 由
 - `persistence`：TiDB/MySQL 数据访问适配器。
 - `workflow`：声明式工作流 frontmatter 解析和图校验。
 - `runtime`：AgentScope Java、MCP、SKILL 快照、工作流工具和运行事件适配。
-- `skillbuilder`：后续阶段的对话式 SKILL 创建器。
+- `skillbuilder`：对话式 SKILL 创建器、模型响应校验和资源路径规则。
 - `mcp`：后续阶段的客户关系与风险敞口 MCP 能力。
 
 ## 本地运行
@@ -83,6 +97,13 @@ mvn spring-boot:run
 
 ```bash
 RUN_TIDB_INTEGRATION_TESTS=true mvn -Dtest=ExistingTidbCommandIntegrationTest test
+```
+
+需要额外验证真实 DeepSeek Builder 调用时，可运行下列回滚集成测试；测试不会保留 Builder
+会话或 SKILL 数据：
+
+```bash
+RUN_DEEPSEEK_INTEGRATION_TESTS=true mvn -Dtest=RealSkillBuilderSmokeTest test
 ```
 
 也可以执行 `mvn package` 后运行

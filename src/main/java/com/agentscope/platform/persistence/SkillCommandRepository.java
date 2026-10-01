@@ -31,6 +31,28 @@ public class SkillCommandRepository {
     public String insertSkill(
             SkillCreateRequest request,
             List<McpRequirementSource> requirements) {
+        return insertSkill(request, requirements, List.of(), "Initial version");
+    }
+
+    public String insertPublishedBuilderSkill(
+            SkillCreateRequest request,
+            List<McpRequirementSource> requirements,
+            List<SkillAssetSource> assets) {
+        if (!request.publish()) {
+            throw new IllegalArgumentException("Builder publication requires a published SKILL");
+        }
+        return insertSkill(
+                request,
+                requirements,
+                assets,
+                "Created with conversational SKILL builder");
+    }
+
+    private String insertSkill(
+            SkillCreateRequest request,
+            List<McpRequirementSource> requirements,
+            List<SkillAssetSource> assets,
+            String changeNote) {
         String skillId = UUID.randomUUID().toString();
         String versionId = UUID.randomUUID().toString();
         String state = request.publish() ? "published" : "draft";
@@ -55,7 +77,8 @@ public class SkillCommandRepository {
                 1,
                 request.markdown(),
                 state,
-                "Initial version");
+                changeNote);
+        copyAssets(versionId, assets);
         replaceRequirements(skillId, requirements);
         return skillId;
     }
@@ -186,7 +209,7 @@ public class SkillCommandRepository {
                         resultSet.getString("checksum")));
     }
 
-    private void copyAssets(String versionId, List<SkillAssetContent> assets) {
+    private void copyAssets(String versionId, List<? extends SkillAssetValue> assets) {
         String sql = """
                 INSERT INTO pmg_skill_asset (
                     id, skill_version_id, resource_type, relative_path, content,
@@ -196,7 +219,7 @@ public class SkillCommandRepository {
                     :mediaType, :sizeBytes, :checksum
                 )
                 """;
-        for (SkillAssetContent asset : assets) {
+        for (SkillAssetValue asset : assets) {
             jdbcTemplate.update(sql, new MapSqlParameterSource()
                     .addValue("id", UUID.randomUUID().toString())
                     .addValue("versionId", versionId)
@@ -248,12 +271,36 @@ public class SkillCommandRepository {
     public record McpRequirementSource(String id, String name, List<String> toolAllowlist) {
     }
 
+    public record SkillAssetSource(
+            String resourceType,
+            String relativePath,
+            String content,
+            String mediaType,
+            int sizeBytes,
+            String checksum) implements SkillAssetValue {
+    }
+
     private record SkillAssetContent(
             String resourceType,
             String relativePath,
             String content,
             String mediaType,
             int sizeBytes,
-            String checksum) {
+            String checksum) implements SkillAssetValue {
+    }
+
+    private interface SkillAssetValue {
+
+        String resourceType();
+
+        String relativePath();
+
+        String content();
+
+        String mediaType();
+
+        int sizeBytes();
+
+        String checksum();
     }
 }

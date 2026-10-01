@@ -1,6 +1,8 @@
 package com.agentscope.platform.integration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
 
 import com.agentscope.platform.api.dto.AgentRequests.AgentBindingUpdateRequest;
 import com.agentscope.platform.api.dto.AgentRequests.AgentCreateRequest;
@@ -14,8 +16,15 @@ import com.agentscope.platform.api.dto.SkillViews.SkillVersionView;
 import com.agentscope.platform.api.dto.SkillViews.SkillView;
 import com.agentscope.platform.application.PlatformCommandService;
 import com.agentscope.platform.application.RuntimeCommandService;
+import com.agentscope.platform.application.SkillBuilderCommandService;
+import com.agentscope.platform.api.dto.SkillBuilderRequests.SkillBuilderAssetRequest;
+import com.agentscope.platform.api.dto.SkillBuilderRequests.SkillBuilderCreateRequest;
+import com.agentscope.platform.api.dto.SkillBuilderRequests.SkillBuilderPublishRequest;
 import com.agentscope.platform.api.dto.RuntimeRequests.SessionCreateRequest;
 import com.agentscope.platform.api.dto.SessionViews.AgentSessionView;
+import com.agentscope.platform.skillbuilder.SkillBuilderGenerator;
+import com.agentscope.platform.skillbuilder.SkillBuilderModels.BuilderTurn;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -24,6 +33,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Transactional;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
@@ -38,11 +48,30 @@ class ExistingTidbCommandIntegrationTest {
     private RuntimeCommandService runtimeCommandService;
 
     @Autowired
+    private SkillBuilderCommandService skillBuilderCommandService;
+
+    @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @MockitoBean
+    private SkillBuilderGenerator skillBuilderGenerator;
 
     @Test
     void shouldRoundTripConfigurationWritesAndRollbackAfterTheTest() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
+        when(skillBuilderGenerator.generate(any())).thenReturn(new BuilderTurn(
+                "Builder draft ready",
+                "# Builder draft",
+                "phase35-builder-" + suffix,
+                "Phase 3.5 builder",
+                "transactional builder integration test",
+                "capability",
+                100,
+                List.of(),
+                objectMapper.createArrayNode()));
         McpServerInput mcpInput = new McpServerInput(
                 "phase2-smoke-" + suffix,
                 "Phase 2 smoke MCP",
@@ -135,6 +164,31 @@ class ExistingTidbCommandIntegrationTest {
                 runtimeSession.id());
         assertThat(stateJson).contains("agentscope-java");
         assertThat(snapshotJson).contains("timeout_seconds", "search_customers");
+
+        var builder = skillBuilderCommandService.createSession(
+                new SkillBuilderCreateRequest("Create a transactional builder skill"));
+        skillBuilderCommandService.addAsset(
+                builder.id(),
+                new SkillBuilderAssetRequest(
+                        "reference",
+                        "references/integration.md",
+                        "integration resource",
+                        "text/markdown"));
+        SkillView builderSkill = skillBuilderCommandService.publish(
+                builder.id(),
+                new SkillBuilderPublishRequest(
+                        "phase35-builder-" + suffix,
+                        "Phase 3.5 builder",
+                        "transactional builder integration test",
+                        "capability",
+                        "# Builder integration",
+                        List.of(mcp.id())));
+        assertThat(builderSkill.versions()).singleElement()
+                .satisfies(version -> assertThat(version.assets()).hasSize(1));
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM jng_skill_builder_session WHERE id = ?",
+                String.class,
+                builder.id())).isEqualTo("published");
     }
 
     private String workflow(String heading) {

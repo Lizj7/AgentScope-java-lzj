@@ -1,6 +1,7 @@
 package com.agentscope.platform.runtime;
 
 import com.agentscope.platform.config.PlatformProperties;
+import com.agentscope.platform.api.dto.McpTestResult.McpToolView;
 import com.agentscope.platform.runtime.RuntimeModels.McpBinding;
 import io.agentscope.core.tool.Toolkit;
 import io.agentscope.core.tool.mcp.McpClientBuilder;
@@ -45,7 +46,28 @@ public class McpClientFactory {
         }
     }
 
-    private McpClientWrapper build(McpBinding binding) {
+    public List<McpToolView> testConnection(McpBinding binding) {
+        McpClientWrapper client = null;
+        try {
+            client = build(binding);
+            client.initialize().block();
+            List<io.modelcontextprotocol.spec.McpSchema.Tool> tools = client.listTools().block();
+            java.util.Set<String> allowlist = java.util.Set.copyOf(binding.enabledTools());
+            return (tools == null ? List.<io.modelcontextprotocol.spec.McpSchema.Tool>of() : tools)
+                    .stream()
+                    .filter(tool -> allowlist.isEmpty() || allowlist.contains(tool.name()))
+                    .map(tool -> new McpToolView(
+                            tool.name(),
+                            tool.description() == null ? "" : tool.description()))
+                    .toList();
+        } finally {
+            if (client != null) {
+                client.close();
+            }
+        }
+    }
+
+    protected McpClientWrapper build(McpBinding binding) {
         McpClientBuilder builder = McpClientBuilder.create(binding.name())
                 .timeout(Duration.ofMillis((long) (binding.timeoutSeconds() * 1000)));
         if ("stdio".equals(binding.transport())) {
