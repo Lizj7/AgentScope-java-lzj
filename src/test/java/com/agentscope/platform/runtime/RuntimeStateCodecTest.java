@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.agentscope.platform.domain.CutoverMode;
 import io.agentscope.core.state.AgentState;
 import org.junit.jupiter.api.Test;
 
@@ -32,5 +33,31 @@ class RuntimeStateCodecTest {
         assertThatThrownBy(() -> codec.decode(objectMapper.readTree("{\"context\":[]}")))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("cannot be resumed");
+    }
+
+    @Test
+    void shouldRejectCheckpointFromAnotherSession() {
+        AgentState state = AgentState.builder()
+                .userId("platform")
+                .sessionId("session-1")
+                .build();
+
+        assertThatThrownBy(() -> codec.decode(codec.encode(state), "session-2"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("session identity");
+    }
+
+    @Test
+    void shouldPreserveCutoverCohortWhenEncodingRuntimeState() {
+        var envelope = codec.emptyEnvelope(CutoverMode.CANARY);
+        AgentState state = AgentState.builder()
+                .userId("platform")
+                .sessionId("session-1")
+                .build();
+
+        var encoded = codec.encode(state, envelope);
+
+        assertThat(encoded.path("cutover").path("mode").asText()).isEqualTo("CANARY");
+        assertThat(encoded.path("cutover").path("cohort").asText()).isEqualTo("java-canary");
     }
 }

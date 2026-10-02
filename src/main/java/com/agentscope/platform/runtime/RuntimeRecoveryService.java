@@ -34,18 +34,6 @@ public class RuntimeRecoveryService {
             Map<String, Object> parameters = Map.of(
                     "leaseSeconds", properties.getRuntimeLeaseSeconds(),
                     "error", "Agent runtime lease expired; retry from the Java checkpoint");
-            int runs = jdbcTemplate.update(
-                    """
-                    UPDATE jng_agent_run run
-                    JOIN jng_agent_session session ON session.id = run.session_id
-                    SET run.status = 'failed', run.error_message = :error,
-                        run.finished_at = CURRENT_TIMESTAMP, run.updated_at = CURRENT_TIMESTAMP
-                    WHERE run.status = 'running'
-                      AND session.status = 'running'
-                      AND JSON_UNQUOTE(JSON_EXTRACT(session.state_json, '$.runtime')) = 'agentscope-java'
-                      AND session.updated_at < TIMESTAMPADD(SECOND, -:leaseSeconds, CURRENT_TIMESTAMP)
-                    """,
-                    parameters);
             int sessions = jdbcTemplate.update(
                     """
                     UPDATE jng_agent_session
@@ -54,6 +42,18 @@ public class RuntimeRecoveryService {
                     WHERE status = 'running'
                       AND JSON_UNQUOTE(JSON_EXTRACT(state_json, '$.runtime')) = 'agentscope-java'
                       AND updated_at < TIMESTAMPADD(SECOND, -:leaseSeconds, CURRENT_TIMESTAMP)
+                    """,
+                    parameters);
+            int runs = jdbcTemplate.update(
+                    """
+                    UPDATE jng_agent_run run
+                    JOIN jng_agent_session session ON session.id = run.session_id
+                    SET run.status = 'failed', run.error_message = :error,
+                        run.finished_at = CURRENT_TIMESTAMP, run.updated_at = CURRENT_TIMESTAMP
+                    WHERE run.status IN ('queued', 'running')
+                      AND session.status = 'failed'
+                      AND JSON_UNQUOTE(JSON_EXTRACT(session.state_json, '$.runtime')) = 'agentscope-java'
+                      AND run.updated_at < TIMESTAMPADD(SECOND, -:leaseSeconds, CURRENT_TIMESTAMP)
                     """,
                     parameters);
             if (sessions > 0 || runs > 0) {

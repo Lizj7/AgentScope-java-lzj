@@ -10,6 +10,8 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -18,6 +20,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class RuntimeJournalService {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(RuntimeJournalService.class);
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
 
@@ -34,13 +38,57 @@ public class RuntimeJournalService {
         this.sessionRepository = sessionRepository;
     }
 
+    @Transactional
+    public boolean claimExecution(RuntimeCheckpoint checkpoint) {
+        int updated = jdbcTemplate.update(
+                """
+                UPDATE jng_agent_run run
+                SET status = 'running', updated_at = CURRENT_TIMESTAMP
+                WHERE run.id = :runId
+                  AND run.session_id = :sessionId
+                  AND run.status = 'queued'
+                  AND EXISTS (
+                      SELECT 1
+                      FROM jng_agent_session session
+                      WHERE session.id = :sessionId AND session.status = 'running'
+                  )
+                """,
+                Map.of("runId", checkpoint.runId(), "sessionId", checkpoint.sessionId()));
+        return updated == 1;
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public boolean heartbeat(RuntimeCheckpoint checkpoint) {
+        lockSession(checkpoint.sessionId());
+        int runUpdated = jdbcTemplate.update(
+                """
+                UPDATE jng_agent_run
+                SET updated_at = CURRENT_TIMESTAMP
+                WHERE id = :runId AND session_id = :sessionId AND status = 'running'
+                """,
+                Map.of("runId", checkpoint.runId(), "sessionId", checkpoint.sessionId()));
+        if (runUpdated != 1) {
+            return false;
+        }
+        int sessionUpdated = jdbcTemplate.update(
+                """
+                UPDATE jng_agent_session
+                SET updated_at = CURRENT_TIMESTAMP
+                WHERE id = :sessionId AND status = 'running'
+                """,
+                Map.of("sessionId", checkpoint.sessionId()));
+        return sessionUpdated == 1;
+    }
+
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void persistStageUpdate(
             String sessionId,
+            String runId,
             String currentStage,
             JsonNode stateJson,
             JsonNode workflowStateJson) {
         lockSession(sessionId);
+        requireCurrentExecution(sessionId, runId);
         jdbcTemplate.update(
                 """
                 UPDATE jng_agent_session
@@ -64,6 +112,7 @@ public class RuntimeJournalService {
             JsonNode stateJson,
             JsonNode workflowStateJson) {
         lockSession(sessionId);
+        requireCurrentExecution(sessionId, runId);
         int sequence = sessionRepository.nextStageSequence(sessionId);
         jdbcTemplate.update(
                 """
@@ -99,6 +148,13 @@ public class RuntimeJournalService {
     @Transactional
     public void finish(RuntimeCheckpoint checkpoint, RuntimeResult result) {
         lockSession(checkpoint.sessionId());
+        if (!isCurrentExecution(checkpoint.sessionId(), checkpoint.runId())) {
+            LOGGER.warn(
+                    "Ignoring stale runtime completion for session {} and run {}",
+                    checkpoint.sessionId(),
+                    checkpoint.runId());
+            return;
+        }
         appendEvents(checkpoint.runId(), result.events());
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         String runStatus = result.status();
@@ -107,7 +163,7 @@ public class RuntimeJournalService {
                 UPDATE jng_agent_run
                 SET status = :status, output_text = :output, error_message = :error,
                     finished_at = :finishedAt, updated_at = CURRENT_TIMESTAMP
-                WHERE id = :id
+                WHERE id = :id AND status = 'running'
                 """,
                 new MapSqlParameterSource()
                         .addValue("id", checkpoint.runId())
@@ -153,6 +209,13 @@ public class RuntimeJournalService {
     @Transactional
     public void fail(RuntimeCheckpoint checkpoint, String errorMessage) {
         lockSession(checkpoint.sessionId());
+        if (!isCurrentExecution(checkpoint.sessionId(), checkpoint.runId())) {
+            LOGGER.warn(
+                    "Ignoring stale runtime failure for session {} and run {}",
+                    checkpoint.sessionId(),
+                    checkpoint.runId());
+            return;
+        }
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         appendEvents(
                 checkpoint.runId(),
@@ -164,7 +227,7 @@ public class RuntimeJournalService {
                 UPDATE jng_agent_run
                 SET status = 'failed', error_message = :error,
                     finished_at = :finishedAt, updated_at = CURRENT_TIMESTAMP
-                WHERE id = :id
+                WHERE id = :id AND status = 'running'
                 """,
                 new MapSqlParameterSource()
                         .addValue("id", checkpoint.runId())
@@ -295,6 +358,29 @@ public class RuntimeJournalService {
         jdbcTemplate.queryForList(
                 "SELECT id FROM jng_agent_session WHERE id = :id FOR UPDATE",
                 Map.of("id", sessionId));
+    }
+
+    private void requireCurrentExecution(String sessionId, String runId) {
+        if (!isCurrentExecution(sessionId, runId)) {
+            throw new StaleRuntimeExecutionException(
+                    "Runtime execution is no longer current for session " + sessionId);
+        }
+    }
+
+    private boolean isCurrentExecution(String sessionId, String runId) {
+        Integer count = jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*)
+                FROM jng_agent_run run
+                JOIN jng_agent_session session ON session.id = run.session_id
+                WHERE run.id = :runId
+                  AND run.session_id = :sessionId
+                  AND run.status = 'running'
+                  AND session.status = 'running'
+                """,
+                Map.of("runId", runId, "sessionId", sessionId),
+                Integer.class);
+        return count != null && count == 1;
     }
 
     private String safeError(String value) {

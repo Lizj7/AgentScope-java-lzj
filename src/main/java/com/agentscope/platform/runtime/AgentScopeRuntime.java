@@ -92,7 +92,8 @@ public class AgentScopeRuntime {
                 checkpoint.workflowSpec(), WorkflowManifestValidator.WorkflowSpec.class);
         WorkflowState workflowState = treeValue(checkpoint.workflowState(), WorkflowState.class);
         WorkflowGuard guard = new WorkflowGuard(workflowSpec, workflowState);
-        AgentState agentState = stateCodec.decode(checkpoint.agentState());
+        AgentState agentState = stateCodec.decode(
+                checkpoint.agentState(), checkpoint.sessionId());
         if (agentState == null) {
             agentState = AgentState.builder()
                     .userId("platform")
@@ -109,7 +110,8 @@ public class AgentScopeRuntime {
                         guard,
                         stateCodec,
                         journalService,
-                        objectMapper))
+                        objectMapper,
+                        checkpoint.agentState()))
                 .build();
         Toolkit toolkit = toolkit();
         try (ConnectedMcps ignored = mcpClientFactory.connect(definition.mcps(), toolkit);
@@ -140,7 +142,7 @@ public class AgentScopeRuntime {
                 return new RuntimeResult(
                         "waiting_human",
                         null,
-                        stateCodec.encode(finalState),
+                        stateCodec.encode(finalState, checkpoint.agentState()),
                         objectMapper.valueToTree(guard.state()),
                         guard.state().getCurrentStage(),
                         outcome.pending(),
@@ -154,7 +156,7 @@ public class AgentScopeRuntime {
                 return new RuntimeResult(
                         "failed",
                         null,
-                        stateCodec.encode(finalState),
+                        stateCodec.encode(finalState, checkpoint.agentState()),
                         objectMapper.valueToTree(guard.state()),
                         guard.state().getCurrentStage(),
                         null,
@@ -164,7 +166,7 @@ public class AgentScopeRuntime {
             return new RuntimeResult(
                     "succeeded",
                     outcome.output(),
-                    stateCodec.encode(finalState),
+                    stateCodec.encode(finalState, checkpoint.agentState()),
                     objectMapper.valueToTree(guard.state()),
                     guard.state().getCurrentStage(),
                     null,

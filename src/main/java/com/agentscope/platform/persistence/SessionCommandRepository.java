@@ -62,7 +62,7 @@ public class SessionCommandRepository {
                 .addValue("bindingSnapshot", jsonColumnMapper.toJson(bindingSnapshot))
                 .addValue("startedAt", now));
         insertMessage(sessionId, 1, "user", inputText, Map.of());
-        insertRun(runId, sessionId, agentId, "workflow", inputText, modelName, now);
+        insertRun(runId, sessionId, agentId, "workflow", "queued", inputText, modelName, now);
         return new CreatedSession(sessionId, runId);
     }
 
@@ -73,6 +73,7 @@ public class SessionCommandRepository {
                 null,
                 agentId,
                 "debug",
+                "running",
                 inputText,
                 modelName,
                 LocalDateTime.now(ZoneOffset.UTC));
@@ -140,6 +141,7 @@ public class SessionCommandRepository {
                 session.id(),
                 session.agentId(),
                 "workflow_recovery",
+                "queued",
                 inputText,
                 modelName,
                 now);
@@ -186,6 +188,7 @@ public class SessionCommandRepository {
                 session.id(),
                 session.agentId(),
                 "workflow_resume",
+                "queued",
                 response.toString(),
                 modelName,
                 now);
@@ -282,6 +285,7 @@ public class SessionCommandRepository {
             String sessionId,
             String agentId,
             String runType,
+            String status,
             String inputText,
             String modelName,
             LocalDateTime now) {
@@ -290,7 +294,7 @@ public class SessionCommandRepository {
                 INSERT INTO jng_agent_run (
                     id, session_id, agent_id, run_type, status, input_text, model_name, started_at
                 ) VALUES (
-                    :id, :sessionId, :agentId, :runType, 'running', :inputText, :modelName, :startedAt
+                    :id, :sessionId, :agentId, :runType, :status, :inputText, :modelName, :startedAt
                 )
                 """,
                 new MapSqlParameterSource()
@@ -298,6 +302,7 @@ public class SessionCommandRepository {
                         .addValue("sessionId", sessionId)
                         .addValue("agentId", agentId)
                         .addValue("runType", runType)
+                        .addValue("status", status)
                         .addValue("inputText", inputText)
                         .addValue("modelName", modelName)
                         .addValue("startedAt", now));

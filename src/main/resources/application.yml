@@ -48,3 +48,11 @@ platform:
   runtime-run-root: ${PLATFORM_RUNTIME_RUN_ROOT:data/runtime-runs}
   application-root: ${PLATFORM_APPLICATION_ROOT:.}
   application-jar: ${PLATFORM_APPLICATION_JAR:target/agentscope-platform-java-0.1.0-SNAPSHOT.jar}
+  cutover-mode: ${PLATFORM_CUTOVER_MODE:DRAIN}
+  cutover-enforce-readiness: ${PLATFORM_CUTOVER_ENFORCE_READINESS:true}
+  cutover-database-backup-verified: ${PLATFORM_CUTOVER_DATABASE_BACKUP_VERIFIED:false}
+  cutover-data-backup-verified: ${PLATFORM_CUTOVER_DATA_BACKUP_VERIFIED:false}
+  cutover-shadow-verified: ${PLATFORM_CUTOVER_SHADOW_VERIFIED:false}
+  cutover-legacy-routing-verified: ${PLATFORM_CUTOVER_LEGACY_ROUTING_VERIFIED:false}
+  cutover-security-verified: ${PLATFORM_CUTOVER_SECURITY_VERIFIED:false}
+  legacy-worker-enabled: ${PLATFORM_LEGACY_WORKER_ENABLED:false}

@@ -19,6 +19,7 @@ import com.agentscope.platform.application.McpConnectionTestService;
 import com.agentscope.platform.application.PlatformCommandService;
 import com.agentscope.platform.application.RuntimeCommandService;
 import com.agentscope.platform.application.SkillBuilderCommandService;
+import com.agentscope.platform.persistence.RuntimeConfigurationRepository;
 import com.agentscope.platform.api.dto.SkillBuilderRequests.SkillBuilderAssetRequest;
 import com.agentscope.platform.api.dto.SkillBuilderRequests.SkillBuilderCreateRequest;
 import com.agentscope.platform.api.dto.SkillBuilderRequests.SkillBuilderPublishRequest;
@@ -39,7 +40,12 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Transactional;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
+@SpringBootTest(
+        webEnvironment = SpringBootTest.WebEnvironment.NONE,
+        properties = {
+            "platform.cutover-mode=FULL",
+            "platform.cutover-enforce-readiness=false"
+        })
 @EnabledIfEnvironmentVariable(named = "RUN_TIDB_INTEGRATION_TESTS", matches = "true")
 @Transactional
 class ExistingTidbCommandIntegrationTest {
@@ -62,11 +68,14 @@ class ExistingTidbCommandIntegrationTest {
     @Autowired
     private ObjectMapper objectMapper;
 
+    @Autowired
+    private RuntimeConfigurationRepository runtimeConfigurationRepository;
+
     @MockitoBean
     private SkillBuilderGenerator skillBuilderGenerator;
 
     @Test
-    void shouldRoundTripConfigurationWritesAndRollbackAfterTheTest() {
+    void shouldRoundTripConfigurationWritesAndRollbackAfterTheTest() throws Exception {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         when(skillBuilderGenerator.generate(any())).thenReturn(new BuilderTurn(
                 "Builder draft ready",
@@ -169,7 +178,26 @@ class ExistingTidbCommandIntegrationTest {
                 String.class,
                 runtimeSession.id());
         assertThat(stateJson).contains("agentscope-java");
+        var snapshot = objectMapper.readTree(snapshotJson);
+        assertThat(snapshot.get(0).path("type").asText()).isEqualTo("agent");
+        assertThat(snapshot.get(0).path("system_prompt").asText())
+                .isEqualTo(createAgent.systemPrompt());
         assertThat(snapshotJson).contains("timeout_seconds", "search_customers");
+        AgentUpdateRequest changedAgent = new AgentUpdateRequest(
+                createAgent.name(),
+                "changed after session creation",
+                "This prompt must not affect the existing session",
+                createAgent.modelName(),
+                createAgent.temperature(),
+                99,
+                createAgent.orchestratorSkillVersionId(),
+                createAgent.capabilitySkillVersionIds(),
+                createAgent.mcpServerIds());
+        commandService.updateAgent(agent.id(), changedAgent);
+        var pinnedAgent = runtimeConfigurationRepository.findPinnedAgent(
+                agent.id(), snapshot);
+        assertThat(pinnedAgent.systemPrompt()).isEqualTo(createAgent.systemPrompt());
+        assertThat(pinnedAgent.maxIterations()).isEqualTo(12);
 
         var builder = skillBuilderCommandService.createSession(
                 new SkillBuilderCreateRequest("Create a transactional builder skill"));

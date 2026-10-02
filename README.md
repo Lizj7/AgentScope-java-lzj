@@ -5,7 +5,8 @@ AgentScope Java 2.0.3。
 
 ## 当前阶段
 
-当前已完成“阶段 3.5：Skill Builder 与 MCP 测试接口补齐”。工程继续复用现有 TiDB 数据库：
+当前正在实施“阶段 5：切换”，默认处于 fail-closed 的 `DRAIN`，尚未进入灰度或全量。
+阶段 4 的两个业务 MCP 已由 Java 实现。工程继续复用现有 TiDB 数据库：
 
 - 不创建数据库；
 - 不包含 Flyway 或 Liquibase；
@@ -51,8 +52,13 @@ AgentScope Java 2.0.3。
 运行时使用 AgentScope Java `HarnessAgent`、DeepSeek OpenAI 兼容模型、会话固定的只读
 SKILL 仓库和 MCP 工具白名单。`UpdateStage` 与 `PublishStageResult` 由声明式 workflow 门禁
 校验；工作流未到终态时不会交付最终文本。Session 状态带 `agentscope-java` 标记，明确拒绝
-恢复不兼容的 Python AgentState。MCP 过渡期继续连接原项目的 Python stdio server，业务 MCP
-的 Java 重写属于阶段 4。
+恢复不兼容的 Python AgentState。Java run 使用数据库状态原子认领、运行心跳和完成前校验，
+防止过期 worker 覆盖后续重试结果。
+
+阶段 5 新增 `GET /api/v1/cutover/readiness` 和 `DRAIN/SHADOW/CANARY/FULL/ROLLBACK`
+门禁。默认 `DRAIN` 拒绝创建新 Java Session；只有备份、影子、路由、安全和 legacy 排空条件
+满足后才允许灰度或全量。运行步骤和当前阻断项见 `docs/PHASE5_CUTOVER_RUNBOOK.md`，对抗性
+审查结果见 `docs/PHASE5_ADVERSARIAL_REVIEW.md`。
 
 阶段 3.5 补齐了原前端依赖的全部 Skill Builder 写接口：
 

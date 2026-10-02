@@ -54,7 +54,7 @@ public final class PublishStageResultTool extends ToolBase {
                 text(input, "summary"),
                 text(input, "content_markdown"),
                 input.getOrDefault("data", Map.of()),
-                context.stateCodec().encode(state),
+                context.stateCodec().encode(state, context.checkpointEnvelope()),
                 context.objectMapper().valueToTree(context.workflowGuard().state()));
         return Mono.just(response(
                 parameter,

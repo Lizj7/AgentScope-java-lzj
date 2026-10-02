@@ -59,22 +59,22 @@ public class RuntimeConfigurationRepository {
     }
 
     public AgentDefinition findPinnedAgent(String agentId, JsonNode snapshot) {
-        AgentRow agent = jdbcTemplate.query(
-                        SELECT_AGENT,
-                        Map.of("id", agentId),
-                        RuntimeConfigurationRepository::mapAgent)
-                .stream()
-                .findFirst()
-                .orElseThrow(() -> new DataRetrievalFailureException("Pinned Agent no longer exists"));
         if (!(snapshot instanceof ArrayNode array)) {
             throw new DataRetrievalFailureException("Session binding snapshot is invalid");
         }
         List<String> versionIds = new ArrayList<>();
         List<String> serverIds = new ArrayList<>();
         Map<String, JsonNode> entries = new LinkedHashMap<>();
+        JsonNode agentEntry = null;
         for (JsonNode item : array) {
             String type = item.path("type").asText();
-            if ("skill".equals(type)) {
+            if ("agent".equals(type)) {
+                if (agentEntry != null) {
+                    throw new DataRetrievalFailureException(
+                            "Session snapshot contains duplicate Agent configuration");
+                }
+                agentEntry = item;
+            } else if ("skill".equals(type)) {
                 String id = requiredText(item, "skill_version_id");
                 versionIds.add(id);
                 entries.put("skill:" + id, item);
@@ -86,6 +86,9 @@ public class RuntimeConfigurationRepository {
         }
         rejectDuplicates(versionIds, "SKILL versions");
         rejectDuplicates(serverIds, "MCP servers");
+        AgentRow agent = agentEntry == null
+                ? loadLegacyPinnedAgent(agentId)
+                : pinnedAgent(agentId, agentEntry);
         List<SkillPackage> skills = loadSkills(versionIds, entries);
         List<McpBinding> mcps = loadMcps(serverIds, entries);
         return toDefinition(agent, skills, mcps);
@@ -112,6 +115,15 @@ public class RuntimeConfigurationRepository {
 
     public List<Map<String, Object>> bindingSnapshot(AgentDefinition definition) {
         List<Map<String, Object>> snapshot = new ArrayList<>();
+        Map<String, Object> agent = new LinkedHashMap<>();
+        agent.put("type", "agent");
+        agent.put("agent_id", definition.id());
+        agent.put("name", definition.name());
+        agent.put("system_prompt", definition.systemPrompt());
+        agent.put("model_name", definition.modelName());
+        agent.put("temperature", definition.temperature());
+        agent.put("max_iterations", definition.maxIterations());
+        snapshot.add(agent);
         for (SkillPackage skill : definition.skills()) {
             snapshot.add(Map.of(
                     "type", "skill",
@@ -138,6 +150,40 @@ public class RuntimeConfigurationRepository {
             snapshot.add(value);
         }
         return snapshot;
+    }
+
+    private AgentRow loadLegacyPinnedAgent(String agentId) {
+        return jdbcTemplate.query(
+                        SELECT_AGENT,
+                        Map.of("id", agentId),
+                        RuntimeConfigurationRepository::mapAgent)
+                .stream()
+                .findFirst()
+                .orElseThrow(() -> new DataRetrievalFailureException(
+                        "Pinned Agent no longer exists"));
+    }
+
+    private AgentRow pinnedAgent(String agentId, JsonNode value) {
+        String snapshotAgentId = requiredText(value, "agent_id");
+        if (!agentId.equals(snapshotAgentId)) {
+            throw new DataRetrievalFailureException("Session Agent snapshot mismatch");
+        }
+        JsonNode temperature = value.path("temperature");
+        int maxIterations = value.path("max_iterations").asInt();
+        if (maxIterations <= 0) {
+            throw new DataRetrievalFailureException(
+                    "Session Agent snapshot has invalid max_iterations");
+        }
+        return new AgentRow(
+                snapshotAgentId,
+                requiredText(value, "name"),
+                requiredText(value, "system_prompt"),
+                requiredText(value, "model_name"),
+                temperature.isMissingNode() || temperature.isNull()
+                        ? null
+                        : temperature.asDouble(),
+                maxIterations,
+                "active");
     }
 
     private List<SkillPackage> loadCurrentSkills(String agentId) {

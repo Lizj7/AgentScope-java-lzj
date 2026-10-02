@@ -1,5 +1,6 @@
 package com.agentscope.platform.config;
 
+import com.agentscope.platform.domain.CutoverMode;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 @ConfigurationProperties(prefix = "platform")
@@ -26,6 +27,22 @@ public class PlatformProperties {
     private String applicationRoot = ".";
 
     private String applicationJar = "target/agentscope-platform-java-0.1.0-SNAPSHOT.jar";
+
+    private CutoverMode cutoverMode = CutoverMode.DRAIN;
+
+    private boolean cutoverEnforceReadiness = true;
+
+    private boolean cutoverDatabaseBackupVerified;
+
+    private boolean cutoverDataBackupVerified;
+
+    private boolean cutoverShadowVerified;
+
+    private boolean cutoverLegacyRoutingVerified;
+
+    private boolean cutoverSecurityVerified;
+
+    private boolean legacyWorkerEnabled;
 
     public String getDatabaseName() {
         return databaseName;
@@ -113,6 +130,70 @@ public class PlatformProperties {
 
     public void setApplicationJar(String applicationJar) {
         this.applicationJar = applicationJar;
+    }
+
+    public CutoverMode getCutoverMode() {
+        return cutoverMode;
+    }
+
+    public void setCutoverMode(CutoverMode cutoverMode) {
+        this.cutoverMode = cutoverMode;
+    }
+
+    public boolean isCutoverEnforceReadiness() {
+        return cutoverEnforceReadiness;
+    }
+
+    public void setCutoverEnforceReadiness(boolean cutoverEnforceReadiness) {
+        this.cutoverEnforceReadiness = cutoverEnforceReadiness;
+    }
+
+    public boolean isCutoverDatabaseBackupVerified() {
+        return cutoverDatabaseBackupVerified;
+    }
+
+    public void setCutoverDatabaseBackupVerified(boolean cutoverDatabaseBackupVerified) {
+        this.cutoverDatabaseBackupVerified = cutoverDatabaseBackupVerified;
+    }
+
+    public boolean isCutoverDataBackupVerified() {
+        return cutoverDataBackupVerified;
+    }
+
+    public void setCutoverDataBackupVerified(boolean cutoverDataBackupVerified) {
+        this.cutoverDataBackupVerified = cutoverDataBackupVerified;
+    }
+
+    public boolean isCutoverShadowVerified() {
+        return cutoverShadowVerified;
+    }
+
+    public void setCutoverShadowVerified(boolean cutoverShadowVerified) {
+        this.cutoverShadowVerified = cutoverShadowVerified;
+    }
+
+    public boolean isCutoverLegacyRoutingVerified() {
+        return cutoverLegacyRoutingVerified;
+    }
+
+    public void setCutoverLegacyRoutingVerified(boolean cutoverLegacyRoutingVerified) {
+        this.cutoverLegacyRoutingVerified = cutoverLegacyRoutingVerified;
+    }
+
+    public boolean isCutoverSecurityVerified() {
+        return cutoverSecurityVerified;
+    }
+
+    public void setCutoverSecurityVerified(boolean cutoverSecurityVerified) {
+        this.cutoverSecurityVerified = cutoverSecurityVerified;
+    }
+
+    public boolean isLegacyWorkerEnabled() {
+        return legacyWorkerEnabled;
+    }
+
+    public void setLegacyWorkerEnabled(boolean legacyWorkerEnabled) {
+        this.legacyWorkerEnabled = legacyWorkerEnabled;
     }
 
     public boolean isDeepseekConfigured() {

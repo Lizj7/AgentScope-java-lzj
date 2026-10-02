@@ -42,6 +42,8 @@ public class RuntimeCommandService {
 
     private final RuntimeConfigurationRepository configurationRepository;
 
+    private final CutoverService cutoverService;
+
     private final SessionCommandRepository sessionCommandRepository;
 
     private final SessionQueryRepository sessionQueryRepository;
@@ -61,6 +63,7 @@ public class RuntimeCommandService {
     private final ObjectMapper objectMapper;
 
     public RuntimeCommandService(
+            CutoverService cutoverService,
             RuntimeConfigurationRepository configurationRepository,
             SessionCommandRepository sessionCommandRepository,
             SessionQueryRepository sessionQueryRepository,
@@ -71,6 +74,7 @@ public class RuntimeCommandService {
             SessionExecutionCoordinator executionCoordinator,
             AgentScopeRuntime runtime,
             ObjectMapper objectMapper) {
+        this.cutoverService = cutoverService;
         this.configurationRepository = configurationRepository;
         this.sessionCommandRepository = sessionCommandRepository;
         this.sessionQueryRepository = sessionQueryRepository;
@@ -85,6 +89,7 @@ public class RuntimeCommandService {
 
     @Transactional
     public AgentSessionView createSession(SessionCreateRequest request) {
+        cutoverService.requireSessionCreationAllowed();
         AgentDefinition agent = currentAgent(request.agentId());
         String orchestrator = agent.skills().stream()
                 .filter(skill -> "orchestrator".equals(skill.role()))
@@ -108,7 +113,7 @@ public class RuntimeCommandService {
                 spec,
                 workflowState,
                 configurationRepository.bindingSnapshot(agent),
-                stateCodec.emptyEnvelope());
+                stateCodec.emptyEnvelope(cutoverService.currentMode()));
         LockedSession locked = sessionCommandRepository.lockSession(created.sessionId()).orElseThrow();
         RuntimeCheckpoint checkpoint = sessionCommandRepository.checkpoint(
                 locked, created.runId(), request.inputText(), null);
