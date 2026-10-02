@@ -56,6 +56,20 @@ class McpClientFactoryTest {
         verify(client).close();
     }
 
+    @Test
+    void shouldRejectRemovedPythonPlaceholder() {
+        McpClientFactory factory = new McpClientFactory(
+                new PlatformProperties(), mock(Environment.class));
+        McpBinding pythonBinding = new McpBinding(
+                "server-1", "legacy", "stdio", "{python}",
+                List.of("-m", "legacy.server"), null, null,
+                Map.of(), Map.of(), List.of(), 30.0);
+
+        assertThatThrownBy(() -> factory.build(pythonBinding))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Unsupported MCP placeholder {python}");
+    }
+
     private McpClientFactory factory(McpClientWrapper client) {
         return new McpClientFactory(new PlatformProperties(), mock(Environment.class)) {
             @Override

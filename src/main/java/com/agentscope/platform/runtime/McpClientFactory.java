@@ -75,16 +75,6 @@ public class McpClientFactory {
                 throw new IllegalStateException("MCP '" + binding.name() + "' has no stdio command");
             }
             Map<String, String> childEnvironment = resolveReferences(binding.environmentReferences());
-            Path pythonPath = Path.of(properties.getProjectRoot())
-                    .toAbsolutePath()
-                    .normalize()
-                    .resolve("apps/api/src");
-            String configuredPythonPath = childEnvironment.get("PYTHONPATH");
-            childEnvironment.put(
-                    "PYTHONPATH",
-                    configuredPythonPath == null || configuredPythonPath.isBlank()
-                            ? pythonPath.toString()
-                            : pythonPath + java.io.File.pathSeparator + configuredPythonPath);
             builder.stdioTransport(
                     expand(binding.command()),
                     binding.arguments().stream().map(this::expand).toList(),
@@ -120,13 +110,25 @@ public class McpClientFactory {
     }
 
     private String expand(String value) {
-        return value.replace(
-                        "{python}",
-                        Path.of(properties.getLegacyPythonExecutable())
-                                .toAbsolutePath().normalize().toString())
-                .replace(
-                        "{project_root}",
-                        Path.of(properties.getProjectRoot()).toAbsolutePath().normalize().toString());
+        if (value.contains("{python}")) {
+            throw new IllegalStateException(
+                    "Unsupported MCP placeholder {python}; business MCP servers must use Java");
+        }
+        return value.replace("{java}", Path.of(
+                                System.getProperty("java.home"), "bin", "java")
+                        .toAbsolutePath().normalize().toString())
+                .replace("{application_root}", applicationRoot().toString())
+                .replace("{application_jar}", applicationJar().toString());
+    }
+
+    private Path applicationRoot() {
+        return Path.of(properties.getApplicationRoot()).toAbsolutePath().normalize();
+    }
+
+    private Path applicationJar() {
+        Path configured = Path.of(properties.getApplicationJar());
+        return (configured.isAbsolute() ? configured : applicationRoot().resolve(configured))
+                .normalize();
     }
 
     private static void closeReverse(List<McpClientWrapper> clients) {

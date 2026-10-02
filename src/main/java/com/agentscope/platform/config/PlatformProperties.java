@@ -23,9 +23,9 @@ public class PlatformProperties {
 
     private String runtimeRunRoot = "data/runtime-runs";
 
-    private String projectRoot = "../AgentScope_project";
+    private String applicationRoot = ".";
 
-    private String legacyPythonExecutable = "../AgentScope_project/.venv/bin/python";
+    private String applicationJar = "target/agentscope-platform-java-0.1.0-SNAPSHOT.jar";
 
     public String getDatabaseName() {
         return databaseName;
@@ -99,20 +99,20 @@ public class PlatformProperties {
         this.runtimeRunRoot = runtimeRunRoot;
     }
 
-    public String getProjectRoot() {
-        return projectRoot;
+    public String getApplicationRoot() {
+        return applicationRoot;
     }
 
-    public void setProjectRoot(String projectRoot) {
-        this.projectRoot = projectRoot;
+    public void setApplicationRoot(String applicationRoot) {
+        this.applicationRoot = applicationRoot;
     }
 
-    public String getLegacyPythonExecutable() {
-        return legacyPythonExecutable;
+    public String getApplicationJar() {
+        return applicationJar;
     }
 
-    public void setLegacyPythonExecutable(String legacyPythonExecutable) {
-        this.legacyPythonExecutable = legacyPythonExecutable;
+    public void setApplicationJar(String applicationJar) {
+        this.applicationJar = applicationJar;
     }
 
     public boolean isDeepseekConfigured() {

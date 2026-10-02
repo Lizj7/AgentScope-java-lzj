@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
+import com.agentscope.platform.PlatformApplication;
 import com.agentscope.platform.api.dto.AgentRequests.AgentBindingUpdateRequest;
 import com.agentscope.platform.api.dto.AgentRequests.AgentCreateRequest;
 import com.agentscope.platform.api.dto.AgentRequests.AgentUpdateRequest;
@@ -14,6 +15,7 @@ import com.agentscope.platform.api.dto.SkillRequests.SkillCreateRequest;
 import com.agentscope.platform.api.dto.SkillRequests.SkillVersionCreateRequest;
 import com.agentscope.platform.api.dto.SkillViews.SkillVersionView;
 import com.agentscope.platform.api.dto.SkillViews.SkillView;
+import com.agentscope.platform.application.McpConnectionTestService;
 import com.agentscope.platform.application.PlatformCommandService;
 import com.agentscope.platform.application.RuntimeCommandService;
 import com.agentscope.platform.application.SkillBuilderCommandService;
@@ -27,6 +29,7 @@ import com.agentscope.platform.skillbuilder.SkillBuilderModels.BuilderTurn;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -49,6 +52,9 @@ class ExistingTidbCommandIntegrationTest {
 
     @Autowired
     private SkillBuilderCommandService skillBuilderCommandService;
+
+    @Autowired
+    private McpConnectionTestService mcpConnectionTestService;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -189,6 +195,46 @@ class ExistingTidbCommandIntegrationTest {
                 "SELECT status FROM jng_skill_builder_session WHERE id = ?",
                 String.class,
                 builder.id())).isEqualTo("published");
+    }
+
+    @Test
+    void shouldRunBothJavaBusinessMcpsAgainstExistingTidbAndRollbackSwitch() throws Exception {
+        String customerMcpId = "40000000-0000-0000-0000-000000000001";
+        String exposureMcpId = "40000000-0000-0000-0000-000000000002";
+        List<String> pythonServerIds = jdbcTemplate.queryForList(
+                "SELECT id FROM pmg_mcp_server WHERE command = '{python}' ORDER BY id",
+                String.class);
+        assertThat(pythonServerIds).allMatch(Set.of(customerMcpId, exposureMcpId)::contains);
+
+        switchToJavaMcp(customerMcpId, "customer-relations");
+        switchToJavaMcp(exposureMcpId, "risk-exposures");
+
+        assertThat(mcpConnectionTestService.test(customerMcpId).tools())
+                .extracting(tool -> tool.name())
+                .containsExactly("search_customers", "get_related_companies", "get_relation_path");
+        assertThat(mcpConnectionTestService.test(exposureMcpId).tools())
+                .extracting(tool -> tool.name())
+                .containsExactly("get_customer_exposures", "aggregate_risk_exposure");
+    }
+
+    private void switchToJavaMcp(String serverId, String mode) throws Exception {
+        String classpath = System.getProperty(
+                "surefire.test.class.path",
+                System.getProperty("java.class.path"));
+        List<String> arguments = List.of(
+                "-cp",
+                classpath,
+                PlatformApplication.class.getName(),
+                "--platform.mcp-server=" + mode);
+        int updated = jdbcTemplate.update(
+                """
+                UPDATE pmg_mcp_server
+                SET command = '{java}', args_json = ?, cwd = '{application_root}'
+                WHERE id = ?
+                """,
+                objectMapper.writeValueAsString(arguments),
+                serverId);
+        assertThat(updated).isEqualTo(1);
     }
 
     private String workflow(String heading) {
