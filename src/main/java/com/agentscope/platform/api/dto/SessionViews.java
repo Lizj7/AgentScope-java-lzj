@@ -24,7 +24,17 @@ public final class SessionViews {
             String lastRunError,
             HumanInteractionView pendingInteraction,
             List<AgentMessageView> messages,
-            List<AgentStageResultView> stageResults) {
+            List<AgentStageResultView> stageResults,
+            List<RunEventView> events) {
+    }
+
+    public record RunEventView(
+            String id,
+            String runId,
+            int sequenceNo,
+            String eventType,
+            JsonNode payloadJson,
+            LocalDateTime createdAt) {
     }
 
     public record HumanInteractionView(

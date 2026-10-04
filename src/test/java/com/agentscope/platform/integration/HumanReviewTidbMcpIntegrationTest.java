@@ -245,7 +245,7 @@ class HumanReviewTidbMcpIntegrationTest {
     private void runBrowserTests() throws Exception {
         Path log = temporaryDirectory.resolve("playwright.log");
         ProcessBuilder builder = new ProcessBuilder("pnpm", "exec", "playwright", "test",
-                "--config", "playwright.live.config.ts");
+                "--config", "playwright.live.config.js");
         builder.directory(Path.of("web").toFile());
         builder.environment().put("VITE_API_PROXY_TARGET", "http://127.0.0.1:" + port);
         builder.environment().put("HUMAN_REVIEW_SESSION_IDS", String.join(",", sessionIds));

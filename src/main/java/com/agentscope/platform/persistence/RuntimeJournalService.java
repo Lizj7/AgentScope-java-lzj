@@ -145,6 +145,13 @@ public class RuntimeJournalService {
                 stateParameters(sessionId, stageCode, stateJson, workflowStateJson));
     }
 
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void persistEvents(String sessionId, String runId, List<PlatformEvent> events) {
+        lockSession(sessionId);
+        requireCurrentExecution(sessionId, runId);
+        appendEvents(runId, events);
+    }
+
     @Transactional
     public void finish(RuntimeCheckpoint checkpoint, RuntimeResult result) {
         lockSession(checkpoint.sessionId());

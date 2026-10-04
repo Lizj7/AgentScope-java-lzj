@@ -20,6 +20,9 @@ import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.event.AgentEvent;
 import io.agentscope.core.event.AgentResultEvent;
 import io.agentscope.core.event.RequireExternalExecutionEvent;
+import io.agentscope.core.event.TextBlockDeltaEvent;
+import io.agentscope.core.event.ToolCallStartEvent;
+import io.agentscope.core.event.ToolResultEndEvent;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.MsgRole;
 import io.agentscope.core.message.TextBlock;
@@ -32,13 +35,16 @@ import io.agentscope.core.tool.Toolkit;
 import io.agentscope.extensions.model.openai.OpenAIChatModel;
 import io.agentscope.extensions.model.openai.compat.deepseek.DeepSeekFormatter;
 import io.agentscope.harness.agent.HarnessAgent;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.LinkedHashSet;
 import org.springframework.stereotype.Component;
+import reactor.core.publisher.Flux;
 
 @Component
 public class AgentScopeRuntime {
@@ -296,10 +302,10 @@ public class AgentScopeRuntime {
                 .baseUrl(properties.getDeepseekBaseUrl())
                 .modelName(definition.modelName())
                 .formatter(new DeepSeekFormatter())
-                .stream(false)
+                .stream(true)
                 .generateOptions(GenerateOptions.builder()
                         .temperature(definition.temperature())
-                        .stream(false)
+                        .stream(true)
                         .build())
                 .build();
     }
@@ -326,11 +332,13 @@ public class AgentScopeRuntime {
             List<Msg> messages,
             RuntimeContext context,
             List<PlatformEvent> events) {
-        List<AgentEvent> sdkEvents = agent.streamEvents(messages, context).collectList().block();
+        RuntimeExecutionContext execution = context.get(RuntimeExecutionContext.class);
+        List<AgentEvent> sdkEvents = journalEvents(
+                agent.streamEvents(messages, context), execution.sessionId(), execution.runId())
+                .collectList().block();
         String output = null;
         PendingInteraction pending = null;
         for (AgentEvent event : sdkEvents == null ? List.<AgentEvent>of() : sdkEvents) {
-            events.add(normalize(event));
             if (event instanceof AgentResultEvent resultEvent) {
                 output = resultEvent.getResult().getTextContent();
             } else if (event instanceof RequireExternalExecutionEvent requireEvent
@@ -347,13 +355,59 @@ public class AgentScopeRuntime {
         return new TurnOutcome(output, pending);
     }
 
+    Flux<AgentEvent> journalEvents(Flux<AgentEvent> source, String sessionId, String runId) {
+        return source.bufferTimeout(100, Duration.ofMillis(300))
+                .doOnNext(batch -> {
+                    List<PlatformEvent> updates = new ArrayList<>();
+                    for (AgentEvent event : batch) {
+                        // Reasoning and tool argument deltas are not user-facing progress.
+                        if (event instanceof TextBlockDeltaEvent
+                                || event instanceof ToolCallStartEvent
+                                || event instanceof ToolResultEndEvent
+                                || event.getType().name().equals("MODEL_CALL_START")
+                                || event instanceof AgentResultEvent
+                                || event instanceof RequireExternalExecutionEvent) {
+                            PlatformEvent update = normalize(event);
+                            if (event instanceof TextBlockDeltaEvent && !updates.isEmpty()) {
+                                PlatformEvent previous = updates.get(updates.size() - 1);
+                                if (previous.type().equals(update.type())
+                                        && Objects.equals(previous.payload().get("block_id"),
+                                                update.payload().get("block_id"))
+                                        && Objects.equals(previous.payload().get("reply_id"),
+                                                update.payload().get("reply_id"))) {
+                                    previous.payload().put("text", previous.payload().get("text").toString()
+                                            + update.payload().get("text"));
+                                    continue;
+                                }
+                            }
+                            updates.add(update);
+                        }
+                    }
+                    if (!updates.isEmpty()) {
+                        journalService.persistEvents(sessionId, runId, updates);
+                    }
+                })
+                .flatMapIterable(batch -> batch);
+    }
+
     private PlatformEvent normalize(AgentEvent event) {
         String type = event.getType().name();
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("sdk_event_type", event.getType().name());
         payload.put("event_id", event.getId());
         payload.put("source", event.getSource());
-        if (event instanceof AgentResultEvent result) {
+        if (event instanceof TextBlockDeltaEvent delta) {
+            payload.put("block_id", delta.getBlockId());
+            payload.put("reply_id", delta.getReplyId());
+            payload.put("text", delta.getDelta());
+        } else if (event instanceof ToolCallStartEvent tool) {
+            payload.put("tool_call_id", tool.getToolCallId());
+            payload.put("tool_name", tool.getToolCallName());
+        } else if (event instanceof ToolResultEndEvent tool) {
+            payload.put("tool_call_id", tool.getToolCallId());
+            payload.put("tool_name", tool.getToolCallName());
+            payload.put("state", tool.getState().name());
+        } else if (event instanceof AgentResultEvent result) {
             type = "FINAL_MESSAGE";
             payload.put("text", result.getResult().getTextContent());
         } else if (event instanceof RequireExternalExecutionEvent require) {

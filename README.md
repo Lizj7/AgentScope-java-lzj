@@ -169,7 +169,8 @@ RUN_DEEPSEEK_INTEGRATION_TESTS=true mvn -Dtest=RealSkillBuilderSmokeTest test
 
 ## Vue 3 前端
 
-前端工程统一位于 `web/`，要求 Node.js 20.19+（20.x）和 pnpm 10.34.6。开发服务器会将
+前端工程统一位于 `web/`，使用 Vue 3 + JavaScript，业务代码、组件脚本、测试和构建配置均为 JavaScript，
+无需编写 TypeScript 或执行类型编译。要求 Node.js 20.19+（20.x）和 pnpm 10.34.6。开发服务器会将
 `/api` 代理到本地 Java 服务的 `http://127.0.0.1:8000`：
 
 ```bash
@@ -185,6 +186,8 @@ pnpm build
 pnpm test
 pnpm test:e2e
 ```
+
+前端目录、配置及内网维护步骤见 [web/README.md](web/README.md)。
 
 浏览器入口为 <http://127.0.0.1:5173>。生产环境应将 `web/dist/` 作为静态站点部署，并将
 `/api/` 同源反向代理到 Java 服务；Vue Router history 路由需回退到 `index.html`。

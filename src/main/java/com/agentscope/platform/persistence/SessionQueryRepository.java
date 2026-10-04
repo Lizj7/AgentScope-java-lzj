@@ -4,6 +4,7 @@ import com.agentscope.platform.api.dto.SessionViews.AgentMessageView;
 import com.agentscope.platform.api.dto.SessionViews.AgentSessionView;
 import com.agentscope.platform.api.dto.SessionViews.AgentStageResultView;
 import com.agentscope.platform.api.dto.SessionViews.HumanInteractionView;
+import com.agentscope.platform.api.dto.SessionViews.RunEventView;
 import com.agentscope.platform.runtime.HumanInteractionContractService;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -54,7 +55,7 @@ public class SessionQueryRepository {
         List<SessionRow> rows = jdbcTemplate.query(
                 SELECT_SESSIONS,
                 SessionQueryRepository::mapSessionRow);
-        return loadAggregates(rows);
+        return loadAggregates(rows, false);
     }
 
     public Optional<AgentSessionView> findById(String sessionId) {
@@ -62,10 +63,10 @@ public class SessionQueryRepository {
                 SELECT_SESSION,
                 Map.of("id", sessionId),
                 SessionQueryRepository::mapSessionRow);
-        return loadAggregates(rows).stream().findFirst();
+        return loadAggregates(rows, true).stream().findFirst();
     }
 
-    private List<AgentSessionView> loadAggregates(List<SessionRow> rows) {
+    private List<AgentSessionView> loadAggregates(List<SessionRow> rows, boolean includeEvents) {
         if (rows.isEmpty()) {
             return List.of();
         }
@@ -90,8 +91,28 @@ public class SessionQueryRepository {
                         errors.get(row.id()),
                         interactions.get(row.id()),
                         messages.getOrDefault(row.id(), List.of()),
-                        stageResults.getOrDefault(row.id(), List.of())))
+                        stageResults.getOrDefault(row.id(), List.of()),
+                        includeEvents ? loadEvents(row.id()) : List.of()))
                 .toList();
+    }
+
+    private List<RunEventView> loadEvents(String sessionId) {
+        String sql = """
+                SELECT id, run_id, sequence_no, event_type, payload_json, created_at
+                FROM jng_agent_run_event
+                WHERE run_id = (
+                    SELECT id FROM jng_agent_run WHERE session_id = :sessionId
+                    ORDER BY created_at DESC, id DESC LIMIT 1
+                )
+                ORDER BY sequence_no
+                """;
+        return jdbcTemplate.query(sql, Map.of("sessionId", sessionId), (resultSet, rowNumber) -> new RunEventView(
+                resultSet.getString("id"),
+                resultSet.getString("run_id"),
+                resultSet.getInt("sequence_no"),
+                resultSet.getString("event_type"),
+                jsonColumnMapper.objectNode(resultSet.getObject("payload_json")),
+                localDateTime(resultSet, "created_at")));
     }
 
     private Map<String, List<AgentMessageView>> loadMessages(List<String> sessionIds) {
