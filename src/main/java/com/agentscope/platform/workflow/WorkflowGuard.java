@@ -89,7 +89,8 @@ public final class WorkflowGuard {
         state.setCurrentStage(target);
         addDistinct(state.getVisitedStages(), target);
         int contextSize = agentState == null ? 0 : agentState.getContext().size();
-        state.setStageStartedAtContextIndex(Math.max(0, contextSize - 1));
+        // Results already in the context belong to the prior stage and cannot satisfy a new stage's gate.
+        state.setStageStartedAtContextIndex(contextSize);
         return accepted(target);
     }
 
@@ -139,7 +140,7 @@ public final class WorkflowGuard {
         if (state == null || state.getContext().isEmpty()) {
             return names;
         }
-        int first = Math.min(Math.max(0, startIndex), Math.max(0, state.getContext().size() - 1));
+        int first = Math.min(Math.max(0, startIndex), state.getContext().size());
         for (Msg message : state.getContext().subList(first, state.getContext().size())) {
             for (ToolResultBlock result : message.getContentBlocks(ToolResultBlock.class)) {
                 if (result.getState() == ToolResultState.SUCCESS) {

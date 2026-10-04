@@ -65,4 +65,18 @@ describe('human review panel', () => {
     expect(wrapper.emitted('submit')[0][0]).toEqual({ schema_version: 1, action: 'retry', comment: '' })
     wrapper.unmount()
   })
+  it('shows evidence gaps without a tool-failure banner or repair retry button', () => {
+    const initial = interaction()
+    initial.request_json.data.stage_blocked = true
+    initial.request_json.data.tool_errors = [{
+      tool: 'get_relation_path', message: 'HANGZHOU_BANK -> EVERGRANDE 深度4内未找到关系路径',
+    }]
+    const wrapper = mount(HumanReviewPanel, { props: { interaction: initial, busy: false } })
+    expect(wrapper.find('.evidence-gap').text()).toContain('不能据此判断客户无风险')
+    expect(wrapper.find('.blocked-review').exists()).toBe(false)
+    expect(button(wrapper, '数据源修复后重试')).toBeUndefined()
+    expect(button(wrapper, '确认并继续')).toBeDefined()
+    wrapper.unmount()
+  })
+
 })

@@ -16,7 +16,18 @@ public class CustomerRelationQueryRepository {
                    target_customer_name, relation_type, relation_direction, ownership_pct,
                    relation_strength, risk_weight, confidence, evidence_source, evidence_ref,
                    status, metadata_json
-            FROM bsg_customer_relation
+            FROM (
+                SELECT id, source_entity_code AS source_customer_code, source_entity_name AS source_customer_name,
+                       target_entity_code AS target_customer_code, target_entity_name AS target_customer_name,
+                       relation_type, relation_direction, ownership_pct, relation_strength, risk_weight,
+                       confidence, evidence_source, evidence_ref, status, metadata_json
+                FROM bsg_corporate_relation
+                UNION ALL
+                SELECT id, party_a_code, party_a_name, party_b_code, party_b_name,
+                       business_relation_type, 'directed', NULL, relation_strength, risk_weight,
+                       confidence, evidence_source, evidence_ref, status, metadata_json
+                FROM bsg_business_fund_relation
+            ) relations
             WHERE status = 'active'
             """;
 

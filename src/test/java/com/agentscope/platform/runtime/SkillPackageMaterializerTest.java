@@ -64,6 +64,30 @@ class SkillPackageMaterializerTest {
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("resource mismatch");
     }
 
+    @Test
+    void shouldRejectChangedRunFilesEvenWhenManifestAndCacheRemainIntact() throws Exception {
+        SkillPackageMaterializer materializer = materializer();
+        SkillPackage source = skill("references/a.txt", "alpha");
+        Path run = materializer.materializeRun("session-1", "run-1", List.of(source)).get(0);
+        Files.writeString(run.resolve("references/a.txt"), "modified by prior execution");
+
+        assertThatThrownBy(() -> materializer.materializeRun("session-1", "run-1", List.of(source)))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("resource mismatch");
+        assertThat(Files.readString(materializer.ensureCache(source).resolve("references/a.txt")))
+                .isEqualTo("alpha");
+    }
+
+    @Test
+    void shouldRejectMissingRunFilesOnReuse() throws Exception {
+        SkillPackageMaterializer materializer = materializer();
+        SkillPackage source = skill("references/a.txt", "alpha");
+        Path run = materializer.materializeRun("session-1", "run-1", List.of(source)).get(0);
+        Files.delete(run.resolve("SKILL.md"));
+
+        assertThatThrownBy(() -> materializer.materializeRun("session-1", "run-1", List.of(source)))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("Incomplete");
+    }
+
     private SkillPackageMaterializer materializer() {
         PlatformProperties properties = new PlatformProperties();
         properties.setSkillCacheRoot(temporaryDirectory.resolve("cache").toString());

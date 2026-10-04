@@ -203,6 +203,39 @@ class HumanInteractionContractServiceTest {
                 .doesNotContainKeys("evergrande_candidates", "industry_peers");
     }
 
+    @Test
+    void shouldMoveLegacyEmptyPathResultsToDataGapsAndClearTheirBlock() {
+        ObjectNode request = reviewWithIssues(List.of(Map.of(
+                "tool", "get_relation_path", "message", "HANGZHOU_BANK -> EVERGRANDE 深度4内未找到关系路径")));
+        ObjectNode normalized = service.normalizeForRead(request);
+        assertThat(normalized.path("data").path("stage_blocked").asBoolean()).isFalse();
+        assertThat(normalized.path("data").path("tool_errors")).isEmpty();
+        assertThat(normalized.path("data").path("data_gaps")).hasSize(1);
+        assertThat(service.normalizeForRead(normalized)).isEqualTo(normalized);
+    }
+
+    @Test
+    void shouldKeepTimeoutsUnknownFailuresAndIndependentBlocks() {
+        ObjectNode request = reviewWithIssues(List.of(
+                Map.of("tool", "get_relation_path", "code", "no_relation_path", "message", "无匹配"),
+                Map.of("tool", "get_relation_path", "code", "timeout", "message", "深度4内未找到关系路径"),
+                Map.of("tool", "lookup", "message", "未知失败")));
+        ObjectNode data = (ObjectNode) service.normalizeForRead(request).path("data");
+        assertThat(data.path("stage_blocked").asBoolean()).isTrue();
+        assertThat(data.path("tool_errors")).hasSize(2);
+        assertThat(data.path("data_gaps")).hasSize(1);
+        ObjectNode independent = reviewWithIssues(List.of());
+        assertThat(service.normalizeForRead(independent).path("data").path("stage_blocked").asBoolean())
+                .isTrue();
+    }
+
+    private ObjectNode reviewWithIssues(List<Map<String, String>> issues) {
+        return objectMapper.valueToTree(Map.of(
+                "interaction_type", "customer_relation_confirmation", "title", "确认", "instruction", "请审核",
+                "data", Map.of("subject", Map.of("code", "EVENT", "name", "舆情主体"),
+                        "stage_blocked", true, "tool_errors", issues)));
+    }
+
     @SuppressWarnings("unchecked")
     private static Map<String, Object> stringObjectMap(Object value) {
         return (Map<String, Object>) value;

@@ -118,7 +118,7 @@ export function parseRelationshipReview(requestJson) {
     seen.add(key)
     return true
   })
-  if (!subjects.length && !companies.length && !isBlockedReview(requestJson))
+  if (!subjects.length && !companies.length && !isBlockedReview(requestJson) && !reviewIssues(requestJson).gaps.length)
     return null
   return {
     payload: { ...payload },
@@ -129,10 +129,30 @@ export function parseRelationshipReview(requestJson) {
     simulated: isSimulatedPayload(payload),
   }
 }
+const noMatchCodes = new Set(['no_match', 'no_relation_path', 'no_business_relation_path', 'no_exposure_records', 'entity_not_found'])
+const pathTools = new Set(['get_relation_path', 'get_business_relation_path'])
+const legacyEmptyPath = /^(?:[^\r\n]*?\s)?(?:限定)?深度[0-9]*内未找到(?:业务\/资金|尽调)?关系路径[。.]?$/
+function isNoMatch(issue) {
+  const code = reviewText(issue, 'code').toLowerCase()
+  if (code)
+    return noMatchCodes.has(code)
+  const tool = reviewText(issue, ['tool', 'name']).split('__').at(-1)
+  return pathTools.has(tool) && legacyEmptyPath.test(reviewText(issue, ['message', 'error']))
+}
+export function reviewIssues(requestJson) {
+  const payload = isRecord(requestJson.data) ? requestJson.data : requestJson
+  const reported = items(payload.tool_errors)
+  return {
+    failures: reported.filter((issue) => !isNoMatch(issue)),
+    gaps: [...items(payload.data_gaps), ...reported.filter(isNoMatch)],
+    emptyLookupsOnly: reported.length > 0 && reported.every(isNoMatch),
+  }
+}
 export function isBlockedReview(requestJson) {
   const payload = isRecord(requestJson.data) ? requestJson.data : requestJson
-  return payload.stage_blocked === true || payload.status === 'stage_blocked'
-    || (Array.isArray(payload.tool_errors) && payload.tool_errors.some(isRecord))
+  const { failures, emptyLookupsOnly } = reviewIssues(requestJson)
+  return failures.length > 0 || (!emptyLookupsOnly
+    && (payload.stage_blocked === true || payload.status === 'stage_blocked'))
 }
 function endpointMatches(relation, side, accepted) {
   const value = endpoint(relation, side)

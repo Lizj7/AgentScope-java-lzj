@@ -31,7 +31,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -103,8 +102,7 @@ public class SkillBuilderCommandService {
         String markdown = canonicalMarkdown(
                 request.suggestedName(),
                 request.suggestedDescription(),
-                request.draftMarkdown(),
-                objectMapper);
+                request.draftMarkdown());
         validateWorkflow(markdown, request.suggestedSkillType());
         commandRepository.updateDraft(
                 sessionId,
@@ -211,7 +209,7 @@ public class SkillBuilderCommandService {
         List<String> serverIds = distinctIds(request.mcpServerIds());
         List<McpRequirementSource> requirements = loadRequirements(serverIds);
         String markdown = canonicalMarkdown(
-                request.name(), request.description(), request.markdown(), objectMapper);
+                request.name(), request.description(), request.markdown());
         validateWorkflow(markdown, request.skillType());
         SkillCreateRequest skillRequest = new SkillCreateRequest(
                 request.name(),
@@ -249,7 +247,7 @@ public class SkillBuilderCommandService {
                     "Package name and type must match the existing SKILL");
         }
         String markdown = canonicalMarkdown(
-                request.name(), request.description(), request.markdown(), objectMapper);
+                request.name(), request.description(), request.markdown());
         validateWorkflow(markdown, skill.skillType());
         List<String> serverIds = distinctIds(request.mcpServerIds());
         skillCommandRepository.insertPackageVersion(skill,
@@ -270,9 +268,9 @@ public class SkillBuilderCommandService {
                 skill.mcpRequirements().stream().map(item -> item.mcpServerId()).toList()));
     }
 
-    private String canonicalMarkdown(String name, String description, String markdown, ObjectMapper mapper) {
+    private String canonicalMarkdown(String name, String description, String markdown) {
         try {
-            return SkillMarkdownSupport.canonicalMarkdown(name, description, markdown, mapper);
+            return SkillMarkdownSupport.canonicalMarkdown(name, description, markdown, objectMapper);
         } catch (IllegalArgumentException exception) {
             throw new ApiRequestException(HttpStatus.UNPROCESSABLE_ENTITY, exception.getMessage());
         }
@@ -340,15 +338,15 @@ public class SkillBuilderCommandService {
 
     private List<McpRequirementSource> loadRequirements(List<String> serverIds) {
         List<McpRequirementSource> loaded = skillCommandRepository.findMcpServers(serverIds);
-        Set<String> found = loaded.stream().map(McpRequirementSource::id).collect(Collectors.toSet());
-        List<String> missing = serverIds.stream().filter(id -> !found.contains(id)).toList();
+        Map<String, McpRequirementSource> byId = loaded.stream()
+                .collect(Collectors.toMap(McpRequirementSource::id, Function.identity()));
+        List<String> missing = serverIds.stream().filter(id -> !byId.containsKey(id)).toList();
         if (!missing.isEmpty()) {
             throw new ApiRequestException(
                     HttpStatus.UNPROCESSABLE_ENTITY,
                     Map.of("missing_mcp_server_ids", missing));
         }
-        Map<String, McpRequirementSource> byId = loaded.stream()
-                .collect(Collectors.toMap(McpRequirementSource::id, Function.identity()));
+        // Keep the caller's order even when the database returns a different order.
         return serverIds.stream().map(byId::get).toList();
     }
 

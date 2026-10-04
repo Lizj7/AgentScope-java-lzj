@@ -166,7 +166,7 @@ public class BusinessFundRelationService {
                 queue.addLast(new PathState(adjacent.neighborCode(), codes, edges));
             }
         }
-        return pathError("限定深度内未找到尽调关系路径");
+        return pathError("限定深度内未找到尽调关系路径", "no_business_relation_path");
     }
 
     private Map<String, List<AdjacentRelation>> adjacency(List<BusinessFundRelation> rows) {
@@ -277,8 +277,15 @@ public class BusinessFundRelationService {
     }
 
     private Map<String, Object> pathError(String message) {
+        return pathError(message, "entity_not_found");
+    }
+
+    private Map<String, Object> pathError(String message, String code) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("path", null);
+        result.put("query_status", "no_match");
+        result.put("code", code);
+        result.put("message", message);
         result.put("error", message);
         return result;
     }

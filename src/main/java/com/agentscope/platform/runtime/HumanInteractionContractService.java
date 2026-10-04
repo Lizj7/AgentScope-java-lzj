@@ -147,6 +147,7 @@ public class HumanInteractionContractService {
                 Map.entry("target_institution_search", targetSearch),
                 Map.entry("evidence_notice", stringSchema()),
                 Map.entry("tool_errors", arraySchema(toolError)),
+                Map.entry("data_gaps", arraySchema(toolError)),
                 Map.entry("stage_blocked", Map.of("type", "boolean")),
                 Map.entry("is_simulated", Map.of("type", "boolean"))));
         return Map.of(
@@ -225,11 +226,23 @@ public class HumanInteractionContractService {
         appendCandidates(companies, data.path("industry_peers"), "industry_peer");
         companies = deduplicateCandidates(companies);
 
-        ArrayNode toolErrors = toolErrors(data.path("tool_errors"));
-        boolean stageBlocked = data.path("stage_blocked").asBoolean()
-                || "stage_blocked".equals(text(data, "status"))
-                || !toolErrors.isEmpty();
-        if (subjects.isEmpty() && companies.isEmpty() && !stageBlocked) {
+        ArrayNode reportedErrors = toolErrors(data.path("tool_errors"));
+        ArrayNode toolErrors = objectMapper.createArrayNode();
+        ArrayNode dataGaps = toolErrors(data.path("data_gaps"));
+        for (JsonNode issue : reportedErrors) {
+            if (ReviewIssueClassifier.isNoMatch(
+                    text(issue, "tool"), text(issue, "code"), text(issue, "message"))) {
+                dataGaps.add(issue);
+            } else {
+                toolErrors.add(issue);
+            }
+        }
+        boolean explicitBlock = data.path("stage_blocked").asBoolean()
+                || "stage_blocked".equals(text(data, "status"));
+        // Clear the legacy block only when all reported errors are positively identified empty lookups.
+        boolean emptyLookupsOnly = !reportedErrors.isEmpty() && toolErrors.isEmpty();
+        boolean stageBlocked = !toolErrors.isEmpty() || (explicitBlock && !emptyLookupsOnly);
+        if (subjects.isEmpty() && companies.isEmpty() && !stageBlocked && dataGaps.isEmpty()) {
             throw invalid("customer relation review requires at least one candidate");
         }
 
@@ -249,6 +262,7 @@ public class HumanInteractionContractService {
                 "evidence_notice",
                 firstText(data, List.of("evidence_notice", "dataset_notice"), ""));
         canonicalData.set("tool_errors", toolErrors);
+        canonicalData.set("data_gaps", dataGaps);
         canonicalData.put("stage_blocked", stageBlocked);
         canonicalData.put("is_simulated", isSimulated(data));
 

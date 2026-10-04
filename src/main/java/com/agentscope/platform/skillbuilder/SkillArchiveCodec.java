@@ -145,17 +145,7 @@ public final class SkillArchiveCodec {
                 }
                 resources.add(new Resource(path, entry.getValue(), SkillResourceSupport.mediaType(path)));
             }
-            // A regular file cannot also be the parent directory of another file.
-            for (String path : files.keySet()) {
-                int slash = path.indexOf('/');
-                while (slash >= 0) {
-                    String parent = path.substring(0, slash);
-                    if (files.keySet().stream().anyMatch(candidate -> candidate.equalsIgnoreCase(parent))) {
-                        throw invalid("ZIP has conflicting file and directory paths");
-                    }
-                    slash = path.indexOf('/', slash + 1);
-                }
-            }
+            validateFileHierarchy(files.keySet());
             return new ImportedSkill(name, description, type, markdown, List.copyOf(resources));
         } catch (ApiRequestException exception) {
             throw exception;
@@ -172,6 +162,21 @@ public final class SkillArchiveCodec {
         }
     }
 
+    private static void validateFileHierarchy(Set<String> paths) {
+        // Use the same case-insensitive policy as duplicate entry validation on macOS/Windows.
+        Set<String> filePaths = new HashSet<>();
+        paths.forEach(path -> filePaths.add(path.toLowerCase(Locale.ROOT)));
+        for (String path : filePaths) {
+            int slash = path.indexOf('/');
+            while (slash >= 0) {
+                if (filePaths.contains(path.substring(0, slash))) {
+                    throw invalid("ZIP has conflicting file and directory paths");
+                }
+                slash = path.indexOf('/', slash + 1);
+            }
+        }
+    }
+
     private static String findWrappedDocument(Map<String, byte[]> files) {
         List<String> documents = files.keySet().stream()
                 .filter(path -> path.matches("[^/]+/SKILL\\.md")).toList();
@@ -182,7 +187,8 @@ public final class SkillArchiveCodec {
     }
 
     public static byte[] write(String markdown, List<Resource> resources) {
-        long size = markdown.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+        byte[] markdownBytes = markdown.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        long size = markdownBytes.length;
         for (Resource resource : resources) {
             if (resource.bytes().length > SkillResourceSupport.MAX_FILE_BYTES) {
                 throw tooLarge("Attachment exceeds the 20 MB limit");
@@ -195,7 +201,7 @@ public final class SkillArchiveCodec {
         try {
             ByteArrayOutputStream output = new ByteArrayOutputStream();
             try (ZipOutputStream zip = new ZipOutputStream(output)) {
-                writeEntry(zip, "SKILL.md", markdown.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                writeEntry(zip, "SKILL.md", markdownBytes);
                 for (Resource resource : resources) {
                     writeEntry(zip, SkillResourceSupport.safePath(resource.path()), resource.bytes());
                 }

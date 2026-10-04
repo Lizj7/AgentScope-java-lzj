@@ -22,15 +22,19 @@ public class RiskExposureMcpServer {
 
     private final McpToolResultFactory resultFactory;
 
+    private final BankCreditScreeningService creditScreening;
+
     public RiskExposureMcpServer(
             RiskExposureService service,
-            McpToolResultFactory resultFactory) {
+            McpToolResultFactory resultFactory,
+            BankCreditScreeningService creditScreening) {
         this.service = service;
         this.resultFactory = resultFactory;
+        this.creditScreening = creditScreening;
     }
 
     public List<McpServerFeatures.SyncToolSpecification> tools() {
-        return List.of(getCustomerExposures(), aggregateRiskExposure());
+        return List.of(getCustomerExposures(), aggregateRiskExposure(), screenBankCreditCustomers());
     }
 
     private McpServerFeatures.SyncToolSpecification getCustomerExposures() {
@@ -55,13 +59,31 @@ public class RiskExposureMcpServer {
                         McpArguments.optionalStringList(arguments, "exposure_types"))));
     }
 
+    private McpServerFeatures.SyncToolSpecification screenBankCreditCustomers() {
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("bank_code", McpToolSchemas.string("Bank institution code, e.g. HANGZHOU_BANK."));
+        properties.put("customer_codes", McpToolSchemas.requiredStringArray(
+                "Exact entity codes from event and transmission-path candidates, maximum 500. No fuzzy names."));
+        properties.put("as_of_date", McpToolSchemas.string("Credit snapshot date in ISO format YYYY-MM-DD."));
+        McpSchema.Tool tool = McpToolSchemas.tool("screen_bank_credit_customers",
+                "Match entities to bank customer identities and dated credit facilities, including undrawn and "
+                        + "off-balance facilities. A missing record does not prove non-membership or no risk.",
+                properties, List.of("bank_code", "customer_codes", "as_of_date"));
+        return new McpServerFeatures.SyncToolSpecification(tool, (exchange, arguments) ->
+                resultFactory.success(creditScreening.screen(
+                        McpArguments.requiredString(arguments, "bank_code"),
+                        McpArguments.requiredStringList(arguments, "customer_codes"),
+                        java.time.LocalDate.parse(McpArguments.requiredString(arguments, "as_of_date")))));
+    }
+
     private McpServerFeatures.SyncToolSpecification aggregateRiskExposure() {
         Map<String, Object> properties = new LinkedHashMap<>();
         properties.put("customers", McpToolSchemas.requiredStringArray(
                 "Confirmed customer codes or names included in the investigation."));
         McpSchema.Tool tool = McpToolSchemas.tool(
                 "aggregate_risk_exposure",
-                "Aggregate simulated exposure metrics for selected customer codes or names.",
+                "Aggregate simulated exposures separately by snapshot date and currency. "
+                        + "Mixed snapshots return no combined total.",
                 properties,
                 List.of("customers"));
         return new McpServerFeatures.SyncToolSpecification(tool, (exchange, arguments) ->

@@ -30,8 +30,8 @@ AgentScope 和数据库框架。SDK 事件、消息与状态必须在 `runtime` 
 ## 数据库约束
 
 - 直接复用 `agentscope_platform`，不得创建新数据库。
-- 现阶段不执行任何 DDL 或种子数据脚本。
+- DDL 与种子数据必须有明确任务授权。本次客户/授信接入和废弃表清理由用户明确授权。
 - 保持 `bsg_`、`pmg_`、`jng_` 表名前缀和现有主键。
 - JSON 未知字段必须保留；模拟数据标记和免责声明不得丢失。
-- 未来确需增量迁移时须从 `V0009` 开始，并单独评审后启用；不得复用
-  Alembic 的 `pmg_schema_version`。
+- 增量迁移从 `V0009` 开始，执行记录见 `docs/TIDB_SCHEMA.md`；不复用
+  Alembic 的 `pmg_schema_version`，旧标记已备份后退役。

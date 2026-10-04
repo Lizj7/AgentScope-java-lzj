@@ -48,4 +48,31 @@ describe('session progress polling', () => {
     expect(session.value.id).toBe('s2')
     scope.stop()
   })
+  it('does not queue another request when onUpdate explicitly stops polling', async () => {
+    vi.useFakeTimers()
+    const session = ref({ id: 's1', status: 'running' })
+    const get = vi.spyOn(sessionsApi, 'get').mockResolvedValue(session.value)
+    const scope = effectScope()
+    let stopPolling
+    scope.run(() => {
+      ({ stopPolling } = useSessionPolling(session, () => stopPolling()))
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(get).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+    scope.stop()
+  })
+  it('does not queue another request when the update callback disposes its scope', async () => {
+    vi.useFakeTimers()
+    const session = ref({ id: 's1', status: 'running' })
+    const get = vi.spyOn(sessionsApi, 'get').mockResolvedValue(session.value)
+    const scope = effectScope()
+    scope.run(() => useSessionPolling(session, () => scope.stop()))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(get).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
 })

@@ -194,3 +194,24 @@ pnpm test:e2e
 
 SKILL 附件现在上传至 RustFS，配置、数据库迁移及 Python 脚本执行接入方案见
 [SKILL_STORAGE_AND_PYTHON.md](docs/SKILL_STORAGE_AND_PYTHON.md)。
+
+## 杭州银行舆情风险排查
+
+只读 MCP 工具 `screen_bank_credit_customers` 根据机构、企业精确编码和业务日期，
+查询银行客户身份与授信快照，覆盖已用信、未提款和表外业务。身份未知、范围未知与零余额分开返回。
+阶段二扩展关系后筛选我行客户，人工确认后阶段三重新筛选，保留非我行传导节点。
+主控流程 [v5](docs/skills/opinion-risk-investigation-v5.md) 已发布并绑定，
+已有 Session 的固定 SKILL/MCP 快照不会自动更新。
+
+完整表结构、全部表/字段注释和迁移执行记录见 [TiDB 当前表结构](docs/TIDB_SCHEMA.md)，
+全量建表 SQL 为 [tidb_schema.sql](scripts/sql/tidb_schema.sql)。
+业务口径见 [银行舆情风险排查](docs/BANK_PUBLIC_OPINION_SCREENING.md)。
+只读核验新 MCP：`python3 scripts/verify_bank_credit_mcp.py`，不会创建任务或调用模型。
+所有本轮演示客户和授信金额均为模拟，不能用于真实业务结论。
+
+跨行业演练已写入 TiDB：24 行业、100 个新增模拟客户，加原 4 个客户共 104 个；
+390 条新增授信快照，加原 4 条共 394 条。日期为 2026-09-30 与 2026-10-01。
+真实企业名称只用于新闻主体检索，模拟客户身份和假设业务链不能作为真实银行风险证据。
+行业与真实主体映射见 [跨行业演练指南](docs/HANGZHOU_MULTISECTOR_DEMO.md)，
+全部新增客户资料见 [客户目录](docs/HANGZHOU_BANK_CUSTOMER_CATALOG.csv)。
+只读核验：`python3 scripts/verify_hangzhou_multisector_mcp.py`，不创建任务或调用模型。

@@ -107,9 +107,8 @@ public class SkillPackageMaterializer {
                     "package_checksum", checksum));
         }
         Map<String, Object> manifest = Map.of("version", 1, "skills", entries);
-        Path manifestPath = target.resolve(".snapshot.json");
         if (Files.isDirectory(target)) {
-            verifyManifest(manifestPath, manifest);
+            verifyRunSnapshot(target, manifest, skills);
             return cachePaths.keySet().stream().map(target::resolve).toList();
         }
         Path staging = target.getParent().resolve(".skills." + UUID.randomUUID()).normalize();
@@ -122,12 +121,12 @@ public class SkillPackageMaterializer {
             objectMapper.writerWithDefaultPrettyPrinter()
                     .writeValue(staging.resolve(".snapshot.json").toFile(), manifest);
             move(staging, target);
-            verifyManifest(manifestPath, manifest);
+            verifyRunSnapshot(target, manifest, skills);
             return cachePaths.keySet().stream().map(target::resolve).toList();
         } catch (IOException exception) {
             deleteTree(staging);
             if (Files.isDirectory(target)) {
-                verifyManifest(manifestPath, manifest);
+                verifyRunSnapshot(target, manifest, skills);
                 return cachePaths.keySet().stream().map(target::resolve).toList();
             }
             throw new IllegalStateException("Unable to materialize runtime SKILL snapshot", exception);
@@ -149,6 +148,14 @@ public class SkillPackageMaterializer {
             }
         } catch (IOException exception) {
             throw new IllegalStateException("Incomplete cached SKILL package: " + target, exception);
+        }
+    }
+
+    private void verifyRunSnapshot(Path target, Map<String, Object> manifest, List<SkillPackage> skills) {
+        verifyManifest(target.resolve(".snapshot.json"), manifest);
+        // A valid manifest alone does not prove that a prior worker left the copied files intact.
+        for (SkillPackage skill : skills) {
+            verifyPackage(target.resolve(skill.name()), skill, packageChecksum(skill));
         }
     }
 

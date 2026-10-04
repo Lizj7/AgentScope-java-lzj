@@ -1,5 +1,6 @@
 package com.agentscope.platform.mcp;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -42,7 +43,13 @@ public final class McpArguments {
         if (!(value instanceof Number number)) {
             throw new IllegalArgumentException("Argument '" + name + "' must be an integer");
         }
-        return number.intValue();
+        try {
+            // Number.intValue() silently truncates fractions and wraps oversized values.
+            return new BigDecimal(number.toString()).intValueExact();
+        } catch (NumberFormatException | ArithmeticException exception) {
+            throw new IllegalArgumentException(
+                    "Argument '" + name + "' must be an integer in the 32-bit range", exception);
+        }
     }
 
     public static List<String> optionalStringList(Map<String, Object> arguments, String name) {

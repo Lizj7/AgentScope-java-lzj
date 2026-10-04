@@ -430,7 +430,15 @@ public class AgentScopeRuntime {
                 + "\n\n<orchestrator-skill>\n"
                 + "This published SKILL is the authoritative workflow. UpdateStage transitions "
                 + "are enforced. Publish every required stage result before moving on. Never "
-                + "return a final answer before a terminal stage.\n\n"
+                + "return a final answer before a terminal stage.\n"
+                + "A successful lookup with query_status=no_match is an evidence gap, not a tool failure. "
+                + "Put empty lookup outcomes in data_gaps; reserve tool_errors for operational failures. "
+                + "Never infer no risk from missing data. For bank public-opinion screening, the event entity "
+                + "is the analysis subject and the bank is the exposure owner. Retain intermediary entities "
+                + "in transmission paths. Use screen_bank_credit_customers when available to intersect "
+                + "event-related entity codes with bank customer identities and credit facility snapshots "
+                + "at the specified date. "
+                + "Include undrawn and off-balance exposures; do not require an ownership path to the bank.\n\n"
                 + orchestrator.markdown()
                 + "\n</orchestrator-skill>\n<workflow-guard-manifest>\n"
                 + json(spec)

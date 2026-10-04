@@ -43,15 +43,46 @@ public class RiskExposureService {
         result.put("role", normalizedRole);
         result.put("records", records);
         result.put("record_count", records.size());
-        result.put("amount_unit", "CNY yuan");
+        result.put("amount_unit", "currency units; see each record.currency");
         result.put("evidence_notice", RECORDS_NOTICE);
         return result;
     }
 
     public Map<String, Object> aggregateRiskExposure(List<String> customers) {
         List<RiskExposure> selected = repository.findAllActive().stream()
-                .filter(row -> customers.stream().anyMatch(customer -> matches(row, customer)))
+                .filter(row -> customers.stream().anyMatch(customer -> roleMatches(row, customer, "either")))
                 .toList();
+        // A snapshot is a stock, not a flow: different dates and currencies cannot be added.
+        Map<String, List<RiskExposure>> groups = selected.stream().collect(java.util.stream.Collectors.groupingBy(
+                row -> row.asOfDate() + ":" + row.currency(), LinkedHashMap::new,
+                java.util.stream.Collectors.toList()));
+        List<Map<String, Object>> snapshots = groups.values().stream().map(this::aggregateSnapshot).toList();
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("customers", List.copyOf(customers));
+        result.put("record_count", selected.size());
+        result.put("amount_unit", "currency units");
+        result.put("aggregation_status", groups.size() > 1 ? "multiple_snapshots" : "single_snapshot");
+        result.put("amounts_by_date_and_currency", snapshots);
+        Map<String, Object> single = Map.of();
+        if (snapshots.isEmpty()) {
+            single = aggregateSnapshot(List.of());
+        } else if (snapshots.size() == 1) {
+            single = snapshots.get(0);
+        }
+        // Keep legacy totals only when a single snapshot makes them meaningful.
+        result.put("currency", snapshots.size() == 1 ? snapshots.get(0).get("currency") : null);
+        result.put("totals", snapshots.size() <= 1 ? single.get("totals") : null);
+        result.put("by_exposure_type", snapshots.size() <= 1
+                ? single.get("by_exposure_type") : null);
+        result.put("by_risk_classification", snapshots.size() <= 1
+                ? single.get("by_risk_classification") : null);
+        result.put("records", selected.stream().map(this::record).toList());
+        result.put("evidence_notice", AGGREGATE_NOTICE);
+        result.put("aggregation_notice", "不同日期和币种分别汇总，多组快照不返回混合总额。");
+        return result;
+    }
+
+    private Map<String, Object> aggregateSnapshot(List<RiskExposure> selected) {
         BigDecimal exposureAmount = sum(selected, RiskExposure::exposureAmount);
         BigDecimal utilizedAmount = sum(selected, RiskExposure::utilizedAmount);
         BigDecimal securedAmount = sum(selected, RiskExposure::securedAmount);
@@ -64,6 +95,7 @@ public class RiskExposureService {
         totals.put("secured_amount", securedAmount);
         totals.put("overdue_amount", overdueAmount);
         totals.put("provision_amount", provisionAmount);
+        // Preserve the legacy net aggregate: clamp after summing, unlike each record's amount.
         totals.put("unsecured_amount", nonNegative(utilizedAmount.subtract(securedAmount)));
 
         Map<String, Map<String, BigDecimal>> byType = new LinkedHashMap<>();
@@ -74,10 +106,10 @@ public class RiskExposureService {
         }
 
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put("customers", List.copyOf(customers));
         result.put("record_count", selected.size());
-        result.put("currency", "CNY");
-        result.put("amount_unit", "yuan");
+        result.put("as_of_date", selected.isEmpty() ? null : selected.get(0).asOfDate().toString());
+        result.put("currency", selected.isEmpty() ? null : selected.get(0).currency());
+        result.put("amount_unit", "currency units");
         result.put("totals", totals);
         result.put("by_exposure_type", byType);
         result.put("by_risk_classification", byRisk);
@@ -88,6 +120,10 @@ public class RiskExposureService {
 
     private boolean roleMatches(RiskExposure row, String customer, String role) {
         String value = normalize(customer);
+        // An empty substring matches every name; it must not expand the confirmed customer scope.
+        if (value.isEmpty()) {
+            return false;
+        }
         boolean ownerMatch = value.equals(normalize(row.ownerCustomerCode()))
                 || value.equals(normalize(row.ownerCustomerName()))
                 || normalize(row.ownerCustomerName()).contains(value);
@@ -99,16 +135,6 @@ public class RiskExposureService {
             case "counterparty" -> counterpartyMatch;
             default -> ownerMatch || counterpartyMatch;
         };
-    }
-
-    private boolean matches(RiskExposure row, String customer) {
-        String value = normalize(customer);
-        return value.equals(normalize(row.ownerCustomerCode()))
-                || value.equals(normalize(row.ownerCustomerName()))
-                || value.equals(normalize(row.counterpartyCustomerCode()))
-                || value.equals(normalize(row.counterpartyCustomerName()))
-                || normalize(row.ownerCustomerName()).contains(value)
-                || normalize(row.counterpartyCustomerName()).contains(value);
     }
 
     private Map<String, Object> record(RiskExposure row) {

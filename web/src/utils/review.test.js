@@ -71,7 +71,7 @@ describe('relationship review', () => {
   })
 })
 import fixture from '../test/fixtures/customer-relation-v1.json'
-import { isBlockedReview } from './review'
+import { isBlockedReview, reviewIssues } from './review'
 describe('Java v1 compatibility', () => {
   it('matches the response consumed by the Java normalizer, including explicit empty arrays', () => {
     const parsed = parseRelationshipReview(fixture.request)
@@ -114,5 +114,28 @@ describe('Java v1 compatibility', () => {
     expect(parseRelationshipReview({ data: { target_institution_search: { queries: ['银行'] } } })?.subjects[0])
       .toMatchObject({ customer_name: '银行', candidate_type: 'subject' })
     expect(parseRelationshipReview({ ...fixture.request, interaction_type: 'other' })).toBeNull()
+  })
+})
+
+describe('empty lookups versus operational failures', () => {
+  it('moves legacy path absence to evidence gaps and clears the derived block', () => {
+    const request = { data: { stage_blocked: true, tool_errors: [
+      { tool: 'get_relation_path', message: 'HANGZHOU_BANK -> EVERGRANDE 深度4内未找到关系路径' },
+      { tool: 'get_business_relation_path', message: '限定深度内未找到尽调关系路径' },
+    ] } }
+    expect(isBlockedReview(request)).toBe(false)
+    expect(reviewIssues(request).gaps).toHaveLength(2)
+    expect(reviewIssues(request).failures).toEqual([])
+  })
+  it('does not hide explicit timeouts, unknown errors, or an independent stage block', () => {
+    const request = { data: { tool_errors: [
+      { tool: 'get_relation_path', code: 'timeout', message: '深度4内未找到关系路径' },
+      { tool: 'get_relation_path', code: 'no_relation_path', message: '无匹配' },
+      { tool: 'lookup', message: '未知失败' },
+    ] } }
+    expect(isBlockedReview(request)).toBe(true)
+    expect(reviewIssues(request).failures).toHaveLength(2)
+    expect(reviewIssues(request).gaps).toHaveLength(1)
+    expect(isBlockedReview({ data: { stage_blocked: true, data_gaps: [{ code: 'no_match' }] } })).toBe(true)
   })
 })

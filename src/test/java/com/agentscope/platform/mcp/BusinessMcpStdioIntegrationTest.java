@@ -8,6 +8,7 @@ import io.agentscope.core.tool.mcp.McpClientWrapper;
 import io.modelcontextprotocol.spec.McpSchema;
 import java.math.BigDecimal;
 import java.nio.file.Path;
+import java.nio.file.Files;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -27,7 +28,7 @@ class BusinessMcpStdioIntegrationTest {
     private String databaseUrl;
 
     @BeforeEach
-    void setUpDatabase() throws SQLException {
+    void setUpDatabase() throws Exception {
         databaseUrl = "jdbc:h2:file:" + tempDirectory.resolve("business-mcp")
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
         try (Connection connection = DriverManager.getConnection(databaseUrl, "sa", "");
@@ -130,6 +131,17 @@ class BusinessMcpStdioIntegrationTest {
                         '{"is_simulated":true}'
                     )
                     """);
+            for (String script : List.of("scripts/sql/migrations/V0009__bank_customer_credit.sql",
+                    "scripts/sql/migrations/V0012__bank_customer_profiles.sql",
+                    "scripts/sql/seed_hangzhou_bank_credit_demo.sql")) {
+                String content = Files.readString(Path.of(script))
+                        .replace("UTC_TIMESTAMP()", "CURRENT_TIMESTAMP");
+                for (String sql : content.split(";")) {
+                    if (!sql.isBlank()) {
+                        statement.execute(sql);
+                    }
+                }
+            }
         }
     }
 
@@ -176,7 +188,7 @@ class BusinessMcpStdioIntegrationTest {
         try (McpClientWrapper client = client("risk-exposures")) {
             client.initialize().block();
             assertThat(toolNames(client)).containsExactly(
-                    "get_customer_exposures", "aggregate_risk_exposure");
+                    "get_customer_exposures", "aggregate_risk_exposure", "screen_bank_credit_customers");
 
             McpSchema.CallToolResult result = client.callTool(
                     "aggregate_risk_exposure",
@@ -187,6 +199,21 @@ class BusinessMcpStdioIntegrationTest {
                     .containsEntry("evidence_notice", RiskExposureNotice.VALUE);
             assertThat(new BigDecimal(totals(result).get("unsecured_amount").toString()))
                     .isEqualByComparingTo("50.05");
+
+            McpSchema.CallToolResult scoped = client.callTool("screen_bank_credit_customers",
+                    Map.of("bank_code", "HANGZHOU_BANK", "customer_codes", List.of("SIM_XINGLAN_AUTO", "SIM_XINGLAN"),
+                            "as_of_date", "2026-09-30")).block();
+            assertThat(scoped.isError()).isFalse();
+            assertThat(structured(scoped)).containsEntry("snapshot_status", "partial");
+            assertThat(structured(scoped).get("credit_customer_codes")).isEqualTo(List.of("SIM_XINGLAN_AUTO"));
+            McpSchema.CallToolResult reversed = client.callTool("screen_bank_credit_customers",
+                    Map.of("bank_code", "BANK", "customer_codes", List.of("EVERGRANDE"),
+                            "as_of_date", "2026-09-26")).block();
+            assertThat(structured(reversed)).containsEntry("snapshot_status", "no_bank_records_at_date");
+            McpSchema.CallToolResult stale = client.callTool("screen_bank_credit_customers",
+                    Map.of("bank_code", "HANGZHOU_BANK", "customer_codes", List.of("SIM_XINGLAN_AUTO"),
+                            "as_of_date", "2026-09-29")).block();
+            assertThat(structured(stale).get("credit_customer_codes")).isEqualTo(List.of());
         }
     }
 

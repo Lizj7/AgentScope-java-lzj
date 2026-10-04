@@ -81,6 +81,17 @@ class SkillArchiveCodecTest {
                 .isInstanceOf(ApiRequestException.class).hasMessageContaining("20 MB");
     }
 
+    @Test
+    void shouldRejectCaseInsensitiveParentConflictsRegardlessOfEntryOrder() {
+        var parent = new SkillArchiveCodec.Resource("Assets/Reports", new byte[0], "text/plain");
+        var child = new SkillArchiveCodec.Resource("assets/reports/a.txt", new byte[0], "text/plain");
+        for (var resources : List.of(List.of(parent, child), List.of(child, parent))) {
+            byte[] zip = SkillArchiveCodec.write(MARKDOWN, resources);
+            assertThatThrownBy(() -> SkillArchiveCodec.read(zip))
+                    .isInstanceOf(ApiRequestException.class).hasMessageContaining("conflicting");
+        }
+    }
+
     private byte[] archive(String first, byte[] firstBytes, String second, byte[] secondBytes) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try (ZipOutputStream zip = new ZipOutputStream(out)) {

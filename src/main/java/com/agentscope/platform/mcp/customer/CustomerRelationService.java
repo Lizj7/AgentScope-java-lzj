@@ -149,7 +149,7 @@ public class CustomerRelationService {
                 queue.addLast(new PathState(adjacent.neighborCode(), nextCodes, nextEdges));
             }
         }
-        return pathError("限定深度内未找到关系路径");
+        return pathError("限定深度内未找到关系路径", "no_relation_path");
     }
 
     private Map<String, List<AdjacentRelation>> adjacency(
@@ -253,8 +253,15 @@ public class CustomerRelationService {
     }
 
     private Map<String, Object> pathError(String message) {
+        return pathError(message, "entity_not_found");
+    }
+
+    private Map<String, Object> pathError(String message, String code) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("path", null);
+        result.put("query_status", "no_match");
+        result.put("code", code);
+        result.put("message", message);
         result.put("error", message);
         return result;
     }

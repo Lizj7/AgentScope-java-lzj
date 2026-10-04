@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import ErrorNotice from '../common/ErrorNotice.vue'
-import { buildReviewResponse, candidateKey, customerCode, customerName, isBlockedReview, parseRelationshipReview, reviewText, } from '../../utils/review'
+import { buildReviewResponse, candidateKey, customerCode, customerName, isBlockedReview, parseRelationshipReview, reviewIssues, reviewText, } from '../../utils/review'
 const props = defineProps({ interaction: { type: Object, required: true }, busy: { type: Boolean, required: true }, validationError: String })
 const emit = defineEmits(['submit'])
 const mode = ref('structured')
@@ -21,9 +21,9 @@ const targetSearch = computed(() => {
   const value = payload.value.target_institution_search
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
 })
-const toolErrors = computed(() => Array.isArray(payload.value.tool_errors)
-  ? payload.value.tool_errors.filter((item) => Boolean(item && typeof item === 'object'))
-  : [])
+const issues = computed(() => reviewIssues(props.interaction.request_json))
+const toolErrors = computed(() => issues.value.failures)
+const dataGaps = computed(() => issues.value.gaps)
 watch(() => props.interaction.id, () => {
   data.value = parseRelationshipReview(props.interaction.request_json)
   excluded.value = new Set()
@@ -156,6 +156,7 @@ function submit(action) {
     <ul v-if="Array.isArray(payload.questions)"><li v-for="(question, index) in payload.questions" :key="index">{{ question }}</li></ul>
     <section v-if="targetSearch.result || targetSearch.relation_path_result" class="review-section"><h4>目标机构检索</h4><p>{{ targetSearch.result }}</p><p>{{ targetSearch.relation_path_result }}</p></section>
     <section v-if="data?.paths.length" class="review-section"><h4>关系路径</h4><article v-for="(path, index) in data.paths" :key="index"><strong>{{ path.path }}</strong><p>{{ path.note || path.description }}</p></article></section>
+    <div v-if="dataGaps.length" class="evidence-gap"><strong>查询已完成，但当前数据未匹配到关系或记录</strong><p>这是证据缺口，不代表工具故障，也不能据此判断客户无风险。可核对范围后继续，或补充数据。</p><article v-for="(item, index) in dataGaps" :key="index"><b>{{ item.tool || item.name || '数据查询' }}</b><span>{{ item.message || item.error }}</span></article></div>
     <div v-if="blocked" class="blocked-review"><strong>外部工具或数据源未能完成当前阶段</strong><article v-for="(item, index) in toolErrors" :key="index"><b>{{ item.tool || item.name || `错误 ${index + 1}` }}</b><span>{{ item.error || item.message || JSON.stringify(item) }}</span></article></div>
     <template v-if="mode === 'structured' && data">
       <div v-if="data.simulated" class="simulation-banner">当前审核数据包含模拟数据。确认后将显式提交 accept_simulated_data。</div>

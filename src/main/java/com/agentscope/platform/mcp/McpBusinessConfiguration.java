@@ -7,6 +7,8 @@ import com.agentscope.platform.mcp.customer.CustomerRelationMcpServer;
 import com.agentscope.platform.mcp.customer.CustomerRelationRepository;
 import com.agentscope.platform.mcp.customer.CustomerRelationService;
 import com.agentscope.platform.mcp.exposure.RiskExposureMcpServer;
+import com.agentscope.platform.mcp.exposure.BankCreditScreeningService;
+import com.agentscope.platform.mcp.exposure.BankCreditRepository;
 import com.agentscope.platform.mcp.exposure.RiskExposureRepository;
 import com.agentscope.platform.mcp.exposure.RiskExposureService;
 import com.agentscope.platform.persistence.JsonColumnMapper;
@@ -27,6 +29,8 @@ import org.springframework.context.annotation.Import;
     BusinessFundRelationMcpServer.class,
     RiskExposureRepository.class,
     RiskExposureService.class,
+    BankCreditRepository.class,
+    BankCreditScreeningService.class,
     RiskExposureMcpServer.class
 })
 public class McpBusinessConfiguration {

@@ -8,6 +8,8 @@ import io.agentscope.core.message.TextBlock;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.message.ToolResultState;
 import io.agentscope.core.state.AgentState;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +46,30 @@ class WorkflowGuardTest {
         assertThat(guard.state().getViolations())
                 .extracting(value -> value.get("code"))
                 .containsExactly("invalid_initial_stage");
+    }
+
+    @Test
+    void shouldEnforceBankScreeningBeforeLeavingScopeReviewInPublishedTemplate() throws Exception {
+        String markdown = Files.readString(Path.of("docs/skills/hangzhou-bank-public-opinion-screening.md"));
+        WorkflowGuard guard = new WorkflowGuard(
+                new WorkflowManifestValidator().parse(markdown), new WorkflowState());
+        AgentState empty = stateWithoutTools();
+        assertThat(guard.transition("event_intake", empty)).containsEntry("accepted", true);
+        guard.recordStageOutput("event_intake");
+        assertThat(guard.transition("scope_review", empty)).containsEntry("accepted", true);
+        guard.recordHumanInteraction("customer_relation_confirmation");
+        guard.recordStageOutput("scope_review");
+
+        assertThat(guard.transition("risk_analysis", empty)).containsEntry("accepted", false);
+        AgentState screened = stateWithTool("mcp__risk_exposures__screen_bank_credit_customers");
+        assertThat(guard.transition("risk_analysis", screened)).containsEntry("accepted", true);
+        guard.recordStageOutput("risk_analysis");
+        assertThat(guard.transition("report", screened)).containsEntry("accepted", false);
+        AgentState screenedAgain = AgentState.builder().userId("platform").sessionId("session")
+                .addMessage(screened.getContext().get(0))
+                .addMessage(stateWithTool("mcp__risk_exposures__screen_bank_credit_customers").getContext().get(0))
+                .build();
+        assertThat(guard.transition("report", screenedAgain)).containsEntry("accepted", true);
     }
 
     private WorkflowManifestValidator.WorkflowSpec spec() {

@@ -8,6 +8,7 @@ import com.agentscope.platform.mcp.business.BusinessFundRelationService;
 import com.agentscope.platform.mcp.customer.CustomerRelationMcpServer;
 import com.agentscope.platform.mcp.customer.CustomerRelationService;
 import com.agentscope.platform.mcp.exposure.RiskExposureMcpServer;
+import com.agentscope.platform.mcp.exposure.BankCreditScreeningService;
 import com.agentscope.platform.mcp.exposure.RiskExposureService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.modelcontextprotocol.server.McpServerFeatures;
@@ -40,12 +41,14 @@ class BusinessMcpToolSchemaTest {
     @Test
     void shouldExposePythonCompatibleRiskExposureTools() {
         RiskExposureMcpServer server = new RiskExposureMcpServer(
-                mock(RiskExposureService.class), resultFactory);
+                mock(RiskExposureService.class), resultFactory, mock(BankCreditScreeningService.class));
 
         assertThat(names(server.tools())).containsExactly(
-                "get_customer_exposures", "aggregate_risk_exposure");
+                "get_customer_exposures", "aggregate_risk_exposure", "screen_bank_credit_customers");
         assertThat(server.tools().get(0).tool().inputSchema().required()).containsExactly("customer");
         assertThat(server.tools().get(1).tool().inputSchema().required()).containsExactly("customers");
+        assertThat(server.tools().get(2).tool().inputSchema().required())
+                .containsExactly("bank_code", "customer_codes", "as_of_date");
         assertThat(server.tools()).allSatisfy(specification ->
                 assertThat(specification.tool().outputSchema()).containsEntry("type", "object"));
     }

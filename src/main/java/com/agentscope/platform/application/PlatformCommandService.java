@@ -320,13 +320,13 @@ public class PlatformCommandService {
 
     private List<McpRequirementSource> loadSkillMcpServers(List<String> serverIds) {
         List<McpRequirementSource> loaded = skillCommandRepository.findMcpServers(serverIds);
-        Set<String> found = loaded.stream().map(McpRequirementSource::id).collect(Collectors.toSet());
-        List<String> missing = serverIds.stream().filter(id -> !found.contains(id)).toList();
+        Map<String, McpRequirementSource> byId = loaded.stream()
+                .collect(Collectors.toMap(McpRequirementSource::id, Function.identity()));
+        List<String> missing = serverIds.stream().filter(id -> !byId.containsKey(id)).toList();
         if (!missing.isEmpty()) {
             throw unprocessable(Map.of("missing_mcp_server_ids", missing));
         }
-        Map<String, McpRequirementSource> byId = loaded.stream()
-                .collect(Collectors.toMap(McpRequirementSource::id, Function.identity()));
+        // Keep the caller's order even when the database returns a different order.
         return serverIds.stream().map(byId::get).toList();
     }
 

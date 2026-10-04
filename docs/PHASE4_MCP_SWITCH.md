@@ -1,5 +1,7 @@
 # 阶段 4 业务 MCP 切换记录
 
+> 本文保留原迁移设计。2026-10-04 已完成新客户/授信接入及旧表清理，当前结构以 `docs/TIDB_SCHEMA.md` 和 `scripts/sql/tidb_schema.sql` 为准。
+
 阶段 4 初始版本不执行 DDL，继续复用 `agentscope_platform` 中的
 `bsg_customer_relation`、`bsg_customer_exposure` 和既有 MCP 注册记录。后续关系域拆分新增了
 `bsg_corporate_relation`、`bsg_business_fund_relation` 和第三条 MCP 注册记录，执行脚本见
