@@ -3,7 +3,9 @@
 *.iml
 .vscode/
 .env
-.env.local
+.env.*
+!.env.example
+*.log
 data/
 logs/
 target/
@@ -12,4 +14,8 @@ web/node_modules/
 web/dist/
 web/test-results/
 web/playwright-report/
+web/blob-report/
+web/coverage/
+web/.vite/
+web/.cache/
 .pnpm-store/
