@@ -62,6 +62,12 @@ public class ApiExceptionHandler {
                 .body(new DetailResponse("Invalid request body"));
     }
 
+    @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+    public ResponseEntity<DetailResponse> handleUploadTooLarge() {
+        return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE)
+                .body(new DetailResponse("Upload exceeds the 120 MB file or 128 MB request limit"));
+    }
+
     @ExceptionHandler(DataAccessException.class)
     public ResponseEntity<DetailResponse> handleDataAccessException(DataAccessException exception) {
         LOGGER.error("Database operation failed", exception);

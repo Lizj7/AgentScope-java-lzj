@@ -20,6 +20,10 @@ import com.agentscope.platform.skillbuilder.SkillBuilderModels.BuilderTurn;
 import com.agentscope.platform.workflow.WorkflowManifestValidator;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
+import com.agentscope.platform.storage.SkillObjectStorage;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.anyString;
 import javax.sql.DataSource;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.AfterEach;
@@ -80,6 +84,15 @@ class SkillBuilderCommandServiceTest {
                         "# Review content",
                         List.of()));
         assertThat(skill.status()).isEqualTo("published");
+        String key = jdbcTemplate.queryForObject(
+                "SELECT object_key FROM jng_skill_builder_asset WHERE session_id = ?", String.class, sessionId);
+        assertThat(key).startsWith("attachments/sha256/");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT content FROM jng_skill_builder_asset WHERE session_id = ?", String.class, sessionId))
+                .isEmpty();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT object_key FROM pmg_skill_asset WHERE skill_version_id = ?",
+                String.class, skill.latestVersionId())).isEqualTo(key);
         assertThat(skill.versions()).singleElement()
                 .satisfies(version -> assertThat(version.assets()).hasSize(1));
         assertThat(jdbcTemplate.queryForObject(
@@ -122,12 +135,49 @@ class SkillBuilderCommandServiceTest {
                 .isInstanceOf(com.agentscope.platform.api.ResourceNotFoundException.class);
     }
 
+    @Test
+    void shouldImportBinaryPackageAndPublishWithoutCallingTheModel() {
+        byte[] binary = {0, (byte) 255, 1, (byte) 128};
+        String markdown = "---\nname: zip-skill\ndescription: ZIP skill\n---\n# Use the package\n";
+        byte[] zip = com.agentscope.platform.skillbuilder.SkillArchiveCodec.write(markdown, List.of(
+                new com.agentscope.platform.skillbuilder.SkillArchiveCodec.Resource(
+                        "templates/example.docx", binary, "application/octet-stream")));
+        var builder = service.importPackage(zip);
+        assertThat(builder.draftMarkdown()).isEqualTo(markdown);
+        assertThat(builder.assets()).singleElement().satisfies(asset -> {
+            assertThat(asset.relativePath()).isEqualTo("templates/example.docx");
+            assertThat(asset.sizeBytes()).isEqualTo(binary.length);
+        });
+        var skill = service.publish(builder.id(), new SkillBuilderPublishRequest(
+                "zip-skill", "Zip skill", "ZIP skill", "capability", markdown, List.of()));
+        assertThat(skill.versions()).singleElement().satisfies(version -> assertThat(version.assets()).hasSize(1));
+        var second = service.importPackage(zip);
+        var updated = service.publishAsVersion(second.id(), skill.id(), new SkillBuilderPublishRequest(
+                "zip-skill", "Zip skill", "ZIP skill", "capability", markdown, List.of()));
+        assertThat(updated.versions()).hasSize(2);
+    }
+
+    private SkillObjectStorage storage() {
+        SkillObjectStorage storage = mock(SkillObjectStorage.class);
+        java.util.Map<String, byte[]> contents = new java.util.HashMap<>();
+        when(storage.storeBytes(org.mockito.ArgumentMatchers.any(byte[].class), anyString())).thenAnswer(call -> {
+            byte[] content = call.getArgument(0);
+            String checksum = com.agentscope.platform.skillbuilder.SkillMarkdownSupport.sha256(content);
+            String key = "attachments/sha256/" + checksum;
+            contents.put(key, content);
+            return key;
+        });
+        when(storage.readBytes(anyString(), anyString(), anyString()))
+                .thenAnswer(call -> contents.get((String) call.getArgument(1)));
+        return storage;
+    }
+
     private SkillBuilderCommandService service(DataSource dataSource) {
         ObjectMapper objectMapper = new ObjectMapper();
         JsonColumnMapper jsonMapper = new JsonColumnMapper(objectMapper);
         NamedParameterJdbcTemplate named = new NamedParameterJdbcTemplate(dataSource);
         SkillBuilderCommandRepository commandRepository =
-                new SkillBuilderCommandRepository(named, jsonMapper);
+                new SkillBuilderCommandRepository(named, jsonMapper, storage());
         SkillBuilderQueryRepository queryRepository =
                 new SkillBuilderQueryRepository(named, jsonMapper);
         SkillCommandRepository skillCommandRepository =
@@ -180,6 +230,7 @@ class SkillBuilderCommandServiceTest {
                     sequence_no INT NOT NULL,
                     role VARCHAR(20) NOT NULL,
                     content CLOB NOT NULL,
+                    object_key VARCHAR(500),
                     metadata_json VARCHAR(10000) NOT NULL,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
                     UNIQUE (session_id, sequence_no)
@@ -192,6 +243,7 @@ class SkillBuilderCommandServiceTest {
                     resource_type VARCHAR(20) NOT NULL,
                     relative_path VARCHAR(500) NOT NULL,
                     content CLOB NOT NULL,
+                    object_key VARCHAR(500),
                     media_type VARCHAR(120) NOT NULL,
                     size_bytes INT NOT NULL,
                     checksum VARCHAR(64) NOT NULL,
@@ -233,6 +285,7 @@ class SkillBuilderCommandServiceTest {
                     resource_type VARCHAR(20) NOT NULL,
                     relative_path VARCHAR(500) NOT NULL,
                     content CLOB NOT NULL,
+                    object_key VARCHAR(500),
                     media_type VARCHAR(120) NOT NULL,
                     size_bytes INT NOT NULL,
                     checksum VARCHAR(64) NOT NULL

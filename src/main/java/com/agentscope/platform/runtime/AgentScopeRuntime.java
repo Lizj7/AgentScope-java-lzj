@@ -59,6 +59,8 @@ public class AgentScopeRuntime {
 
     private final RuntimeJournalService journalService;
 
+    private final HumanInteractionContractService humanInteractionContracts;
+
     private final ObjectMapper objectMapper;
 
     public AgentScopeRuntime(
@@ -69,6 +71,7 @@ public class AgentScopeRuntime {
             McpClientFactory mcpClientFactory,
             RuntimeStateCodec stateCodec,
             RuntimeJournalService journalService,
+            HumanInteractionContractService humanInteractionContracts,
             ObjectMapper objectMapper) {
         this.properties = properties;
         this.configurationRepository = configurationRepository;
@@ -77,6 +80,7 @@ public class AgentScopeRuntime {
         this.mcpClientFactory = mcpClientFactory;
         this.stateCodec = stateCodec;
         this.journalService = journalService;
+        this.humanInteractionContracts = humanInteractionContracts;
         this.objectMapper = objectMapper;
     }
 
@@ -336,7 +340,8 @@ public class AgentScopeRuntime {
                         requireEvent.getReplyId(),
                         call.getId(),
                         call.getName(),
-                        new LinkedHashMap<>(call.getInput()));
+                        humanInteractionContracts.normalizeForPersistence(
+                                new LinkedHashMap<>(call.getInput())));
             }
         }
         return new TurnOutcome(output, pending);

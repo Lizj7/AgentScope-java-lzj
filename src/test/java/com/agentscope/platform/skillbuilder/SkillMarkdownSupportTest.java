@@ -39,6 +39,24 @@ class SkillMarkdownSupportTest {
     }
 
     @Test
+    void shouldPreserveNestedMetadataAndReplaceMultilineDescription() {
+        String result = SkillMarkdownSupport.canonicalMarkdown("test-skill", "line one\nline two", """
+                ---
+                name: old-name
+                description: |
+                  previous multiline
+                  description
+                config:
+                  name: retained
+                ---
+                # Test
+                """, objectMapper);
+        assertThat(result).contains("name: retained").doesNotContain("previous multiline");
+        var parsed = SkillArchiveCodec.read(SkillArchiveCodec.write(result, java.util.List.of()));
+        assertThat(parsed.description()).isEqualTo("line one\nline two");
+    }
+
+    @Test
     void shouldAcceptOnlySafeUtf8TextResourcePaths() {
         assertThat(SkillMarkdownSupport.validateResourcePath(
                 "reference", " references\\rules.md "))

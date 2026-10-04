@@ -33,12 +33,12 @@ class BusinessMcpStdioIntegrationTest {
         try (Connection connection = DriverManager.getConnection(databaseUrl, "sa", "");
                 Statement statement = connection.createStatement()) {
             statement.execute("""
-                    CREATE TABLE bsg_customer_relation (
+                    CREATE TABLE bsg_corporate_relation (
                         id VARCHAR(36) PRIMARY KEY,
-                        source_customer_code VARCHAR(64) NOT NULL,
-                        source_customer_name VARCHAR(200) NOT NULL,
-                        target_customer_code VARCHAR(64) NOT NULL,
-                        target_customer_name VARCHAR(200) NOT NULL,
+                        source_entity_code VARCHAR(64) NOT NULL,
+                        source_entity_name VARCHAR(200) NOT NULL,
+                        target_entity_code VARCHAR(64) NOT NULL,
+                        target_entity_name VARCHAR(200) NOT NULL,
                         relation_type VARCHAR(40) NOT NULL,
                         relation_direction VARCHAR(20) NOT NULL,
                         ownership_pct DECIMAL(8, 4),
@@ -52,10 +52,46 @@ class BusinessMcpStdioIntegrationTest {
                     )
                     """);
             statement.execute("""
-                    INSERT INTO bsg_customer_relation VALUES (
+                    INSERT INTO bsg_corporate_relation VALUES (
                         'relation-1', 'EVERGRANDE', '中国恒大集团', 'PROPERTY', '恒大地产集团',
                         'ownership', 'directed', 60.0000, 0.8, 0.9, 0.6,
                         'simulation', '模拟关系数据', 'active', '{"is_simulated":true}'
+                    )
+                    """);
+            statement.execute("""
+                    CREATE TABLE bsg_business_fund_relation (
+                        id VARCHAR(36) PRIMARY KEY,
+                        party_a_code VARCHAR(64) NOT NULL,
+                        party_a_name VARCHAR(200) NOT NULL,
+                        party_b_code VARCHAR(64) NOT NULL,
+                        party_b_name VARCHAR(200) NOT NULL,
+                        business_relation_type VARCHAR(40) NOT NULL,
+                        goods_service_direction VARCHAR(20) NOT NULL,
+                        fund_direction VARCHAR(20) NOT NULL,
+                        amount DECIMAL(20, 2),
+                        currency VARCHAR(8) NOT NULL,
+                        period_start DATE,
+                        period_end DATE,
+                        relation_strength DOUBLE NOT NULL,
+                        risk_weight DOUBLE NOT NULL,
+                        confidence DOUBLE NOT NULL,
+                        related_party_flag BOOLEAN NOT NULL,
+                        report_id VARCHAR(100) NOT NULL,
+                        evidence_page INTEGER,
+                        evidence_source VARCHAR(100) NOT NULL,
+                        evidence_ref VARCHAR(500) NOT NULL,
+                        status VARCHAR(20) NOT NULL,
+                        metadata_json VARCHAR(1000) NOT NULL
+                    )
+                    """);
+            statement.execute("""
+                    INSERT INTO bsg_business_fund_relation VALUES (
+                        'business-relation-1', 'SUPPLIER', '模拟供应商',
+                        'PROPERTY', '恒大地产集团', 'SUPPLIER_TO',
+                        'a_to_b', 'b_to_a', 100.10, 'CNY',
+                        DATE '2025-01-01', DATE '2025-12-31', 0.8, 0.9, 0.6,
+                        FALSE, 'DD-001', 18, 'simulation', '模拟尽调数据',
+                        'active', '{"is_simulated":true}'
                     )
                     """);
             statement.execute("""
@@ -110,8 +146,28 @@ class BusinessMcpStdioIntegrationTest {
             assertThat(result).isNotNull();
             assertThat(result.isError()).isFalse();
             assertThat(structured(result)).containsEntry(
-                    "evidence_notice", "全部为恒大风险传导演示数据，不代表真实存续关系或风险结论。");
+                    "evidence_notice",
+                    "全部为模拟工商、股权和控制关系数据，仅用于流程演示，不代表真实存续关系或控制结论。");
             assertThat(structuredList(result, "relations")).hasSize(1);
+        }
+    }
+
+    @Test
+    void shouldConnectAndCallBusinessFundRelationJavaMcpOverStdio() {
+        try (McpClientWrapper client = client("business-fund-relations")) {
+            client.initialize().block();
+            assertThat(toolNames(client)).containsExactly(
+                    "search_business_entities",
+                    "get_business_partners",
+                    "get_fund_flows",
+                    "get_business_relation_path");
+
+            McpSchema.CallToolResult result = client.callTool(
+                    "get_business_partners",
+                    Map.of("customer", "PROPERTY", "role", "upstream")).block();
+            assertThat(result).isNotNull();
+            assertThat(result.isError()).isFalse();
+            assertThat(structuredList(result, "partners")).hasSize(1);
         }
     }
 

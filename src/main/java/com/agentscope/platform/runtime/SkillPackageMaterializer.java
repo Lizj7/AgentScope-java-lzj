@@ -41,7 +41,7 @@ public class SkillPackageMaterializer {
                 .sorted(Comparator.comparing(SkillAsset::relativePath))
                 .forEach(asset -> {
                     update(digest, asset.relativePath());
-                    update(digest, asset.content());
+                    update(digest, asset.bytes());
                 });
         return HexFormat.of().formatHex(digest.digest());
     }
@@ -62,7 +62,8 @@ public class SkillPackageMaterializer {
             write(staging.resolve("SKILL.md"), skill.markdown());
             for (SkillAsset asset : skill.assets()) {
                 Path assetPath = safeRelative(staging, asset.relativePath());
-                write(assetPath, asset.content());
+                Files.createDirectories(assetPath.getParent());
+                Files.write(assetPath, asset.bytes());
             }
             write(staging.resolve(".package-checksum"), checksum);
             Files.createDirectories(root);
@@ -141,8 +142,8 @@ public class SkillPackageMaterializer {
                 throw new IllegalStateException("Cached SKILL package checksum mismatch: " + target);
             }
             for (SkillAsset asset : skill.assets()) {
-                String content = Files.readString(safeRelative(target, asset.relativePath()));
-                if (!asset.content().equals(content)) {
+                byte[] content = Files.readAllBytes(safeRelative(target, asset.relativePath()));
+                if (!java.util.Arrays.equals(asset.bytes(), content)) {
                     throw new IllegalStateException("Cached SKILL resource mismatch: " + asset.relativePath());
                 }
             }
@@ -242,7 +243,10 @@ public class SkillPackageMaterializer {
     }
 
     private void update(MessageDigest digest, String value) {
-        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        update(digest, value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void update(MessageDigest digest, byte[] bytes) {
         digest.update((byte) (bytes.length >>> 24));
         digest.update((byte) (bytes.length >>> 16));
         digest.update((byte) (bytes.length >>> 8));

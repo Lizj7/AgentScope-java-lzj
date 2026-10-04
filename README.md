@@ -6,7 +6,7 @@ AgentScope Java 2.0.3。
 ## 当前阶段
 
 当前正在实施“阶段 5：切换”，默认处于 fail-closed 的 `DRAIN`，尚未进入灰度或全量。
-阶段 4 的两个业务 MCP 已由 Java 实现。工程继续复用现有 TiDB 数据库：
+工商关系、业务资金关系和风险敞口三个业务 MCP 已由 Java 实现。工程继续复用现有 TiDB 数据库：
 
 - 不创建数据库；
 - 不包含 Flyway 或 Liquibase；
@@ -55,6 +55,13 @@ SKILL 仓库和 MCP 工具白名单。`UpdateStage` 与 `PublishStageResult` 由
 恢复不兼容的 Python AgentState。Java run 使用数据库状态原子认领、运行心跳和完成前校验，
 防止过期 worker 覆盖后续重试结果。
 
+人工审核使用由 Java 后端控制的版本化契约。当前
+`customer_relation_confirmation` 固定为 `schema_version: 1`：模型工具 Schema 禁止任意
+扩展字段，运行时在入库前统一归一化主体、关联企业、关系和证据字段，API 查询时兼容历史
+payload，人工响应在推进工作流前再次归一化并校验；非法响应返回 422 且不会消费检查点。
+`response_schema` 由服务端生成，前端只负责编辑契约允许的字段。该机制复用现有
+`request_json` 和 `response_json`，不要求数据库 DDL。
+
 阶段 5 新增 `GET /api/v1/cutover/readiness` 和 `DRAIN/SHADOW/CANARY/FULL/ROLLBACK`
 门禁。默认 `DRAIN` 拒绝创建新 Java Session；只有备份、影子、路由、安全和 legacy 排空条件
 满足后才允许灰度或全量。运行步骤和当前阻断项见 `docs/PHASE5_CUTOVER_RUNBOOK.md`，对抗性
@@ -86,7 +93,7 @@ SKILL v1、资源快照和 MCP 依赖规则。资源只允许安全目录下的 
 - `workflow`：声明式工作流 frontmatter 解析和图校验。
 - `runtime`：AgentScope Java、MCP、SKILL 快照、工作流工具和运行事件适配。
 - `skillbuilder`：对话式 SKILL 创建器、模型响应校验和资源路径规则。
-- `mcp`：后续阶段的客户关系与风险敞口 MCP 能力。
+- `mcp`：工商关系、业务资金关系与风险敞口 MCP 能力。
 
 ## 本地运行
 
@@ -95,7 +102,22 @@ Java 环境必须是 JDK 17、Maven 3.9+。应用读取当前目录中被 Git �
 
 ```bash
 mvn clean verify
+```
+
+在当前 macOS Homebrew 环境中，Maven 可能自动选择系统中的 JDK 27。启动后端时应显式指定
+JDK 17，避免触发 Maven Enforcer 的 Java 版本校验：
+
+```bash
+cd /Users/lizj/Desktop/Code/AgentScope_java
+
+JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home \
 mvn spring-boot:run
+```
+
+启动成功后，服务监听 `http://127.0.0.1:8000`，可通过下列地址检查后端和数据库连接：
+
+```text
+http://127.0.0.1:8000/api/v1/health
 ```
 
 默认测试验证 API 契约、事务、版本不可变性、工作流门禁、Java 状态隔离和 SKILL 快照。
@@ -104,6 +126,20 @@ mvn spring-boot:run
 ```bash
 RUN_TIDB_INTEGRATION_TESTS=true mvn -Dtest=ExistingTidbCommandIntegrationTest test
 ```
+
+验证 Vue 人工审核与真实 Java HTTP API、TiDB 和三个 Java stdio MCP 的链路时运行：
+
+```bash
+RUN_TIDB_BROWSER_INTEGRATION_TESTS=true mvn -Dtest=HumanReviewTidbMcpIntegrationTest test
+```
+
+此测试使用 `.env.local` 中的 TiDB 连接、已安装的前端依赖和本机 Chrome。测试启动随机端口的
+Java 服务与端口 5174 的 Vite 服务，从 MCP 查询现有关系数据，创建三个临时审核会话，覆盖
+真实 422 后的状态保留、排除全部、JSON 编辑、受阻阶段重试及重复提交的 409 保护。测试读取
+数据库中的最终响应，并检查事务提交后的恢复任务与检查点；模型执行在调度入口被捕获，不调用
+DeepSeek。临时会话及其交互、消息和运行记录在测试结束时删除；启动恢复扫描在测试中禁用，
+避免修改既有会话。强制终止测试进程会绕过清理，临时会话标题以 `human-review-tidb-mcp-` 开头。
+浏览器用例位于 `web/e2e/live/`，由上述 Maven 测试配置测试会话后执行，不包含在普通前端 E2E 中。
 
 需要额外验证真实 DeepSeek Builder 调用时，可运行下列回滚集成测试；测试不会保留 Builder
 会话或 SKILL 数据：
@@ -118,3 +154,40 @@ RUN_DEEPSEEK_INTEGRATION_TESTS=true mvn -Dtest=RealSkillBuilderSmokeTest test
 健康检查地址：<http://127.0.0.1:8000/api/v1/health>。
 
 配置示例见 `.env.example`。禁止提交真实密码或 API Key。
+
+## 演示关系数据与内网拆分
+
+可重复执行的多行业模拟数据脚本位于
+`scripts/sql/seed_multisector_demo_relations.sql`，覆盖金融、房地产、运输以及跨行业资金往来。
+所有新增记录均带 `multisector-demo-v1` 和 `is_simulated=true` 标记。
+
+关系能力已经拆为两个 MCP、两张关系表：`customer-relations` 读取
+`bsg_corporate_relation`，负责工商、股权和控制关系；`business-fund-relations` 读取
+`bsg_business_fund_relation`，负责尽调上下游和资金往来。现有 `risk-exposures` MCP 继续独立
+保留。建模原则和内网迁移说明见 `docs/DUAL_RELATION_MCP_DESIGN.md`，可重复执行的拆分与注册脚本
+位于 `scripts/sql/split_relation_mcps.sql`。
+
+## Vue 3 前端
+
+前端工程统一位于 `web/`，要求 Node.js 20.19+（20.x）和 pnpm 10.34.6。开发服务器会将
+`/api` 代理到本地 Java 服务的 `http://127.0.0.1:8000`：
+
+```bash
+cd web
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+生产构建与测试：
+
+```bash
+pnpm build
+pnpm test
+pnpm test:e2e
+```
+
+浏览器入口为 <http://127.0.0.1:5173>。生产环境应将 `web/dist/` 作为静态站点部署，并将
+`/api/` 同源反向代理到 Java 服务；Vue Router history 路由需回退到 `index.html`。
+
+SKILL 附件现在上传至 RustFS，配置、数据库迁移及 Python 脚本执行接入方案见
+[SKILL_STORAGE_AND_PYTHON.md](docs/SKILL_STORAGE_AND_PYTHON.md)。

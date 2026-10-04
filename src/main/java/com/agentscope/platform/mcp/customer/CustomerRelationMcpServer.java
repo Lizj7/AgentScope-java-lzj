@@ -15,8 +15,8 @@ public class CustomerRelationMcpServer {
 
     public static final String SERVER_NAME = "customer-relations";
 
-    public static final String INSTRUCTIONS = "Read-only customer relationship graph. All current records are "
-            + "simulation data for the Evergrande risk propagation demo and must be labelled as such.";
+    public static final String INSTRUCTIONS = "Read-only corporate relationship graph for equity, control, "
+            + "actual-controller, and group-affiliation relations. All current records are simulation data.";
 
     private final CustomerRelationService service;
 

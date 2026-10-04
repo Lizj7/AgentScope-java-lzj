@@ -6,6 +6,7 @@ import com.agentscope.platform.runtime.RuntimeModels.SkillAsset;
 import com.agentscope.platform.runtime.RuntimeModels.SkillPackage;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.agentscope.platform.storage.SkillObjectStorage;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -34,11 +35,15 @@ public class RuntimeConfigurationRepository {
 
     private final JsonColumnMapper jsonColumnMapper;
 
+    private final SkillObjectStorage objectStorage;
+
     public RuntimeConfigurationRepository(
             NamedParameterJdbcTemplate jdbcTemplate,
-            JsonColumnMapper jsonColumnMapper) {
+            JsonColumnMapper jsonColumnMapper,
+            SkillObjectStorage objectStorage) {
         this.jdbcTemplate = jdbcTemplate;
         this.jsonColumnMapper = jsonColumnMapper;
+        this.objectStorage = objectStorage;
     }
 
     public Optional<AgentDefinition> findCurrentAgent(String agentId) {
@@ -265,7 +270,7 @@ public class RuntimeConfigurationRepository {
 
     private Map<String, List<SkillAsset>> loadAssets(List<String> versionIds) {
         String sql = """
-                SELECT skill_version_id, relative_path, content, checksum
+                SELECT skill_version_id, relative_path, content, checksum, object_key, media_type
                 FROM pmg_skill_asset
                 WHERE skill_version_id IN (:ids)
                 ORDER BY skill_version_id, relative_path
@@ -274,8 +279,9 @@ public class RuntimeConfigurationRepository {
         jdbcTemplate.query(sql, new MapSqlParameterSource("ids", versionIds), resultSet -> {
             SkillAsset asset = new SkillAsset(
                     resultSet.getString("relative_path"),
-                    resultSet.getString("content"),
-                    resultSet.getString("checksum"));
+                    objectStorage.readBytes(resultSet.getString("content"),
+                            resultSet.getString("object_key"), resultSet.getString("checksum")),
+                    resultSet.getString("checksum"), resultSet.getString("media_type"));
             values.computeIfAbsent(resultSet.getString("skill_version_id"), ignored -> new ArrayList<>())
                     .add(asset);
         });

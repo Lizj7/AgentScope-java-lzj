@@ -1,5 +1,6 @@
 package com.agentscope.platform.mcp;
 
+import com.agentscope.platform.mcp.business.BusinessFundRelationMcpServer;
 import com.agentscope.platform.mcp.customer.CustomerRelationMcpServer;
 import com.agentscope.platform.mcp.exposure.RiskExposureMcpServer;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -38,7 +39,9 @@ public final class McpServerLauncher {
             String[] arguments,
             InputStream protocolInput,
             OutputStream protocolOutput) {
-        if (!mode.equals("customer-relations") && !mode.equals("risk-exposures")) {
+        if (!mode.equals("customer-relations")
+                && !mode.equals("business-fund-relations")
+                && !mode.equals("risk-exposures")) {
             throw new IllegalArgumentException("Unknown business MCP server: " + mode);
         }
         System.setOut(new PrintStream(System.err, true, StandardCharsets.UTF_8));
@@ -53,10 +56,22 @@ public final class McpServerLauncher {
                 jsonMapper, protocolInput, protocolOutput);
         McpSyncServer server = switch (mode) {
             case "customer-relations" -> customerRelations(context, transport);
+            case "business-fund-relations" -> businessFundRelations(context, transport);
             case "risk-exposures" -> riskExposures(context, transport);
             default -> throw new IllegalStateException("Validated MCP server mode is unavailable");
         };
         context.addApplicationListener((ContextClosedEvent event) -> server.closeGracefully());
+    }
+
+    private static McpSyncServer businessFundRelations(
+            ConfigurableApplicationContext context,
+            StdioServerTransportProvider transport) {
+        BusinessFundRelationMcpServer server = context.getBean(BusinessFundRelationMcpServer.class);
+        return McpServer.sync(transport)
+                .serverInfo(BusinessFundRelationMcpServer.SERVER_NAME, "1.0.0")
+                .instructions(BusinessFundRelationMcpServer.INSTRUCTIONS)
+                .tools(server.tools())
+                .build();
     }
 
     private static McpSyncServer customerRelations(

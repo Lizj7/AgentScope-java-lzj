@@ -1,5 +1,8 @@
 package com.agentscope.platform.mcp;
 
+import com.agentscope.platform.mcp.business.BusinessFundRelationMcpServer;
+import com.agentscope.platform.mcp.business.BusinessFundRelationRepository;
+import com.agentscope.platform.mcp.business.BusinessFundRelationService;
 import com.agentscope.platform.mcp.customer.CustomerRelationMcpServer;
 import com.agentscope.platform.mcp.customer.CustomerRelationRepository;
 import com.agentscope.platform.mcp.customer.CustomerRelationService;
@@ -19,6 +22,9 @@ import org.springframework.context.annotation.Import;
     CustomerRelationRepository.class,
     CustomerRelationService.class,
     CustomerRelationMcpServer.class,
+    BusinessFundRelationRepository.class,
+    BusinessFundRelationService.class,
+    BusinessFundRelationMcpServer.class,
     RiskExposureRepository.class,
     RiskExposureService.class,
     RiskExposureMcpServer.class

@@ -105,6 +105,17 @@ public class SkillCommandRepository {
             SkillIdentity skill,
             SkillVersionCreateRequest request,
             List<McpRequirementSource> requirements) {
+        return insertVersionWithAssets(skill, request, requirements, loadLatestAssets(skill.id()));
+    }
+
+    public String insertPackageVersion(SkillIdentity skill, SkillVersionCreateRequest request,
+                                       List<McpRequirementSource> requirements, List<SkillAssetSource> assets) {
+        return insertVersionWithAssets(skill, request, requirements, assets);
+    }
+
+    private String insertVersionWithAssets(SkillIdentity skill, SkillVersionCreateRequest request,
+                                          List<McpRequirementSource> requirements,
+                                          List<? extends SkillAssetValue> assets) {
         int versionNumber = jdbcTemplate.queryForObject(
                 """
                         SELECT COALESCE(MAX(version_no), 0)
@@ -113,7 +124,6 @@ public class SkillCommandRepository {
                         """,
                 Map.of("skillId", skill.id()),
                 Integer.class);
-        List<SkillAssetContent> previousAssets = loadLatestAssets(skill.id());
         String versionId = UUID.randomUUID().toString();
         String state = request.publish() ? "published" : "draft";
         insertVersionRow(
@@ -123,7 +133,7 @@ public class SkillCommandRepository {
                 request.markdown(),
                 state,
                 request.changeNote());
-        copyAssets(versionId, previousAssets);
+        copyAssets(versionId, assets);
         if (request.mcpServerIds() != null) {
             replaceRequirements(skill.id(), requirements);
         }
@@ -184,9 +194,19 @@ public class SkillCommandRepository {
                 .addValue("changeNote", changeNote));
     }
 
+    public List<SkillAssetSource> loadVersionAssets(String versionId) {
+        return jdbcTemplate.query("""
+                SELECT resource_type, relative_path, content, media_type, size_bytes, checksum, object_key
+                FROM pmg_skill_asset WHERE skill_version_id = :id ORDER BY relative_path
+                """, Map.of("id", versionId), (row, number) -> new SkillAssetSource(
+                        row.getString("resource_type"), row.getString("relative_path"), row.getString("content"),
+                        row.getString("media_type"), row.getInt("size_bytes"), row.getString("checksum"),
+                        row.getString("object_key")));
+    }
+
     private List<SkillAssetContent> loadLatestAssets(String skillId) {
         String sql = """
-                SELECT resource_type, relative_path, content, media_type, size_bytes, checksum
+                SELECT resource_type, relative_path, content, media_type, size_bytes, checksum, object_key
                 FROM pmg_skill_asset
                 WHERE skill_version_id = (
                     SELECT id
@@ -206,17 +226,18 @@ public class SkillCommandRepository {
                         resultSet.getString("content"),
                         resultSet.getString("media_type"),
                         resultSet.getInt("size_bytes"),
-                        resultSet.getString("checksum")));
+                        resultSet.getString("checksum"),
+                        resultSet.getString("object_key")));
     }
 
     private void copyAssets(String versionId, List<? extends SkillAssetValue> assets) {
         String sql = """
                 INSERT INTO pmg_skill_asset (
                     id, skill_version_id, resource_type, relative_path, content,
-                    media_type, size_bytes, checksum
+                    media_type, size_bytes, checksum, object_key
                 ) VALUES (
                     :id, :versionId, :resourceType, :relativePath, :content,
-                    :mediaType, :sizeBytes, :checksum
+                    :mediaType, :sizeBytes, :checksum, :objectKey
                 )
                 """;
         for (SkillAssetValue asset : assets) {
@@ -226,6 +247,7 @@ public class SkillCommandRepository {
                     .addValue("resourceType", asset.resourceType())
                     .addValue("relativePath", asset.relativePath())
                     .addValue("content", asset.content())
+                    .addValue("objectKey", asset.objectKey())
                     .addValue("mediaType", asset.mediaType())
                     .addValue("sizeBytes", asset.sizeBytes())
                     .addValue("checksum", asset.checksum()));
@@ -277,7 +299,8 @@ public class SkillCommandRepository {
             String content,
             String mediaType,
             int sizeBytes,
-            String checksum) implements SkillAssetValue {
+            String checksum,
+            String objectKey) implements SkillAssetValue {
     }
 
     private record SkillAssetContent(
@@ -286,7 +309,8 @@ public class SkillCommandRepository {
             String content,
             String mediaType,
             int sizeBytes,
-            String checksum) implements SkillAssetValue {
+            String checksum,
+            String objectKey) implements SkillAssetValue {
     }
 
     private interface SkillAssetValue {
@@ -302,5 +326,7 @@ public class SkillCommandRepository {
         int sizeBytes();
 
         String checksum();
+
+        String objectKey();
     }
 }

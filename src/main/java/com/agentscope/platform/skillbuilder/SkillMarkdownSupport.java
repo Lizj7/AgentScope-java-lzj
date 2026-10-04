@@ -18,9 +18,6 @@ public final class SkillMarkdownSupport {
             "^---\\s*\\R(.*?)\\R---\\s*(?:\\R|$)(.*)$",
             Pattern.DOTALL);
 
-    private static final Pattern RESERVED_FRONTMATTER = Pattern.compile(
-            "^\\s*(name|description)\\s*:.*$");
-
     private static final Set<String> TEXT_EXTENSIONS = Set.of(
             ".css", ".csv", ".html", ".js", ".json", ".md", ".py", ".sh", ".sql",
             ".svg", ".toml", ".ts", ".tsx", ".txt", ".xml", ".yaml", ".yml");
@@ -39,10 +36,27 @@ public final class SkillMarkdownSupport {
         Matcher matcher = FRONTMATTER.matcher(value);
         if (matcher.matches()) {
             body = matcher.group(2).strip();
-            for (String line : matcher.group(1).split("\\R")) {
-                if (!RESERVED_FRONTMATTER.matcher(line).matches() && !line.isBlank()) {
-                    extras.append(line).append('\n');
+            try {
+                org.yaml.snakeyaml.LoaderOptions options = new org.yaml.snakeyaml.LoaderOptions();
+                options.setAllowDuplicateKeys(false);
+                Object parsed = new org.yaml.snakeyaml.Yaml(
+                        new org.yaml.snakeyaml.constructor.SafeConstructor(options)).load(matcher.group(1));
+                if (!(parsed instanceof java.util.Map<?, ?> metadata)) {
+                    throw new IllegalArgumentException("SKILL frontmatter must be a mapping");
                 }
+                java.util.Map<String, Object> extraMetadata = new java.util.LinkedHashMap<>();
+                metadata.forEach((key, entry) -> {
+                    if (!"name".equals(key) && !"description".equals(key)) {
+                        extraMetadata.put(String.valueOf(key), entry);
+                    }
+                });
+                if (!extraMetadata.isEmpty()) {
+                    org.yaml.snakeyaml.DumperOptions dump = new org.yaml.snakeyaml.DumperOptions();
+                    dump.setDefaultFlowStyle(org.yaml.snakeyaml.DumperOptions.FlowStyle.BLOCK);
+                    extras.append(new org.yaml.snakeyaml.Yaml(dump).dump(extraMetadata));
+                }
+            } catch (org.yaml.snakeyaml.error.YAMLException exception) {
+                throw new IllegalArgumentException("Invalid SKILL frontmatter", exception);
             }
         }
         String encodedDescription;

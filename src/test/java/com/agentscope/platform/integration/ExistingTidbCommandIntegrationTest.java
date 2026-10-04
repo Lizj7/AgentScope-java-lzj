@@ -19,6 +19,8 @@ import com.agentscope.platform.application.McpConnectionTestService;
 import com.agentscope.platform.application.PlatformCommandService;
 import com.agentscope.platform.application.RuntimeCommandService;
 import com.agentscope.platform.application.SkillBuilderCommandService;
+import com.agentscope.platform.mcp.business.BusinessFundRelationService;
+import com.agentscope.platform.mcp.customer.CustomerRelationService;
 import com.agentscope.platform.persistence.RuntimeConfigurationRepository;
 import com.agentscope.platform.api.dto.SkillBuilderRequests.SkillBuilderAssetRequest;
 import com.agentscope.platform.api.dto.SkillBuilderRequests.SkillBuilderCreateRequest;
@@ -30,7 +32,6 @@ import com.agentscope.platform.skillbuilder.SkillBuilderModels.BuilderTurn;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -61,6 +62,12 @@ class ExistingTidbCommandIntegrationTest {
 
     @Autowired
     private McpConnectionTestService mcpConnectionTestService;
+
+    @Autowired
+    private CustomerRelationService customerRelationService;
+
+    @Autowired
+    private BusinessFundRelationService businessFundRelationService;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -219,23 +226,95 @@ class ExistingTidbCommandIntegrationTest {
                         List.of(mcp.id())));
         assertThat(builderSkill.versions()).singleElement()
                 .satisfies(version -> assertThat(version.assets()).hasSize(1));
+        String objectKey = jdbcTemplate.queryForObject(
+                "SELECT object_key FROM pmg_skill_asset WHERE skill_version_id = ?",
+                String.class, builderSkill.latestVersionId());
+        assertThat(objectKey).startsWith("attachments/sha256/");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT content FROM pmg_skill_asset WHERE skill_version_id = ?",
+                String.class, builderSkill.latestVersionId())).isEmpty();
+        SkillVersionView nextBuilderVersion = commandService.createSkillVersion(
+                builderSkill.id(), new SkillVersionCreateRequest("# Updated RustFS skill", "storage test", true, null));
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT object_key FROM pmg_skill_asset WHERE skill_version_id = ?",
+                String.class, nextBuilderVersion.id())).isEqualTo(objectKey);
+        commandService.replaceAgentBindings(agent.id(), new AgentBindingUpdateRequest(
+                versionTwo.id(), List.of(nextBuilderVersion.id()), List.of(mcp.id())));
+        var configuredAgent = runtimeConfigurationRepository.findCurrentAgent(agent.id()).orElseThrow();
+        assertThat(configuredAgent.skills().stream()
+                .filter(skill -> skill.skillId().equals(builderSkill.id())).findFirst().orElseThrow().assets())
+                .singleElement().satisfies(asset -> assertThat(asset.content()).isEqualTo("integration resource"));
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT status FROM jng_skill_builder_session WHERE id = ?",
                 String.class,
                 builder.id())).isEqualTo("published");
     }
 
+    @Autowired
+    private com.agentscope.platform.application.SkillPackageTransferService packageTransfers;
+
     @Test
-    void shouldRunBothJavaBusinessMcpsAgainstExistingTidbAndRollbackSwitch() throws Exception {
+    void shouldRoundTripBinaryZipAndKeepHistoricalVersionsUnchanged() {
+        String name = "binary-zip-" + UUID.randomUUID().toString().substring(0, 8);
+        String markdown = "---\nname: " + name + "\ndescription: Binary package test\n---\n# Use files\n";
+        byte[] original = {0, (byte) 255, (byte) 128, 10};
+        byte[] archive = com.agentscope.platform.skillbuilder.SkillArchiveCodec.write(markdown, List.of(
+                new com.agentscope.platform.skillbuilder.SkillArchiveCodec.Resource(
+                        "assets/logo.png", original, "image/png"),
+                new com.agentscope.platform.skillbuilder.SkillArchiveCodec.Resource(
+                        "templates/test.docx", original, "application/octet-stream")));
+        var draft = skillBuilderCommandService.importPackage(archive);
+        byte[] exported = packageTransfers.builderPackage(draft.id()).bytes();
+        var decoded = com.agentscope.platform.skillbuilder.SkillArchiveCodec.read(exported);
+        assertThat(decoded.markdown()).isEqualTo(markdown);
+        assertThat(decoded.resources()).hasSize(2);
+        assertThat(decoded.resources().get(0).bytes()).isEqualTo(original);
+        var firstAsset = draft.assets().get(0);
+        assertThat(packageTransfers.builderAsset(draft.id(), firstAsset.id()).bytes()).isEqualTo(original);
+        var skill = skillBuilderCommandService.publish(draft.id(), new SkillBuilderPublishRequest(
+                name, name, "Binary package test", "capability", markdown, List.of()));
+        String firstVersion = skill.latestVersionId();
+        assertThat(com.agentscope.platform.skillbuilder.SkillArchiveCodec.read(
+                packageTransfers.versionPackage(skill.id(), firstVersion).bytes()).resources()).hasSize(2);
+        byte[] replacement = {1, 2, 3, (byte) 254};
+        byte[] nextArchive = com.agentscope.platform.skillbuilder.SkillArchiveCodec.write(markdown, List.of(
+                new com.agentscope.platform.skillbuilder.SkillArchiveCodec.Resource(
+                        "assets/logo.png", replacement, "image/png")));
+        var updated = skillBuilderCommandService.importVersion(skill.id(), nextArchive);
+        assertThat(updated.versions()).hasSize(2);
+        var latest = com.agentscope.platform.skillbuilder.SkillArchiveCodec.read(
+                packageTransfers.versionPackage(skill.id(), updated.latestVersionId()).bytes());
+        assertThat(latest.resources()).singleElement()
+                .satisfies(item -> assertThat(item.bytes()).isEqualTo(replacement));
+        var history = com.agentscope.platform.skillbuilder.SkillArchiveCodec.read(
+                packageTransfers.versionPackage(skill.id(), firstVersion).bytes());
+        assertThat(history.resources()).hasSize(2);
+        assertThat(history.resources().get(0).bytes()).isEqualTo(original);
+        assertThatThrownByMissingVersion(skill.id());
+    }
+
+    private void assertThatThrownByMissingVersion(String skillId) {
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> packageTransfers.versionPackage(skillId, "not-a-version"))
+                .isInstanceOf(com.agentscope.platform.api.ResourceNotFoundException.class);
+    }
+
+    @Test
+    void shouldRunAllJavaBusinessMcpsAgainstExistingTidbAndRollbackSwitch() throws Exception {
         String customerMcpId = "40000000-0000-0000-0000-000000000001";
         String exposureMcpId = "40000000-0000-0000-0000-000000000002";
-        List<String> pythonServerIds = jdbcTemplate.queryForList(
-                "SELECT id FROM pmg_mcp_server WHERE command = '{python}' ORDER BY id",
-                String.class);
-        assertThat(pythonServerIds).allMatch(Set.of(customerMcpId, exposureMcpId)::contains);
+        String businessFundMcpId = "40000000-0000-0000-0000-000000000003";
+        List<String> serverIds = jdbcTemplate.queryForList(
+                "SELECT id FROM pmg_mcp_server WHERE id IN (?, ?, ?) ORDER BY id",
+                String.class,
+                customerMcpId,
+                exposureMcpId,
+                businessFundMcpId);
+        assertThat(serverIds).containsExactly(customerMcpId, exposureMcpId, businessFundMcpId);
 
         switchToJavaMcp(customerMcpId, "customer-relations");
         switchToJavaMcp(exposureMcpId, "risk-exposures");
+        switchToJavaMcp(businessFundMcpId, "business-fund-relations");
 
         assertThat(mcpConnectionTestService.test(customerMcpId).tools())
                 .extracting(tool -> tool.name())
@@ -243,6 +322,17 @@ class ExistingTidbCommandIntegrationTest {
         assertThat(mcpConnectionTestService.test(exposureMcpId).tools())
                 .extracting(tool -> tool.name())
                 .containsExactly("get_customer_exposures", "aggregate_risk_exposure");
+        assertThat(mcpConnectionTestService.test(businessFundMcpId).tools())
+                .extracting(tool -> tool.name())
+                .containsExactly(
+                        "search_business_entities",
+                        "get_business_partners",
+                        "get_fund_flows",
+                        "get_business_relation_path");
+        assertThat(relations(customerRelationService.getRelatedCompanies(
+                "DONGLAN_REAL_ESTATE", 1, List.of()))).isNotEmpty();
+        assertThat(relations(businessFundRelationService.getBusinessPartners(
+                "DONGLAN_REAL_ESTATE", "upstream", List.of()))).isNotEmpty();
     }
 
     private void switchToJavaMcp(String serverId, String mode) throws Exception {
@@ -281,5 +371,12 @@ class ExistingTidbCommandIntegrationTest {
                 ---
                 %s
                 """.formatted(heading);
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> relations(Map<String, Object> result) {
+        Object values = result.containsKey("relations")
+                ? result.get("relations") : result.get("partners");
+        return (List<Map<String, Object>>) values;
     }
 }

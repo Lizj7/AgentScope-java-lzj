@@ -19,6 +19,10 @@ spring:
   sql:
     init:
       mode: never
+  servlet:
+    multipart:
+      max-file-size: 120MB
+      max-request-size: 128MB
   jackson:
     property-naming-strategy: SNAKE_CASE
 
@@ -35,6 +39,13 @@ management:
   endpoint:
     health:
       show-details: never
+
+skill-storage:
+  endpoint: ${RUSTFS_ENDPOINT:http://127.0.0.1:9000}
+  access-key: ${RUSTFS_ACCESS_KEY:}
+  secret-key: ${RUSTFS_SECRET_KEY:}
+  region: ${RUSTFS_REGION:us-east-1}
+  bucket: ${RUSTFS_BUCKET:agentscope-skills}
 
 platform:
   database-name: ${TIDB_DATABASE:agentscope_platform}

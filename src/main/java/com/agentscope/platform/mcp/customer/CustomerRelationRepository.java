@@ -13,11 +13,14 @@ import org.springframework.stereotype.Repository;
 public class CustomerRelationRepository {
 
     private static final String SELECT_ACTIVE = """
-            SELECT id, source_customer_code, source_customer_name, target_customer_code,
-                   target_customer_name, relation_type, relation_direction, ownership_pct,
+            SELECT id, source_entity_code AS source_customer_code,
+                   source_entity_name AS source_customer_name,
+                   target_entity_code AS target_customer_code,
+                   target_entity_name AS target_customer_name,
+                   relation_type, relation_direction, ownership_pct,
                    relation_strength, risk_weight, confidence, evidence_source, evidence_ref,
                    metadata_json
-            FROM bsg_customer_relation
+            FROM bsg_corporate_relation
             WHERE status = 'active'
             ORDER BY id
             """;

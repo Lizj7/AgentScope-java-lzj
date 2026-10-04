@@ -47,6 +47,23 @@ class SkillPackageMaterializerTest {
                 .hasMessageContaining("reserved");
     }
 
+    @Test
+    void shouldPreserveBinaryBytesAndDetectCacheCorruption() throws Exception {
+        byte[] bytes = {0, (byte) 255, (byte) 128, 10};
+        SkillPackage source = skill("assets/logo.png", "unused");
+        SkillPackage binary = new SkillPackage(source.skillId(), source.versionId(), source.versionNo(),
+                source.name(), source.description(), source.role(), source.markdown(), source.versionChecksum(),
+                List.of(new SkillAsset("assets/logo.png", bytes, "checksum", "image/png")));
+        SkillPackageMaterializer materializer = materializer();
+        Path path = materializer.materializeRun("session-binary", "run-binary", List.of(binary)).get(0);
+        assertThat(Files.readAllBytes(path.resolve("assets/logo.png"))).isEqualTo(bytes);
+        assertThat(binary.assets().get(0).content()).contains("File resource").doesNotContain("unused");
+        Path cache = materializer.ensureCache(binary);
+        Files.write(cache.resolve("assets/logo.png"), new byte[] {1, 2});
+        assertThatThrownBy(() -> materializer.ensureCache(binary))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("resource mismatch");
+    }
+
     private SkillPackageMaterializer materializer() {
         PlatformProperties properties = new PlatformProperties();
         properties.setSkillCacheRoot(temporaryDirectory.resolve("cache").toString());

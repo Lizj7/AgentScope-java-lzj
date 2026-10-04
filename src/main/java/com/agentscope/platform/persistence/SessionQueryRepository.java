@@ -4,6 +4,7 @@ import com.agentscope.platform.api.dto.SessionViews.AgentMessageView;
 import com.agentscope.platform.api.dto.SessionViews.AgentSessionView;
 import com.agentscope.platform.api.dto.SessionViews.AgentStageResultView;
 import com.agentscope.platform.api.dto.SessionViews.HumanInteractionView;
+import com.agentscope.platform.runtime.HumanInteractionContractService;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
@@ -38,11 +39,15 @@ public class SessionQueryRepository {
 
     private final JsonColumnMapper jsonColumnMapper;
 
+    private final HumanInteractionContractService humanInteractionContracts;
+
     public SessionQueryRepository(
             NamedParameterJdbcTemplate jdbcTemplate,
-            JsonColumnMapper jsonColumnMapper) {
+            JsonColumnMapper jsonColumnMapper,
+            HumanInteractionContractService humanInteractionContracts) {
         this.jdbcTemplate = jdbcTemplate;
         this.jsonColumnMapper = jsonColumnMapper;
+        this.humanInteractionContracts = humanInteractionContracts;
     }
 
     public List<AgentSessionView> findRecent() {
@@ -126,7 +131,8 @@ public class SessionQueryRepository {
                     resultSet.getString("session_id"),
                     resultSet.getString("run_id"),
                     resultSet.getString("status"),
-                    jsonColumnMapper.objectNode(resultSet.getObject("request_json")),
+                    humanInteractionContracts.normalizeForRead(
+                            jsonColumnMapper.objectNode(resultSet.getObject("request_json"))),
                     responseJson == null ? null : jsonColumnMapper.objectNode(responseJson),
                     localDateTime(resultSet, "created_at"),
                     localDateTime(resultSet, "responded_at"));

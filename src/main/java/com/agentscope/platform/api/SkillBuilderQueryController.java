@@ -69,7 +69,7 @@ public class SkillBuilderQueryController {
         return commandService.updateDraft(sessionId, request);
     }
 
-    @PostMapping("/{sessionId}/assets")
+    @PostMapping(value = "/{sessionId}/assets", consumes = "application/json")
     @ResponseStatus(HttpStatus.CREATED)
     public SkillBuilderAssetView addAsset(
             @PathVariable String sessionId,

@@ -201,6 +201,7 @@ class SkillCommandRepositoryTest {
                     resource_type VARCHAR(20) NOT NULL,
                     relative_path VARCHAR(500) NOT NULL,
                     content CLOB NOT NULL,
+                    object_key VARCHAR(500),
                     media_type VARCHAR(120) NOT NULL,
                     size_bytes INT NOT NULL,
                     checksum VARCHAR(64) NOT NULL

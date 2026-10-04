@@ -1,12 +1,15 @@
 # 阶段 4 业务 MCP 切换记录
 
-阶段 4 不执行 DDL，不新建数据库，继续复用 `agentscope_platform` 中的
-`bsg_customer_relation`、`bsg_customer_exposure` 和既有 MCP 注册记录。
+阶段 4 初始版本不执行 DDL，继续复用 `agentscope_platform` 中的
+`bsg_customer_relation`、`bsg_customer_exposure` 和既有 MCP 注册记录。后续关系域拆分新增了
+`bsg_corporate_relation`、`bsg_business_fund_relation` 和第三条 MCP 注册记录，执行脚本见
+`scripts/sql/split_relation_mcps.sql`。
 
 切换前的回滚集成测试已确认，使用 `{python}` 的记录只有：
 
 - `40000000-0000-0000-0000-000000000001`：`customer_relations`
 - `40000000-0000-0000-0000-000000000002`：`risk_exposures`
+- `40000000-0000-0000-0000-000000000003`：`business_fund_relations`
 
 ## Java 配置
 
@@ -32,6 +35,16 @@ SET command = '{java}',
     ),
     cwd = '{application_root}'
 WHERE id = '40000000-0000-0000-0000-000000000002';
+
+UPDATE pmg_mcp_server
+SET command = '{java}',
+    args_json = JSON_ARRAY(
+        '-jar',
+        '{application_jar}',
+        '--platform.mcp-server=business-fund-relations'
+    ),
+    cwd = '{application_root}'
+WHERE id = '40000000-0000-0000-0000-000000000003';
 ```
 
 `PLATFORM_APPLICATION_ROOT` 指向工程或部署目录，`PLATFORM_APPLICATION_JAR` 可使用相对该目录的

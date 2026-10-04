@@ -11,10 +11,12 @@ import com.agentscope.platform.application.PlatformQueryService;
 import com.agentscope.platform.application.RuntimeCommandService;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.http.MediaType;
+import org.springframework.http.HttpStatus;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -50,6 +52,23 @@ class RuntimeApiContractTest {
                         .content("{\"agent_id\":\"agent-1\",\"input_text\":\"\"}"))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.detail").isArray());
+    }
+
+    @Test
+    void shouldExposeHumanReviewValidationDetailsAs422() throws Exception {
+        when(commandService.respond(any(), any(), any())).thenThrow(new ApiRequestException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                Map.of("code", "invalid_human_interaction_response",
+                        "message", "response.confirmed_data must be an object")));
+
+        mockMvc.perform(post("/api/v1/sessions/session-1/interactions/interaction-1/respond")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"response\":{\"schema_version\":1,\"action\":\"confirmed\","
+                                + "\"comment\":\"\"}}"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.detail.code").value("invalid_human_interaction_response"))
+                .andExpect(jsonPath("$.detail.message")
+                        .value("response.confirmed_data must be an object"));
     }
 
     private AgentSessionView session() {

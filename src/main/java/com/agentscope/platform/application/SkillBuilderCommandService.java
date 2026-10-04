@@ -10,6 +10,7 @@ import com.agentscope.platform.api.dto.SkillBuilderRequests.SkillBuilderPublishR
 import com.agentscope.platform.api.dto.SkillBuilderViews.SkillBuilderAssetView;
 import com.agentscope.platform.api.dto.SkillBuilderViews.SkillBuilderSessionView;
 import com.agentscope.platform.api.dto.SkillRequests.SkillCreateRequest;
+import com.agentscope.platform.api.dto.SkillRequests.SkillVersionCreateRequest;
 import com.agentscope.platform.api.dto.SkillViews.SkillView;
 import com.agentscope.platform.persistence.SkillBuilderCommandRepository;
 import com.agentscope.platform.persistence.SkillBuilderQueryRepository;
@@ -21,6 +22,8 @@ import com.agentscope.platform.skillbuilder.SkillBuilderGenerator;
 import com.agentscope.platform.skillbuilder.SkillBuilderModels.BuilderContext;
 import com.agentscope.platform.skillbuilder.SkillBuilderModels.BuilderTurn;
 import com.agentscope.platform.skillbuilder.SkillMarkdownSupport;
+import com.agentscope.platform.skillbuilder.SkillResourceSupport;
+import com.agentscope.platform.skillbuilder.SkillArchiveCodec;
 import com.agentscope.platform.workflow.WorkflowDefinitionException;
 import com.agentscope.platform.workflow.WorkflowManifestValidator;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -97,7 +100,7 @@ public class SkillBuilderCommandService {
             String sessionId,
             SkillBuilderDraftRequest request) {
         requireDraft(lockContext(sessionId).status());
-        String markdown = SkillMarkdownSupport.canonicalMarkdown(
+        String markdown = canonicalMarkdown(
                 request.suggestedName(),
                 request.suggestedDescription(),
                 request.draftMarkdown(),
@@ -130,22 +133,63 @@ public class SkillBuilderCommandService {
                     HttpStatus.PAYLOAD_TOO_LARGE,
                     "Resource exceeds the 1 MB limit");
         }
+        return addBinaryAsset(sessionId, request.resourceType(), relativePath, content, request.mediaType());
+    }
+
+    public SkillBuilderAssetView addBinaryAsset(String sessionId, String resourceType, String relativePath,
+                                               byte[] bytes, String mediaType) {
+        requireDraft(lockContext(sessionId).status());
         try {
-            String assetId = commandRepository.insertAsset(
-                    sessionId,
-                    request.resourceType(),
-                    relativePath,
-                    request.content(),
-                    request.mediaType(),
-                    content.length,
-                    SkillMarkdownSupport.sha256(content));
+            relativePath = SkillResourceSupport.resourcePath(resourceType, relativePath);
+        } catch (IllegalArgumentException exception) {
+            throw new ApiRequestException(HttpStatus.UNPROCESSABLE_ENTITY, exception.getMessage());
+        }
+        if (bytes.length > SkillResourceSupport.MAX_FILE_BYTES) {
+            throw new ApiRequestException(HttpStatus.PAYLOAD_TOO_LARGE, "Attachment exceeds the 20 MB limit");
+        }
+        var session = getSession(sessionId);
+        var existing = session.assets();
+        String path = relativePath;
+        if (existing.stream().anyMatch(asset -> asset.relativePath().equalsIgnoreCase(path)
+                || asset.relativePath().toLowerCase(java.util.Locale.ROOT)
+                        .startsWith(path.toLowerCase(java.util.Locale.ROOT) + "/")
+                || path.toLowerCase(java.util.Locale.ROOT)
+                        .startsWith(asset.relativePath().toLowerCase(java.util.Locale.ROOT) + "/"))) {
+            throw new ApiRequestException(HttpStatus.CONFLICT, "A resource already uses this path or a parent path");
+        }
+        if (existing.size() + 2 > SkillResourceSupport.MAX_ENTRIES
+                || existing.stream().mapToLong(asset -> asset.sizeBytes()).sum() + bytes.length
+                        + session.draftMarkdown().getBytes(StandardCharsets.UTF_8).length
+                        > SkillResourceSupport.MAX_PACKAGE_BYTES) {
+            throw new ApiRequestException(HttpStatus.PAYLOAD_TOO_LARGE, "SKILL package exceeds its resource limit");
+        }
+        String type = mediaType == null || mediaType.isBlank()
+                ? SkillResourceSupport.mediaType(relativePath) : mediaType;
+        if (type.length() > 120) {
+            throw new ApiRequestException(HttpStatus.UNPROCESSABLE_ENTITY, "Invalid media type");
+        }
+        try {
+            String id = commandRepository.insertBinaryAsset(sessionId, resourceType, relativePath, bytes, type);
             return getSession(sessionId).assets().stream()
-                    .filter(asset -> asset.id().equals(assetId))
-                    .findFirst()
-                    .orElseThrow();
+                    .filter(asset -> asset.id().equals(id)).findFirst().orElseThrow();
         } catch (DataIntegrityViolationException exception) {
             throw conflict("A resource already uses this path", exception);
         }
+    }
+
+    public SkillBuilderSessionView importPackage(byte[] archive) {
+        var imported = SkillArchiveCodec.read(archive);
+        validateWorkflow(imported.markdown(), imported.skillType());
+        String sessionId = commandRepository.insertSession("Imported skill package: " + imported.name());
+        commandRepository.applyTurn(sessionId, new BuilderTurn(
+                "Imported SKILL.md and " + imported.resources().size() + " resources from ZIP.",
+                imported.markdown(), imported.name(), imported.name(), imported.description(),
+                imported.skillType(), 100, List.of(), objectMapper.createArrayNode()));
+        for (var resource : imported.resources()) {
+            commandRepository.insertBinaryAsset(sessionId, SkillResourceSupport.resourceType(resource.path()),
+                    resource.path(), resource.bytes(), resource.mediaType());
+        }
+        return getSession(sessionId);
     }
 
     public void deleteAsset(String sessionId, String assetId) {
@@ -166,7 +210,7 @@ public class SkillBuilderCommandService {
         }
         List<String> serverIds = distinctIds(request.mcpServerIds());
         List<McpRequirementSource> requirements = loadRequirements(serverIds);
-        String markdown = SkillMarkdownSupport.canonicalMarkdown(
+        String markdown = canonicalMarkdown(
                 request.name(), request.description(), request.markdown(), objectMapper);
         validateWorkflow(markdown, request.skillType());
         SkillCreateRequest skillRequest = new SkillCreateRequest(
@@ -193,6 +237,44 @@ public class SkillBuilderCommandService {
             return skillQueryRepository.findById(skillId).orElseThrow();
         } catch (DataIntegrityViolationException exception) {
             throw conflict("Skill '" + request.name() + "' already exists", exception);
+        }
+    }
+
+    public SkillView publishAsVersion(String sessionId, String skillId, SkillBuilderPublishRequest request) {
+        requireDraft(lockContext(sessionId).status());
+        var skill = skillCommandRepository.lockSkill(skillId)
+                .orElseThrow(() -> new ResourceNotFoundException("Skill not found"));
+        if (!skill.name().equals(request.name()) || !skill.skillType().equals(request.skillType())) {
+            throw new ApiRequestException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "Package name and type must match the existing SKILL");
+        }
+        String markdown = canonicalMarkdown(
+                request.name(), request.description(), request.markdown(), objectMapper);
+        validateWorkflow(markdown, skill.skillType());
+        List<String> serverIds = distinctIds(request.mcpServerIds());
+        skillCommandRepository.insertPackageVersion(skill,
+                new SkillVersionCreateRequest(markdown, "Published skill package", true, serverIds),
+                loadRequirements(serverIds), commandRepository.loadAssets(sessionId));
+        commandRepository.markPublished(sessionId, skillId, request.name(), request.displayName(),
+                request.description(), request.skillType(), markdown);
+        return skillQueryRepository.findById(skillId).orElseThrow();
+    }
+
+    public SkillView importVersion(String skillId, byte[] archive) {
+        var skill = skillQueryRepository.findById(skillId)
+                .orElseThrow(() -> new ResourceNotFoundException("Skill not found"));
+        var builder = importPackage(archive);
+        return publishAsVersion(builder.id(), skillId, new SkillBuilderPublishRequest(
+                builder.suggestedName(), skill.displayName(), builder.suggestedDescription(),
+                builder.suggestedSkillType(), builder.draftMarkdown(),
+                skill.mcpRequirements().stream().map(item -> item.mcpServerId()).toList()));
+    }
+
+    private String canonicalMarkdown(String name, String description, String markdown, ObjectMapper mapper) {
+        try {
+            return SkillMarkdownSupport.canonicalMarkdown(name, description, markdown, mapper);
+        } catch (IllegalArgumentException exception) {
+            throw new ApiRequestException(HttpStatus.UNPROCESSABLE_ENTITY, exception.getMessage());
         }
     }
 

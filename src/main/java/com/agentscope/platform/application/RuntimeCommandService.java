@@ -19,6 +19,8 @@ import com.agentscope.platform.persistence.SessionQueryRepository;
 import com.agentscope.platform.runtime.RuntimeModels.AgentDefinition;
 import com.agentscope.platform.runtime.RuntimeModels.RuntimeCheckpoint;
 import com.agentscope.platform.runtime.AgentScopeRuntime;
+import com.agentscope.platform.runtime.HumanInteractionContractException;
+import com.agentscope.platform.runtime.HumanInteractionContractService;
 import com.agentscope.platform.runtime.RuntimeStateCodec;
 import com.agentscope.platform.runtime.SessionExecutionCoordinator;
 import com.agentscope.platform.workflow.WorkflowDefinitionException;
@@ -60,6 +62,8 @@ public class RuntimeCommandService {
 
     private final AgentScopeRuntime runtime;
 
+    private final HumanInteractionContractService humanInteractionContracts;
+
     private final ObjectMapper objectMapper;
 
     public RuntimeCommandService(
@@ -73,6 +77,7 @@ public class RuntimeCommandService {
             RuntimeStateCodec stateCodec,
             SessionExecutionCoordinator executionCoordinator,
             AgentScopeRuntime runtime,
+            HumanInteractionContractService humanInteractionContracts,
             ObjectMapper objectMapper) {
         this.cutoverService = cutoverService;
         this.configurationRepository = configurationRepository;
@@ -84,6 +89,7 @@ public class RuntimeCommandService {
         this.stateCodec = stateCodec;
         this.executionCoordinator = executionCoordinator;
         this.runtime = runtime;
+        this.humanInteractionContracts = humanInteractionContracts;
         this.objectMapper = objectMapper;
     }
 
@@ -162,7 +168,16 @@ public class RuntimeCommandService {
         AgentDefinition agent = configurationRepository.findPinnedAgent(
                 session.agentId(), session.bindingSnapshotJson());
         WorkflowGuard guard = workflowGuard(session);
-        ObjectNode response = ((ObjectNode) body.response()).deepCopy();
+        ObjectNode response;
+        try {
+            response = humanInteractionContracts.normalizeResponse(
+                    interaction.requestJson(),
+                    (ObjectNode) body.response());
+        } catch (HumanInteractionContractException exception) {
+            throw unprocessable(Map.of(
+                    "code", "invalid_human_interaction_response",
+                    "message", exception.getMessage()));
+        }
         String interactionType = interaction.requestJson().path("interaction_type").asText(null);
         if ("retry".equals(response.path("action").asText())) {
             ObjectNode control = objectMapper.createObjectNode();

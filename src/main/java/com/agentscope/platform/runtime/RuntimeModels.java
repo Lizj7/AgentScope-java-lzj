@@ -1,6 +1,8 @@
 package com.agentscope.platform.runtime;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.agentscope.platform.skillbuilder.SkillResourceSupport;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
@@ -32,7 +34,23 @@ public final class RuntimeModels {
             List<SkillAsset> assets) {
     }
 
-    public record SkillAsset(String relativePath, String content, String checksum) {
+    public record SkillAsset(String relativePath, byte[] bytes, String checksum, String mediaType) {
+        public SkillAsset {
+            bytes = bytes.clone();
+        }
+
+        public SkillAsset(String relativePath, String content, String checksum) {
+            this(relativePath, content.getBytes(StandardCharsets.UTF_8), checksum, "text/plain");
+        }
+
+        @Override
+        public byte[] bytes() {
+            return bytes.clone();
+        }
+
+        public String content() {
+            return SkillResourceSupport.preview(relativePath, mediaType, bytes);
+        }
     }
 
     public record McpBinding(

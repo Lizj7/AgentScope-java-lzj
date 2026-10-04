@@ -5,6 +5,9 @@ import com.agentscope.platform.skillbuilder.SkillBuilderModels.BuilderContext;
 import com.agentscope.platform.skillbuilder.SkillBuilderModels.BuilderMessage;
 import com.agentscope.platform.skillbuilder.SkillBuilderModels.BuilderTurn;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.agentscope.platform.storage.SkillObjectStorage;
+import com.agentscope.platform.skillbuilder.SkillResourceSupport;
+import com.agentscope.platform.skillbuilder.SkillMarkdownSupport;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -20,11 +23,15 @@ public class SkillBuilderCommandRepository {
 
     private final JsonColumnMapper jsonColumnMapper;
 
+    private final SkillObjectStorage objectStorage;
+
     public SkillBuilderCommandRepository(
             NamedParameterJdbcTemplate jdbcTemplate,
-            JsonColumnMapper jsonColumnMapper) {
+            JsonColumnMapper jsonColumnMapper,
+            SkillObjectStorage objectStorage) {
         this.jdbcTemplate = jdbcTemplate;
         this.jsonColumnMapper = jsonColumnMapper;
+        this.objectStorage = objectStorage;
     }
 
     public String insertSession(String initialMessage) {
@@ -189,15 +196,24 @@ public class SkillBuilderCommandRepository {
             String mediaType,
             int sizeBytes,
             String checksum) {
+        return insertBinaryAsset(sessionId, resourceType, relativePath,
+                content.getBytes(java.nio.charset.StandardCharsets.UTF_8), mediaType);
+    }
+
+    public String insertBinaryAsset(String sessionId, String resourceType, String relativePath,
+                                    byte[] bytes, String mediaType) {
+        int sizeBytes = bytes.length;
+        String checksum = SkillMarkdownSupport.sha256(bytes);
+        String objectKey = objectStorage.storeBytes(bytes, mediaType);
         String assetId = UUID.randomUUID().toString();
         jdbcTemplate.update(
                 """
                         INSERT INTO jng_skill_builder_asset (
                             id, session_id, resource_type, relative_path, content,
-                            media_type, size_bytes, checksum
+                            media_type, size_bytes, checksum, object_key
                         ) VALUES (
                             :id, :sessionId, :resourceType, :relativePath, :content,
-                            :mediaType, :sizeBytes, :checksum
+                            :mediaType, :sizeBytes, :checksum, :objectKey
                         )
                         """,
                 new MapSqlParameterSource()
@@ -205,11 +221,16 @@ public class SkillBuilderCommandRepository {
                         .addValue("sessionId", sessionId)
                         .addValue("resourceType", resourceType)
                         .addValue("relativePath", relativePath)
-                        .addValue("content", content)
+                        .addValue("content", "")
+                        .addValue("objectKey", objectKey)
                         .addValue("mediaType", mediaType)
                         .addValue("sizeBytes", sizeBytes)
                         .addValue("checksum", checksum));
         return assetId;
+    }
+
+    public void deleteAllAssets(String sessionId) {
+        jdbcTemplate.update("DELETE FROM jng_skill_builder_asset WHERE session_id = :id", Map.of("id", sessionId));
     }
 
     public boolean deleteAsset(String sessionId, String assetId) {
@@ -222,7 +243,7 @@ public class SkillBuilderCommandRepository {
         return jdbcTemplate.query(
                 """
                         SELECT resource_type, relative_path, content, media_type,
-                               size_bytes, checksum
+                               size_bytes, checksum, object_key
                         FROM jng_skill_builder_asset
                         WHERE session_id = :sessionId
                         ORDER BY relative_path
@@ -234,7 +255,8 @@ public class SkillBuilderCommandRepository {
                         resultSet.getString("content"),
                         resultSet.getString("media_type"),
                         resultSet.getInt("size_bytes"),
-                        resultSet.getString("checksum")));
+                        resultSet.getString("checksum"),
+                        resultSet.getString("object_key")));
     }
 
     public void markPublished(
@@ -268,6 +290,17 @@ public class SkillBuilderCommandRepository {
                         .addValue("markdown", markdown));
     }
 
+    private String assetPreview(java.sql.ResultSet row) throws java.sql.SQLException {
+        String path = row.getString("relative_path");
+        String type = row.getString("media_type");
+        int size = row.getInt("size_bytes");
+        if (!SkillResourceSupport.isText(path, type) || size > SkillMarkdownSupport.MAX_ASSET_BYTES) {
+            return SkillResourceSupport.binaryNotice(path, type, size);
+        }
+        return SkillResourceSupport.preview(path, type, objectStorage.readBytes(row.getString("content"),
+                row.getString("object_key"), row.getString("checksum")));
+    }
+
     private BuilderContext loadContext(LockedSession session) {
         List<BuilderMessage> messages = jdbcTemplate.query(
                 """
@@ -282,7 +315,7 @@ public class SkillBuilderCommandRepository {
                         resultSet.getString("content")));
         List<BuilderAsset> assets = jdbcTemplate.query(
                 """
-                        SELECT resource_type, relative_path, content, size_bytes
+                        SELECT resource_type, relative_path, content, size_bytes, checksum, object_key, media_type
                         FROM jng_skill_builder_asset
                         WHERE session_id = :sessionId
                         ORDER BY relative_path
@@ -291,7 +324,7 @@ public class SkillBuilderCommandRepository {
                 (resultSet, rowNumber) -> new BuilderAsset(
                         resultSet.getString("resource_type"),
                         resultSet.getString("relative_path"),
-                        resultSet.getString("content"),
+                        assetPreview(resultSet),
                         resultSet.getInt("size_bytes")));
         return new BuilderContext(
                 session.id(),

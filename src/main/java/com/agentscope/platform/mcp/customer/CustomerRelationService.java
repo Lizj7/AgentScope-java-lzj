@@ -16,11 +16,12 @@ import org.springframework.stereotype.Service;
 @Service
 public class CustomerRelationService {
 
-    static final String SEARCH_NOTICE = "模拟关系数据，仅用于流程演示，必须经人工确认。";
+    static final String SEARCH_NOTICE = "模拟工商关系数据，仅用于流程演示，必须经人工确认。";
 
-    static final String RELATIONS_NOTICE = "全部为恒大风险传导演示数据，不代表真实存续关系或风险结论。";
+    static final String RELATIONS_NOTICE = "全部为模拟工商、股权和控制关系数据，仅用于流程演示，"
+            + "不代表真实存续关系或控制结论。";
 
-    static final String PATH_NOTICE = "模拟关系数据，必须经人工确认。";
+    static final String PATH_NOTICE = "模拟工商关系路径，必须经人工确认。";
 
     private final CustomerRelationRepository repository;
 
