@@ -25,7 +25,8 @@ public final class SessionViews {
             HumanInteractionView pendingInteraction,
             List<AgentMessageView> messages,
             List<AgentStageResultView> stageResults,
-            List<RunEventView> events) {
+            List<RunEventView> events,
+            String modelName) {
     }
 
     public record RunEventView(

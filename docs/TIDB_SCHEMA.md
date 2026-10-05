@@ -1,4 +1,7 @@
-# TiDB 当前表结构与迁移记录
+# TiDB 当前表结构与开发环境迁移记录
+
+> 表结构为 2026-10-04 开发环境基线。下文已执行迁移、备份路径、行数及测试结果均为本地记录，
+> 不代表内网现状；迁入操作见 [内网指南](INTRANET_DEPLOYMENT.md)。
 
 全量建表 SQL：[`scripts/sql/tidb_schema.sql`](../scripts/sql/tidb_schema.sql)。
 其中列出了所有保留表的字段、表注释、字段注释、主键、唯一键、索引和外键。
@@ -33,13 +36,14 @@
 | jng_skill_builder_message | SKILL 构建消息 |
 | jng_skill_builder_asset | SKILL 构建资源草稿 |
 
-## 本次迁移
+## 开发环境迁移记录（不作为内网待执行清单）
 
 | 文件 | 内容 |
 | --- | --- |
 | V0009__bank_customer_credit.sql | 新建三张银行客户/授信表，全部有中文注释 |
 | V0010__existing_table_comments.sql | 为 20 张现用既有表补齐注释，保持字段类型、默认值、索引、外键 |
 | V0011__drop_retired_tables.sql | 删除四张退役表，执行前核对引用、关系迁移和运行状态 |
+| V0012__bank_customer_profiles.sql | 新增客户行业、区域、规模、评级及授信风险 metadata_json |
 | seed_hangzhou_bank_credit_demo.sql | 4 个客户身份和 4 条授信业务，均为模拟，不代表全行覆盖 |
 
 迁移文件位于 `scripts/sql/migrations/`，V0009、V0010、V0011、V0012 均已在本次配置的 TiDB 执行，
@@ -62,7 +66,7 @@ TiDB 当前 `tidb_enable_check_constraint=OFF`，该实例没有保存 V0009 中
 | bsg_opinion_document | 空表且当前代码无读写引用；任务输入实际保存于会话 |
 | pmg_schema_version | 旧 Python/Alembic 标记，无 Java 运行引用，已保存原标记 |
 
-备份含原 DDL 与数据：`data/db-backups/2026-10-04-retired-tables.sql`，受 git 忽略，不提交仓库。
+原开发环境备份含原 DDL 与数据：`data/db-backups/2026-10-04-retired-tables.sql`，受 git 忽略，不提交仓库，也不会随源码迁入内网；目标环境须单独生成自己的备份。
 恢复须先创建父表再创建子表，并只在兼容的空目标表执行备份 INSERT，不能覆盖现有数据。
 删除前已确认无运行/排队任务、无视图或触发器，所有 Session 和历史版本保留。
 

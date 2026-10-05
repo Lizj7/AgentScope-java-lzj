@@ -24,3 +24,28 @@ describe('live analysis progress', () => {
     expect(wrapper.text()).toContain('新增风险证据')
   })
 })
+
+it('expands separate calls with streamed details and explains missing historical details', () => {
+  const wrapper = mount(RunProgressPanel, { props: { events: [
+    event('1', 'TOOL_CALL_START', { tool_call_id: 'a', tool_name: 'lookup' }),
+    event('2', 'TOOL_CALL_DELTA', { tool_call_id: 'a', delta: '{"code":' }),
+    event('3', 'TOOL_CALL_DELTA', { tool_call_id: 'a', delta: '"123"}' }),
+    event('4', 'TOOL_RESULT_TEXT_DELTA', { tool_call_id: 'a', delta: 'found' }),
+    event('5', 'TOOL_RESULT_END', { tool_call_id: 'a', state: 'SUCCESS' }),
+    event('6', 'TOOL_CALL_START', { tool_call_id: 'b', tool_name: 'lookup' }),
+  ], running: false } })
+  expect(wrapper.findAll('details summary')).toHaveLength(2)
+  const tools = wrapper.findAll('.tool-detail-body')
+  expect(tools[0].text()).toContain('"code": "123"')
+  expect(tools[0].text()).toContain('found')
+  expect(tools[1].text()).toContain('此执行记录未保存调用参数')
+})
+it('removes only exact final responses from progress', () => {
+  const wrapper = mount(RunProgressPanel, { props: { events: [
+    event('1', 'TEXT_BLOCK_DELTA', { reply_id: 'a', block_id: '1', text: '正在整理最终报告' }),
+    event('2', 'TEXT_BLOCK_DELTA', { reply_id: 'b', block_id: '1', text: '报告正文' }),
+    event('3', 'FINAL_MESSAGE', { text: '报告正文' }),
+  ] } })
+  expect(wrapper.findAll('.markdown-content')).toHaveLength(1)
+  expect(wrapper.text()).toContain('正在整理最终报告')
+})

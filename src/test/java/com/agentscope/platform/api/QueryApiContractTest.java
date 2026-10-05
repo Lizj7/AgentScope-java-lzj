@@ -50,6 +50,9 @@ class QueryApiContractTest {
     private PlatformCommandService commandService;
 
     @MockitoBean
+    private com.agentscope.platform.application.SkillDeletionService deletions;
+
+    @MockitoBean
     private SkillBuilderCommandService skillBuilderCommandService;
 
     @MockitoBean

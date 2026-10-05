@@ -46,6 +46,8 @@ public class RuntimeCommandService {
 
     private final CutoverService cutoverService;
 
+    private final ModelCatalogService modelCatalog;
+
     private final SessionCommandRepository sessionCommandRepository;
 
     private final SessionQueryRepository sessionQueryRepository;
@@ -78,8 +80,10 @@ public class RuntimeCommandService {
             SessionExecutionCoordinator executionCoordinator,
             AgentScopeRuntime runtime,
             HumanInteractionContractService humanInteractionContracts,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            ModelCatalogService modelCatalog) {
         this.cutoverService = cutoverService;
+        this.modelCatalog = modelCatalog;
         this.configurationRepository = configurationRepository;
         this.sessionCommandRepository = sessionCommandRepository;
         this.sessionQueryRepository = sessionQueryRepository;
@@ -96,7 +100,7 @@ public class RuntimeCommandService {
     @Transactional
     public AgentSessionView createSession(SessionCreateRequest request) {
         cutoverService.requireSessionCreationAllowed();
-        AgentDefinition agent = currentAgent(request.agentId());
+        AgentDefinition agent = modelCatalog.forTask(currentAgent(request.agentId()), request.modelName());
         String orchestrator = agent.skills().stream()
                 .filter(skill -> "orchestrator".equals(skill.role()))
                 .findFirst()

@@ -9,6 +9,8 @@ import com.agentscope.platform.application.PlatformQueryService;
 import jakarta.validation.Valid;
 import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import com.agentscope.platform.application.SkillDeletionService;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -25,11 +27,14 @@ public class SkillQueryController {
 
     private final PlatformCommandService commandService;
 
+    private final SkillDeletionService deletions;
+
     public SkillQueryController(
             PlatformQueryService queryService,
-            PlatformCommandService commandService) {
+            PlatformCommandService commandService, SkillDeletionService deletions) {
         this.queryService = queryService;
         this.commandService = commandService;
+        this.deletions = deletions;
     }
 
     @GetMapping
@@ -55,4 +60,16 @@ public class SkillQueryController {
             @Valid @RequestBody SkillVersionCreateRequest request) {
         return commandService.createSkillVersion(skillId, request);
     }
+    @DeleteMapping("/{skillId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteSkill(@PathVariable String skillId) {
+        deletions.deleteSkill(skillId);
+    }
+
+    @DeleteMapping("/{skillId}/versions/{versionId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteVersion(@PathVariable String skillId, @PathVariable String versionId) {
+        deletions.deleteVersion(skillId, versionId);
+    }
+
 }

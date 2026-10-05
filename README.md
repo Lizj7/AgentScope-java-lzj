@@ -3,16 +3,19 @@
 本仓库用于将现有 AgentScope Python 平台重构为 Java 17、Spring Boot 3.x 和
 AgentScope Java 2.0.3。
 
+文档与内网携带范围见 [文档索引](docs/README.md)，部署准备见 [内网迁入指南](docs/INTRANET_DEPLOYMENT.md)。
+下文已执行迁移、发布绑定及演示数量为开发环境记录，不代表内网状态。
+
 ## 当前阶段
 
-当前正在实施“阶段 5：切换”，默认处于 fail-closed 的 `DRAIN`，尚未进入灰度或全量。
+当前代码包含“阶段 5：切换”门禁，默认配置为 fail-closed 的 `DRAIN`；目标环境状态以 readiness API 为准。
 工商关系、业务资金关系和风险敞口三个业务 MCP 已由 Java 实现。工程继续复用现有 TiDB 数据库：
 
 - 不创建数据库；
 - 不包含 Flyway 或 Liquibase；
 - 不启用 Hibernate/JPA DDL；
 - `spring.sql.init.mode=never`；
-- 不执行 DDL 或数据迁移；
+- 启动不自动执行 DDL 或数据迁移，手工升级按目标库结构选择 SQL；
 - 配置写入使用 Spring JDBC 显式 SQL 和 Spring 事务。
 
 已实现的兼容只读接口：
@@ -64,8 +67,8 @@ payload，人工响应在推进工作流前再次归一化并校验；非法响�
 
 阶段 5 新增 `GET /api/v1/cutover/readiness` 和 `DRAIN/SHADOW/CANARY/FULL/ROLLBACK`
 门禁。默认 `DRAIN` 拒绝创建新 Java Session；只有备份、影子、路由、安全和 legacy 排空条件
-满足后才允许灰度或全量。运行步骤和当前阻断项见 `docs/PHASE5_CUTOVER_RUNBOOK.md`，对抗性
-审查结果见 `docs/PHASE5_ADVERSARIAL_REVIEW.md`。
+满足后才允许灰度或全量。运行步骤和待验证条件见
+[切换运行手册](docs/PHASE5_CUTOVER_RUNBOOK.md)。
 
 阶段 3.5 补齐了原前端依赖的全部 Skill Builder 写接口：
 
@@ -78,7 +81,7 @@ payload，人工响应在推进工作流前再次归一化并校验；非法响�
 - `POST /api/v1/mcp-servers/{id}/test`
 
 Builder 使用独立、无业务 MCP 的 DeepSeek 模型调用，发布时复用现有 workflow 校验、不可变
-SKILL v1、资源快照和 MCP 依赖规则。资源只允许安全目录下的 UTF-8 文本，单文件最大 1 MB；
+SKILL v1、资源快照和 MCP 依赖规则。JSON 文本资源接口单文件最大 1 MB；multipart 支持二进制附件和 ZIP，限制见附件存储文档；
 已发布 Builder 会话只读。MCP 测试按服务白名单返回工具，并在成功和失败路径都关闭客户端。
 
 ## 工程结构
@@ -157,14 +160,13 @@ RUN_DEEPSEEK_INTEGRATION_TESTS=true mvn -Dtest=RealSkillBuilderSmokeTest test
 
 ## 演示关系数据与内网拆分
 
-可重复执行的多行业模拟数据脚本位于
-`scripts/sql/seed_multisector_demo_relations.sql`，覆盖金融、房地产、运输以及跨行业资金往来。
-所有新增记录均带 `multisector-demo-v1` 和 `is_simulated=true` 标记。
+旧 `scripts/sql/seed_multisector_demo_relations.sql` 依赖已退役混合表，不应在当前结构上重跑。
+当前模拟演练使用杭州银行种子和跨行业种子，顺序见 [内网迁入指南](docs/INTRANET_DEPLOYMENT.md)。
 
 关系能力已经拆为两个 MCP、两张关系表：`customer-relations` 读取
 `bsg_corporate_relation`，负责工商、股权和控制关系；`business-fund-relations` 读取
 `bsg_business_fund_relation`，负责尽调上下游和资金往来。现有 `risk-exposures` MCP 继续独立
-保留。建模原则和内网迁移说明见 `docs/DUAL_RELATION_MCP_DESIGN.md`，可重复执行的拆分与注册脚本
+保留。建模原则和内网迁移说明见 `docs/DUAL_RELATION_MCP_DESIGN.md`，依赖已有工商 MCP 注册和绑定的注册同步脚本
 位于 `scripts/sql/split_relation_mcps.sql`。
 
 ## Vue 3 前端
@@ -215,3 +217,13 @@ SKILL 附件现在上传至 RustFS，配置、数据库迁移及 Python 脚本�
 行业与真实主体映射见 [跨行业演练指南](docs/HANGZHOU_MULTISECTOR_DEMO.md)，
 全部新增客户资料见 [客户目录](docs/HANGZHOU_BANK_CUSTOMER_CATALOG.csv)。
 只读核验：`python3 scripts/verify_hangzhou_multisector_mcp.py`，不创建任务或调用模型。
+
+## OpenAI 兼容模型网关
+
+默认使用 DeepSeek；内网可在 `.env` 或 `.env.local` 设置 `LLM_BASE_URL`、`LLM_API_KEY`、
+`LLM_MODEL`、`LLM_MODELS`。`.env.local` 覆盖 `.env`，系统环境变量优先。
+`LLM_BASE_URL` 填 API 前缀（例如 `http://model-gateway.internal:8000/v1`），客户端追加 `/chat/completions`。
+`LLM_MODEL` 为单个默认模型；`LLM_MODELS` 是逗号分隔的可选列表。智能体任务页可直接选择分析模型，
+选择仅用于当前新任务并固定在快照中，不修改 Agent 默认配置。人工续跑和重试沿用选定模型。
+SKILL 创建器使用环境默认模型。现有 `DEEPSEEK_*` 配置继续兼容，协议统一为 OpenAI Chat Completions，无需 `LLM_FORMAT`。
+详细配置、重启及内网验收步骤见 [内网部署指南](docs/INTRANET_DEPLOYMENT.md)。

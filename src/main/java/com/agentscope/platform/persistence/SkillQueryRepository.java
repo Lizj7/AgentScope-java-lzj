@@ -23,6 +23,7 @@ public class SkillQueryRepository {
             SELECT id, name, display_name, description, skill_type, status,
                    latest_version_id, created_at, updated_at
             FROM pmg_skill
+            WHERE status <> 'deleted'
             ORDER BY updated_at DESC
             """;
 
@@ -30,7 +31,7 @@ public class SkillQueryRepository {
             SELECT id, name, display_name, description, skill_type, status,
                    latest_version_id, created_at, updated_at
             FROM pmg_skill
-            WHERE id = :id
+            WHERE id = :id AND status <> 'deleted'
             """;
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
@@ -82,7 +83,7 @@ public class SkillQueryRepository {
         String sql = """
                 SELECT id, skill_id, version_no, markdown, checksum, status, change_note, created_at
                 FROM pmg_skill_version
-                WHERE skill_id IN (:skillIds)
+                WHERE skill_id IN (:skillIds) AND status <> 'deleted'
                 ORDER BY skill_id, version_no
                 """;
         Map<String, List<SkillVersionRow>> result = new LinkedHashMap<>();

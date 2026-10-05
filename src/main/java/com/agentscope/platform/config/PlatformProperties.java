@@ -14,6 +14,14 @@ public class PlatformProperties {
 
     private String deepseekModel = "deepseek-chat";
 
+    private String llmApiKey = "";
+
+    private String llmBaseUrl = "";
+
+    private String llmModel = "";
+
+    private String llmModels = "";
+
     private int runtimeWorkers = 4;
 
     private int runtimeQueueCapacity = 32;
@@ -74,6 +82,61 @@ public class PlatformProperties {
 
     public void setDeepseekModel(String deepseekModel) {
         this.deepseekModel = deepseekModel;
+    }
+
+    public String getLlmApiKey() {
+        // A custom endpoint must never inherit the credential for a different provider.
+        return hasText(llmBaseUrl) || hasText(llmApiKey) ? llmApiKey : deepseekApiKey;
+    }
+
+    public void setLlmApiKey(String value) {
+        llmApiKey = value;
+    }
+
+    public String getLlmBaseUrl() {
+        return hasText(llmBaseUrl) ? llmBaseUrl.strip() : deepseekBaseUrl;
+    }
+
+    public void setLlmBaseUrl(String value) {
+        llmBaseUrl = value;
+    }
+
+    public String getLlmModel() {
+        return hasText(llmModel) ? llmModel.strip() : deepseekModel;
+    }
+
+    public void setLlmModel(String value) {
+        llmModel = value;
+    }
+
+    public String getLlmFormat() {
+        return "openai";
+    }
+
+    public void setLlmModels(String value) {
+        llmModels = value;
+    }
+
+    public String getLlmModels() {
+        return llmModels;
+    }
+
+    public java.util.List<String> getAvailableModels() {
+        java.util.LinkedHashSet<String> models = new java.util.LinkedHashSet<>();
+        models.add(getLlmModel());
+        if (hasText(llmModels)) {
+            java.util.Arrays.stream(llmModels.split(",")).map(String::strip)
+                    .filter(value -> !value.isEmpty()).forEach(models::add);
+        }
+        return java.util.List.copyOf(models);
+    }
+
+    public boolean isModelConfigured() {
+        return hasText(getLlmApiKey());
+    }
+
+    private boolean hasText(String value) {
+        return value != null && !value.isBlank();
     }
 
     public int getRuntimeWorkers() {

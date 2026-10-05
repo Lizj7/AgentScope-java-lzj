@@ -204,6 +204,49 @@ class HumanInteractionContractServiceTest {
     }
 
     @Test
+    void shouldValidatePublishedSkillExamplesAgainstActualToolSchema() throws Exception {
+        for (String path : List.of("docs/skills/opinion-risk-investigation-v6.md",
+                "docs/skills/customer-entity-resolution.md")) {
+            String markdown = java.nio.file.Files.readString(Path.of(path));
+            int start = markdown.indexOf("```json") + "```json".length();
+            int end = markdown.indexOf("```", start);
+            String example = markdown.substring(start, end).strip();
+            assertThat(io.agentscope.core.tool.ToolValidator.validateInput(
+                    example, new RequestHumanInputTool().getParameters())).as(path).isNull();
+            assertThat(service.normalizeForRead(objectMapper.readTree(example))
+                    .path("data").path("subject_candidates")).hasSize(1);
+        }
+    }
+
+    @Test
+    void shouldValidateCanonicalReviewExampleAndRejectInventedCandidateFields() throws Exception {
+        ObjectNode request = objectMapper.valueToTree(Map.of(
+                "schema_version", 1, "interaction_type", "customer_relation_confirmation",
+                "title", "确认", "instruction", "请审核",
+                "data", Map.of("subject_candidates", List.of(Map.of(
+                        "customer_code", "", "customer_name", "未解析主体",
+                        "candidate_type", "subject", "description", "编码待核实")),
+                        "related_companies", List.of(Map.of("customer_code", "ENTITY-1",
+                                "customer_name", "关联企业", "candidate_type", "related", "description", "待核实")))));
+        Map<String, Object> schema = new RequestHumanInputTool().getParameters();
+        assertThat(io.agentscope.core.tool.ToolValidator.validateInput(request.toString(), schema)).isNull();
+        ObjectNode normalized = service.normalizeForRead(request);
+        assertThat(normalized.path("data").path("subject_candidates").path(0)
+                .path("customer_code").asText()).isEmpty();
+        ObjectNode candidate = (ObjectNode) request.path("data").path("related_companies").path(0);
+        candidate.put("candidate_name", "关联企业");
+        assertThat(io.agentscope.core.tool.ToolValidator.validateInput(request.toString(), schema))
+                .contains("candidate_name");
+        candidate.remove("candidate_name");
+        candidate.put("candidate_code", "ENTITY-1");
+        assertThat(io.agentscope.core.tool.ToolValidator.validateInput(request.toString(), schema))
+                .contains("candidate_code");
+        candidate.remove("candidate_code");
+        candidate.put("customer_name", 123);
+        assertThat(io.agentscope.core.tool.ToolValidator.validateInput(request.toString(), schema)).isNotNull();
+    }
+
+    @Test
     void shouldMoveLegacyEmptyPathResultsToDataGapsAndClearTheirBlock() {
         ObjectNode request = reviewWithIssues(List.of(Map.of(
                 "tool", "get_relation_path", "message", "HANGZHOU_BANK -> EVERGRANDE 深度4内未找到关系路径")));

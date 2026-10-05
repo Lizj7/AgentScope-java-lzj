@@ -12,7 +12,12 @@ public final class RuntimeRequests {
 
     public record SessionCreateRequest(
             @NotBlank String agentId,
-            @NotBlank @Size(max = 100000) String inputText) {
+            @NotBlank @Size(max = 100000) String inputText,
+            @Size(max = 128) String modelName) {
+
+        public SessionCreateRequest(String agentId, String inputText) {
+            this(agentId, inputText, null);
+        }
     }
 
     public record RunCreateRequest(

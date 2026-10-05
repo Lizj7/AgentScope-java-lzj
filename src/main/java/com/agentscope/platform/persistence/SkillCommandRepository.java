@@ -87,7 +87,7 @@ public class SkillCommandRepository {
         String sql = """
                 SELECT id, name, skill_type
                 FROM pmg_skill
-                WHERE id = :id
+                WHERE id = :id AND status <> 'deleted'
                 FOR UPDATE
                 """;
         return jdbcTemplate.query(
@@ -151,6 +151,56 @@ public class SkillCommandRepository {
         return versionId;
     }
 
+    public List<String> boundAgentNames(String skillId, String versionId) {
+        String sql = """
+                SELECT DISTINCT agent.name
+                FROM pmg_agent_skill_binding binding
+                JOIN pmg_agent agent ON agent.id = binding.agent_id
+                WHERE binding.skill_id = :skillId
+                """;
+        MapSqlParameterSource parameters = new MapSqlParameterSource("skillId", skillId);
+        if (versionId != null) {
+            sql += " AND binding.skill_version_id = :versionId";
+            parameters.addValue("versionId", versionId);
+        }
+        return jdbcTemplate.queryForList(sql, parameters, String.class);
+    }
+
+    public boolean versionExists(String skillId, String versionId) {
+        Integer count = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM pmg_skill_version
+                WHERE skill_id = :skillId AND id = :versionId AND status <> 'deleted'
+                """, Map.of("skillId", skillId, "versionId", versionId), Integer.class);
+        return count != null && count > 0;
+    }
+
+    public void deleteSkill(String skillId) {
+        // Preserve immutable content and assets for session snapshots and forensic history.
+        jdbcTemplate.update("""
+                UPDATE pmg_skill_version SET status = 'deleted' WHERE skill_id = :skillId
+                """, Map.of("skillId", skillId));
+        jdbcTemplate.update("""
+                UPDATE pmg_skill SET status = 'deleted', latest_version_id = NULL,
+                    updated_at = CURRENT_TIMESTAMP WHERE id = :skillId
+                """, Map.of("skillId", skillId));
+    }
+
+    public void deleteVersion(String skillId, String versionId) {
+        jdbcTemplate.update("""
+                UPDATE pmg_skill_version SET status = 'deleted' WHERE id = :versionId AND skill_id = :skillId
+                """, Map.of("skillId", skillId, "versionId", versionId));
+        List<String> published = jdbcTemplate.queryForList("""
+                SELECT id FROM pmg_skill_version WHERE skill_id = :skillId AND status = 'published'
+                ORDER BY version_no DESC LIMIT 1
+                """, Map.of("skillId", skillId), String.class);
+        jdbcTemplate.update("""
+                UPDATE pmg_skill SET latest_version_id = :versionId, status = :status,
+                    updated_at = CURRENT_TIMESTAMP WHERE id = :skillId
+                """, new MapSqlParameterSource("skillId", skillId)
+                .addValue("versionId", published.isEmpty() ? null : published.get(0))
+                .addValue("status", published.isEmpty() ? "draft" : "published"));
+    }
+
     public List<McpRequirementSource> findMcpServers(List<String> serverIds) {
         if (serverIds.isEmpty()) {
             return List.of();
@@ -211,7 +261,7 @@ public class SkillCommandRepository {
                 WHERE skill_version_id = (
                     SELECT id
                     FROM pmg_skill_version
-                    WHERE skill_id = :skillId
+                    WHERE skill_id = :skillId AND status <> 'deleted'
                     ORDER BY version_no DESC
                     LIMIT 1
                 )

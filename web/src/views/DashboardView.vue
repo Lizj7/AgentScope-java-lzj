@@ -27,7 +27,7 @@ onMounted(async () => {
     </section>
     <div class="metric-grid">
       <article class="metric"><small>运行时</small><strong>AgentScope Java</strong><p>SKILL 驱动 + HITL</p></article>
-      <article class="metric"><small>模型</small><strong>DeepSeek</strong><p>{{ health?.deepseek_configured ? 'API Key 已配置' : '等待 API Key' }}</p></article>
+      <article class="metric"><small>模型</small><strong>{{ health?.default_model ?? '模型网关' }}</strong><p>{{ health?.model_configured ? 'API Key 已配置' : '等待 API Key' }}</p></article>
       <article class="metric"><small>数据层</small><strong>TiDB</strong><p>agentscope_platform</p></article>
     </div>
   </AppShell>

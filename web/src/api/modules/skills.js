@@ -1,6 +1,8 @@
 import { request, downloadFile } from '../client'
 export const skillsApi = {
   list: (signal) => request('/skills', { signal }),
+  delete: (skillId) => request(`/skills/${skillId}`, { method: 'DELETE' }),
+  deleteVersion: (skillId, versionId) => request(`/skills/${skillId}/versions/${versionId}`, { method: 'DELETE' }),
   create: (body) => request('/skills', {
     method: 'POST', body: JSON.stringify(body),
   }),

@@ -13,7 +13,9 @@ public final class RequestHumanInputTool extends ToolBase {
     public RequestHumanInputTool() {
         super(ToolBase.builder()
                 .name("RequestHumanInput")
-                .description("Pause for a versioned customer-relation review. Use only schema fields.")
+                .description("Pause for a versioned customer-relation review. Use only schema fields. "
+                        + "Each subject_candidates/related_companies item uses customer_code, customer_name, "
+                        + "candidate_type and description; map enterprise names to customer_name.")
                 .inputSchema(HumanInteractionContractService.requestToolInputSchema())
                 .readOnly(false)
                 .concurrencySafe(false)

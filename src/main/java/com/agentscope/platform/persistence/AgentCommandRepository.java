@@ -1,6 +1,7 @@
 package com.agentscope.platform.persistence;
 
 import com.agentscope.platform.api.dto.AgentRequests.AgentConfigurationInput;
+import com.agentscope.platform.config.PlatformProperties;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -15,23 +16,33 @@ public class AgentCommandRepository {
 
     private final JsonColumnMapper jsonColumnMapper;
 
+    private final PlatformProperties properties;
+
     public AgentCommandRepository(
             NamedParameterJdbcTemplate jdbcTemplate,
-            JsonColumnMapper jsonColumnMapper) {
+            JsonColumnMapper jsonColumnMapper,
+            PlatformProperties properties) {
         this.jdbcTemplate = jdbcTemplate;
         this.jsonColumnMapper = jsonColumnMapper;
+        this.properties = properties;
     }
 
     public List<SkillVersionBinding> findSkillVersions(List<String> versionIds) {
         if (versionIds.isEmpty()) {
             return List.of();
         }
+        // Binding and deletion serialize on the parent SKILL to avoid dangling references.
+        jdbcTemplate.queryForList("""
+                SELECT id FROM pmg_skill
+                WHERE id IN (SELECT skill_id FROM pmg_skill_version WHERE id IN (:versionIds))
+                ORDER BY id FOR UPDATE
+                """, new MapSqlParameterSource("versionIds", versionIds), String.class);
         String sql = """
                 SELECT version.id, version.skill_id, version.version_no,
                        skill.name AS skill_name, skill.skill_type
                 FROM pmg_skill_version version
                 JOIN pmg_skill skill ON skill.id = version.skill_id
-                WHERE version.id IN (:versionIds)
+                WHERE version.id IN (:versionIds) AND version.status <> 'deleted' AND skill.status <> 'deleted'
                 """;
         return jdbcTemplate.query(
                 sql,
@@ -103,7 +114,7 @@ public class AgentCommandRepository {
                     id, name, description, system_prompt, model_provider, model_name,
                     temperature, max_iterations, status
                 ) VALUES (
-                    :id, :name, :description, :systemPrompt, 'deepseek', :modelName,
+                    :id, :name, :description, :systemPrompt, :modelProvider, :modelName,
                     :temperature, :maxIterations, 'active'
                 )
                 """;
@@ -118,6 +129,7 @@ public class AgentCommandRepository {
                     description = :description,
                     system_prompt = :systemPrompt,
                     model_name = :modelName,
+                    model_provider = :modelProvider,
                     temperature = :temperature,
                     max_iterations = :maxIterations,
                     updated_at = CURRENT_TIMESTAMP
@@ -181,7 +193,8 @@ public class AgentCommandRepository {
                 .addValue("name", input.name())
                 .addValue("description", input.description())
                 .addValue("systemPrompt", input.systemPrompt())
-                .addValue("modelName", input.modelName())
+                .addValue("modelName", input.modelName().isBlank() ? properties.getLlmModel() : input.modelName())
+                .addValue("modelProvider", properties.getLlmFormat())
                 .addValue("temperature", input.temperature())
                 .addValue("maxIterations", input.maxIterations());
     }

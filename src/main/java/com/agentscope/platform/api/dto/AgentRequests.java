@@ -48,7 +48,7 @@ public final class AgentRequests {
 
         public AgentCreateRequest {
             description = description == null ? "" : description;
-            modelName = modelName == null ? "deepseek-chat" : modelName;
+            modelName = modelName == null ? "" : modelName.strip();
             maxIterations = maxIterations == null ? 10 : maxIterations;
             capabilitySkillVersionIds = immutable(capabilitySkillVersionIds);
             skillVersionIds = immutable(skillVersionIds);
@@ -74,7 +74,7 @@ public final class AgentRequests {
 
         public AgentUpdateRequest {
             description = description == null ? "" : description;
-            modelName = modelName == null ? "deepseek-chat" : modelName;
+            modelName = modelName == null ? "" : modelName.strip();
             maxIterations = maxIterations == null ? 10 : maxIterations;
             capabilitySkillVersionIds = immutable(capabilitySkillVersionIds);
             mcpServerIds = immutable(mcpServerIds);

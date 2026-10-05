@@ -27,6 +27,9 @@ public class HealthController {
         return new HealthResponse(
                 "ok",
                 platformProperties.getDatabaseName(),
-                platformProperties.isDeepseekConfigured());
+                platformProperties.isDeepseekConfigured(),
+                platformProperties.isModelConfigured(),
+                platformProperties.getLlmModel(),
+                platformProperties.getLlmFormat());
     }
 }

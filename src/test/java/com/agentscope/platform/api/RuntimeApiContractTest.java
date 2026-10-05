@@ -89,6 +89,7 @@ class RuntimeApiContractTest {
                 null,
                 List.of(),
                 List.of(),
-                List.of());
+                List.of(),
+                "deepseek-chat");
     }
 }

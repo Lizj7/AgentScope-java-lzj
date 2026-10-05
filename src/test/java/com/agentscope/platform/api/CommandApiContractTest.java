@@ -55,10 +55,27 @@ class CommandApiContractTest {
     private PlatformCommandService commandService;
 
     @MockitoBean
+    private com.agentscope.platform.application.SkillDeletionService deletions;
+
+    @MockitoBean
     private SkillBuilderCommandService skillBuilderCommandService;
 
     @MockitoBean
     private McpConnectionTestService mcpConnectionTestService;
+
+    @Test
+    void shouldExposeSkillAndVersionDeletionAndReportBindingConflict() throws Exception {
+        mockMvc.perform(delete("/api/v1/skills/skill-1")).andExpect(status().isNoContent());
+        verify(deletions).deleteSkill("skill-1");
+        mockMvc.perform(delete("/api/v1/skills/skill-1/versions/version-1"))
+                .andExpect(status().isNoContent());
+        verify(deletions).deleteVersion("skill-1", "version-1");
+        org.mockito.Mockito.doThrow(new ApiRequestException(org.springframework.http.HttpStatus.CONFLICT,
+                java.util.Map.of("code", "skill_in_use", "message", "请先解除绑定")))
+                .when(deletions).deleteSkill("bound");
+        mockMvc.perform(delete("/api/v1/skills/bound")).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.detail.code").value("skill_in_use"));
+    }
 
     @Test
     void shouldExposeSkillWriteRoutes() throws Exception {

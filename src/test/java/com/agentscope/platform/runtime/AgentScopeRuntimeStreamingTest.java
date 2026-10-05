@@ -12,6 +12,8 @@ import com.agentscope.platform.runtime.RuntimeModels.PlatformEvent;
 import io.agentscope.core.event.AgentEvent;
 import io.agentscope.core.event.TextBlockDeltaEvent;
 import io.agentscope.core.event.ToolCallStartEvent;
+import io.agentscope.core.event.ToolCallDeltaEvent;
+import io.agentscope.core.event.ToolResultTextDeltaEvent;
 import io.agentscope.core.event.ToolResultEndEvent;
 import io.agentscope.core.message.ToolResultState;
 import java.util.List;
@@ -48,4 +50,22 @@ class AgentScopeRuntimeStreamingTest {
         assertThat(batches.getAllValues().get(0).get(0).payload().get("text")).isEqualTo("正在分析");
         assertThat(batches.getAllValues().get(1).get(1).payload().get("state")).isEqualTo("SUCCESS");
     }
+    @Test
+    void shouldPersistToolArgumentsAndResultsForExpandableRecords() {
+        RuntimeJournalService journal = mock(RuntimeJournalService.class);
+        AgentScopeRuntime runtime = new AgentScopeRuntime(null, null, null, null, null, null, journal, null, null);
+        runtime.journalEvents(reactor.core.publisher.Flux.just(
+                new ToolCallDeltaEvent("reply", "call", "lookup", "{\"code\":\"123\"}"),
+                new ToolResultTextDeltaEvent("reply", "call", "lookup", "found")), "session", "run")
+                .collectList().block();
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<PlatformEvent>> batches = ArgumentCaptor.forClass(List.class);
+        verify(journal).persistEvents(eq("session"), eq("run"), batches.capture());
+        assertThat(batches.getValue()).extracting(PlatformEvent::type)
+                .containsExactly("TOOL_CALL_DELTA", "TOOL_RESULT_TEXT_DELTA");
+        assertThat(batches.getValue().get(0).payload()).containsEntry("tool_call_id", "call")
+                .containsEntry("delta", "{\"code\":\"123\"}");
+        assertThat(batches.getValue().get(1).payload()).containsEntry("delta", "found");
+    }
+
 }

@@ -11,6 +11,7 @@ const changeNote = ref('')
 const selectedMcpIds = ref([])
 const busy = ref(false)
 const error = ref('')
+const deleteTarget = ref(null)
 const createForm = reactive({
   name: '', displayName: '', description: '', skillType: 'capability', instructions: '',
   mcpIds: [],
@@ -25,6 +26,7 @@ watch(selected, (skill) => {
   selectedMcpIds.value = skill?.mcp_requirements.map((item) => item.mcp_server_id) ?? []
   changeNote.value = ''
   error.value = ''
+  deleteTarget.value = null
 }, { immediate: true })
 function chooseVersion(id) {
   selectedVersionId.value = id
@@ -107,6 +109,39 @@ async function downloadAsset(id, path) {
     busy.value = false
   }
 }
+function askDelete(kind) {
+  if (!selected.value || busy.value)
+    return
+  deleteTarget.value = kind === 'skill'
+    ? { kind, skillId: selected.value.id, label: selected.value.display_name }
+    : { kind, skillId: selected.value.id, versionId: selectedVersion.value.id, label: `v${selectedVersion.value.version_no}` }
+  error.value = ''
+}
+async function confirmDelete() {
+  const target = deleteTarget.value
+  if (!target || busy.value)
+    return
+  busy.value = true
+  error.value = ''
+  try {
+    if (target.kind === 'skill') {
+      await skillsApi.delete(target.skillId)
+      emit('update:selectedId', null)
+      emit('changed', null)
+    }
+    else {
+      await skillsApi.deleteVersion(target.skillId, target.versionId)
+      emit('changed', target.skillId)
+    }
+    deleteTarget.value = null
+  }
+  catch (reason) {
+    error.value = reason.message
+  }
+  finally {
+    busy.value = false
+  }
+}
 async function publishVersion() {
   if (!selected.value)
     return
@@ -142,11 +177,17 @@ async function publishVersion() {
       <button :disabled="busy">{{ busy ? '创建中…' : '创建并发布' }}</button>
     </form>
     <form v-else class="panel form" @submit.prevent="publishVersion">
-      <div class="editor-actions"><div><small>编辑现有 SKILL</small><h3>{{ selected.display_name }}</h3></div><button type="button" class="secondary" @click="emit('update:selectedId', null)">新建</button></div>
-      <div class="skill-type-summary" :class="selected.skill_type"><strong>{{ selected.skill_type === 'orchestrator' ? '主控工作流程' : '普通能力' }}</strong><span>历史版本只读；保存始终创建不可变的新版本。</span></div>
+      <div class="editor-actions"><div><small>编辑现有 SKILL</small><h3>{{ selected.display_name }}</h3></div><button type="button" class="secondary" :disabled="busy" @click="emit('update:selectedId', null)">新建</button></div>
+      <div class="skill-type-summary" :class="selected.skill_type"><strong>{{ selected.skill_type === 'orchestrator' ? '主控工作流程' : '普通能力' }}</strong><span>编辑会创建新版本；删除保留历史任务内容。</span></div>
       <section class="skill-version-history">
         <div class="version-history-heading"><strong>版本历史</strong><span>{{ selected.versions.length }} 个版本</span></div>
         <div class="version-history-list"><button v-for="version in [...selected.versions].reverse()" :key="version.id" type="button" :class="{ selected: selectedVersion?.id === version.id, latest: selected.latest_version_id === version.id }" @click="chooseVersion(version.id)"><b>v{{ version.version_no }}</b><em v-if="selected.latest_version_id === version.id">最新</em><small>{{ version.change_note || '无版本说明' }}</small><time>{{ formatTime(version.created_at) }}</time></button></div>
+      </section>
+      <div class="skill-delete-actions"><button type="button" class="secondary danger" :disabled="busy || !selectedVersion" @click="askDelete('version')">删除所选版本</button><button type="button" class="secondary danger" :disabled="busy" @click="askDelete('skill')">删除 SKILL</button></div>
+      <section v-if="deleteTarget" class="skill-delete-confirm" role="alertdialog" aria-label="确认删除">
+        <strong>确认删除 {{ deleteTarget.label }}？</strong>
+        <p>{{ deleteTarget.kind === 'skill' ? '此 SKILL 及全部版本将从库中移除。' : '此版本将从版本历史中移除；删除最新版后会选择剩余的最新已发布版本。' }}历史任务固定的内容保留。若仍有智能体绑定，请先解除或更换绑定。</p>
+        <div class="skill-delete-actions"><button type="button" class="danger" :disabled="busy" @click="confirmDelete">{{ busy ? '删除中…' : '确认删除' }}</button><button type="button" class="secondary" :disabled="busy" @click="deleteTarget = null">取消</button></div>
       </section>
       <label class="file-button">上传 skill.zip 并发布新版本<input type="file" accept=".zip" :disabled="busy" @change="importVersion" /></label>
       <button type="button" class="secondary" :disabled="busy || !selectedVersion" @click="downloadPackage">下载所选版本 skill.zip</button>

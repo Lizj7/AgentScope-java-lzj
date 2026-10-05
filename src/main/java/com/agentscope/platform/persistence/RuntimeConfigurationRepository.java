@@ -94,7 +94,7 @@ public class RuntimeConfigurationRepository {
         AgentRow agent = agentEntry == null
                 ? loadLegacyPinnedAgent(agentId)
                 : pinnedAgent(agentId, agentEntry);
-        List<SkillPackage> skills = loadSkills(versionIds, entries);
+        List<SkillPackage> skills = loadSkills(versionIds, entries, true);
         List<McpBinding> mcps = loadMcps(serverIds, entries);
         return toDefinition(agent, skills, mcps);
     }
@@ -214,12 +214,12 @@ public class RuntimeConfigurationRepository {
                     jsonColumnMapper.objectNode(jsonColumnMapper.toJson(Map.of(
                             "role", resultSet.getString("binding_role")))));
         });
-        return loadSkills(ids, entries);
+        return loadSkills(ids, entries, false);
     }
 
     private List<SkillPackage> loadSkills(
             List<String> versionIds,
-            Map<String, JsonNode> entries) {
+            Map<String, JsonNode> entries, boolean pinned) {
         if (versionIds.isEmpty()) {
             return List.of();
         }
@@ -249,7 +249,8 @@ public class RuntimeConfigurationRepository {
         List<SkillPackage> result = new ArrayList<>();
         for (String id : versionIds) {
             SkillRow row = rows.get(id);
-            if (row == null || !"published".equals(row.status())) {
+            // Only an existing session snapshot may continue using a deleted immutable version.
+            if (row == null || !("published".equals(row.status()) || pinned && "deleted".equals(row.status()))) {
                 throw new DataRetrievalFailureException("Session SKILL version is unavailable: " + id);
             }
             JsonNode snapshot = entries.get("skill:" + id);

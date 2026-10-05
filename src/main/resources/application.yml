@@ -3,6 +3,7 @@ spring:
     name: agentscope-platform-java
   config:
     import:
+      - optional:file:.env[.properties]
       - optional:file:.env.local[.properties]
   datasource:
     url: jdbc:mysql://${TIDB_HOST:127.0.0.1}:${TIDB_PORT:4000}/${TIDB_DATABASE:agentscope_platform}?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&useSSL=false&allowPublicKeyRetrieval=true
@@ -49,6 +50,10 @@ skill-storage:
 
 platform:
   database-name: ${TIDB_DATABASE:agentscope_platform}
+  llm-api-key: ${LLM_API_KEY:}
+  llm-base-url: ${LLM_BASE_URL:}
+  llm-model: ${LLM_MODEL:}
+  llm-models: ${LLM_MODELS:}
   deepseek-api-key: ${DEEPSEEK_API_KEY:}
   deepseek-base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
   deepseek-model: ${DEEPSEEK_MODEL:deepseek-chat}

@@ -1,6 +1,7 @@
 package com.agentscope.platform.skillbuilder;
 
 import com.agentscope.platform.config.PlatformProperties;
+import com.agentscope.platform.config.OpenAIModelFactory;
 import com.agentscope.platform.skillbuilder.SkillBuilderModels.BuilderAsset;
 import com.agentscope.platform.skillbuilder.SkillBuilderModels.BuilderContext;
 import com.agentscope.platform.skillbuilder.SkillBuilderModels.BuilderMessage;
@@ -17,7 +18,6 @@ import io.agentscope.core.message.TextBlock;
 import io.agentscope.core.model.ChatResponse;
 import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.extensions.model.openai.OpenAIChatModel;
-import io.agentscope.extensions.model.openai.compat.deepseek.DeepSeekFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Pattern;
@@ -45,8 +45,8 @@ public class AgentScopeSkillBuilderGenerator implements SkillBuilderGenerator {
 
     @Override
     public BuilderTurn generate(BuilderContext context) {
-        if (!properties.isDeepseekConfigured()) {
-            throw new SkillBuilderModelException("DEEPSEEK_API_KEY is not configured", true);
+        if (!properties.isModelConfigured()) {
+            throw new SkillBuilderModelException("LLM_API_KEY (or legacy DEEPSEEK_API_KEY) is not configured", true);
         }
         List<Msg> messages = new ArrayList<>();
         messages.add(message(MsgRole.SYSTEM, "system", systemPrompt(context)));
@@ -57,17 +57,7 @@ public class AgentScopeSkillBuilderGenerator implements SkillBuilderGenerator {
                         "assistant".equals(item.role()) ? "skill-creator" : "user",
                         item.content())));
         try {
-            OpenAIChatModel model = OpenAIChatModel.builder()
-                    .apiKey(properties.getDeepseekApiKey())
-                    .baseUrl(properties.getDeepseekBaseUrl())
-                    .modelName(properties.getDeepseekModel())
-                    .formatter(new DeepSeekFormatter())
-                    .stream(false)
-                    .generateOptions(GenerateOptions.builder()
-                            .temperature(0.2)
-                            .stream(false)
-                            .build())
-                    .build();
+            OpenAIChatModel model = OpenAIModelFactory.create(properties, properties.getLlmModel(), 0.2, false);
             List<ChatResponse> responses = model.stream(
                             messages,
                             List.of(),

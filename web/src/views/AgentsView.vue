@@ -8,7 +8,7 @@ import { mcpServersApi } from '../api/modules/mcp-servers'
 import { skillsApi } from '../api/modules/skills'
 import { latestPublishedVersion } from '../utils/display'
 const blank = () => ({
-  name: '', description: '', systemPrompt: '', modelName: 'deepseek-chat', temperature: null,
+  name: '', description: '', systemPrompt: '', modelName: '', temperature: null,
   maxIterations: 10, orchestratorId: '', capabilityIds: {}, mcpIds: [],
 })
 const form = reactive(blank())
@@ -127,7 +127,7 @@ onMounted(() => void load().catch((reason) => { error.value = reason.message; })
         <label>名称<input v-model="form.name" required maxlength="128" /></label>
         <label>描述<textarea v-model="form.description" rows="2" maxlength="500" /></label>
         <label>系统提示词<textarea v-model="form.systemPrompt" rows="5" required /></label>
-        <div class="form-grid two"><label>模型<input v-model="form.modelName" required /></label><label>最大迭代<input v-model.number="form.maxIterations" type="number" min="1" max="100" required /></label></div>
+        <div class="form-grid two"><label>模型<input v-model="form.modelName" placeholder="留空使用服务端默认模型，或填写网关中的模型名称" /></label><label>最大迭代<input v-model.number="form.maxIterations" type="number" min="1" max="100" required /></label></div>
         <label>Temperature（留空使用模型默认）<input v-model.number="form.temperature" type="number" min="0" max="2" step="0.1" /></label>
         <fieldset class="choice-fieldset"><legend><b>主控 SKILL</b><span>必须且只能选择一个</span></legend>
           <div v-if="!orchestratorOptions.length" class="type-empty">暂无已发布的主控 SKILL</div>

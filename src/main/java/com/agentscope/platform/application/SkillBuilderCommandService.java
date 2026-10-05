@@ -284,7 +284,7 @@ public class SkillBuilderCommandService {
             HttpStatus status = exception.isConfigurationMissing()
                     ? HttpStatus.SERVICE_UNAVAILABLE : HttpStatus.BAD_GATEWAY;
             String detail = exception.isConfigurationMissing()
-                    ? "DEEPSEEK_API_KEY is not configured"
+                    ? "LLM_API_KEY (or legacy DEEPSEEK_API_KEY) is not configured"
                     : "SKILL creator model call failed";
             ApiRequestException apiException = new ApiRequestException(status, detail);
             apiException.initCause(exception);

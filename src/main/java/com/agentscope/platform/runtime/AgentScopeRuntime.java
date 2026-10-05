@@ -1,6 +1,7 @@
 package com.agentscope.platform.runtime;
 
 import com.agentscope.platform.config.PlatformProperties;
+import com.agentscope.platform.config.OpenAIModelFactory;
 import com.agentscope.platform.persistence.RuntimeConfigurationRepository;
 import com.agentscope.platform.persistence.RuntimeJournalService;
 import com.agentscope.platform.runtime.McpClientFactory.ConnectedMcps;
@@ -22,6 +23,9 @@ import io.agentscope.core.event.AgentResultEvent;
 import io.agentscope.core.event.RequireExternalExecutionEvent;
 import io.agentscope.core.event.TextBlockDeltaEvent;
 import io.agentscope.core.event.ToolCallStartEvent;
+import io.agentscope.core.event.ToolCallDeltaEvent;
+import io.agentscope.core.event.ToolResultTextDeltaEvent;
+import io.agentscope.core.event.ToolResultDataDeltaEvent;
 import io.agentscope.core.event.ToolResultEndEvent;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.MsgRole;
@@ -33,7 +37,6 @@ import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.state.AgentState;
 import io.agentscope.core.tool.Toolkit;
 import io.agentscope.extensions.model.openai.OpenAIChatModel;
-import io.agentscope.extensions.model.openai.compat.deepseek.DeepSeekFormatter;
 import io.agentscope.harness.agent.HarnessAgent;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -91,8 +94,8 @@ public class AgentScopeRuntime {
     }
 
     public RuntimeResult execute(RuntimeCheckpoint checkpoint) {
-        if (!properties.isDeepseekConfigured()) {
-            throw new IllegalStateException("DEEPSEEK_API_KEY is not configured");
+        if (!properties.isModelConfigured()) {
+            throw new IllegalStateException("LLM_API_KEY (or legacy DEEPSEEK_API_KEY) is not configured");
         }
         AgentDefinition definition = configurationRepository.findPinnedAgent(
                 checkpoint.agentId(), checkpoint.bindingSnapshot());
@@ -186,8 +189,8 @@ public class AgentScopeRuntime {
     }
 
     public String executeDebug(AgentDefinition definition, String runId, String prompt) {
-        if (!properties.isDeepseekConfigured()) {
-            throw new IllegalStateException("DEEPSEEK_API_KEY is not configured");
+        if (!properties.isModelConfigured()) {
+            throw new IllegalStateException("LLM_API_KEY (or legacy DEEPSEEK_API_KEY) is not configured");
         }
         Toolkit toolkit = new Toolkit();
         toolkit.registerAgentTool(new RuntimeInfoTool());
@@ -297,17 +300,7 @@ public class AgentScopeRuntime {
     }
 
     private OpenAIChatModel model(AgentDefinition definition) {
-        return OpenAIChatModel.builder()
-                .apiKey(properties.getDeepseekApiKey())
-                .baseUrl(properties.getDeepseekBaseUrl())
-                .modelName(definition.modelName())
-                .formatter(new DeepSeekFormatter())
-                .stream(true)
-                .generateOptions(GenerateOptions.builder()
-                        .temperature(definition.temperature())
-                        .stream(true)
-                        .build())
-                .build();
+        return OpenAIModelFactory.create(properties, definition.modelName(), definition.temperature(), true);
     }
 
     private List<Msg> initialMessages(RuntimeCheckpoint checkpoint) {
@@ -360,9 +353,12 @@ public class AgentScopeRuntime {
                 .doOnNext(batch -> {
                     List<PlatformEvent> updates = new ArrayList<>();
                     for (AgentEvent event : batch) {
-                        // Reasoning and tool argument deltas are not user-facing progress.
+                        // Keep tool details for expandable execution records; private reasoning is excluded.
                         if (event instanceof TextBlockDeltaEvent
                                 || event instanceof ToolCallStartEvent
+                                || event instanceof ToolCallDeltaEvent
+                                || event instanceof ToolResultTextDeltaEvent
+                                || event instanceof ToolResultDataDeltaEvent
                                 || event instanceof ToolResultEndEvent
                                 || event.getType().name().equals("MODEL_CALL_START")
                                 || event instanceof AgentResultEvent
@@ -400,6 +396,18 @@ public class AgentScopeRuntime {
             payload.put("block_id", delta.getBlockId());
             payload.put("reply_id", delta.getReplyId());
             payload.put("text", delta.getDelta());
+        } else if (event instanceof ToolCallDeltaEvent tool) {
+            payload.put("tool_call_id", tool.getToolCallId());
+            payload.put("tool_name", tool.getToolCallName());
+            payload.put("delta", tool.getDelta());
+        } else if (event instanceof ToolResultTextDeltaEvent tool) {
+            payload.put("tool_call_id", tool.getToolCallId());
+            payload.put("tool_name", tool.getToolCallName());
+            payload.put("delta", tool.getDelta());
+        } else if (event instanceof ToolResultDataDeltaEvent tool) {
+            payload.put("tool_call_id", tool.getToolCallId());
+            payload.put("tool_name", tool.getToolCallName());
+            payload.put("data", tool.getData());
         } else if (event instanceof ToolCallStartEvent tool) {
             payload.put("tool_call_id", tool.getToolCallId());
             payload.put("tool_name", tool.getToolCallName());

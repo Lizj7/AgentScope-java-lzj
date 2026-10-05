@@ -119,6 +119,77 @@ class SkillCommandRepositoryTest {
                 Integer.class)).containsExactly(1, 2, 3);
     }
 
+    @Test
+    void shouldDeleteLatestVersionWithoutLosingHistoryOrReusingVersionNumbers() {
+        String skillId = transactionTemplate.execute(status -> repository.insertSkill(skillRequest(true), List.of()));
+        String original = latestVersionId(skillId);
+        String latest = transactionTemplate.execute(status -> repository.insertVersion(
+                repository.lockSkill(skillId).orElseThrow(),
+                new SkillVersionCreateRequest("second", "", true, null), List.of()));
+        var deletions = new com.agentscope.platform.application.SkillDeletionService(repository);
+        transactionTemplate.executeWithoutResult(status -> deletions.deleteVersion(skillId, latest));
+        assertThat(latestVersionId(skillId)).isEqualTo(original);
+        assertThat(versionValue(latest, "markdown")).isEqualTo("second");
+        var queries = new SkillQueryRepository(new NamedParameterJdbcTemplate(jdbcTemplate),
+                new JsonColumnMapper(new ObjectMapper()));
+        assertThat(queries.findById(skillId).orElseThrow().versions()).hasSize(1);
+        var bindings = new AgentCommandRepository(new NamedParameterJdbcTemplate(jdbcTemplate),
+                new JsonColumnMapper(new ObjectMapper()), new com.agentscope.platform.config.PlatformProperties());
+        var deletedBindings = transactionTemplate.execute(status -> bindings.findSkillVersions(List.of(latest)));
+        assertThat(deletedBindings).isEmpty();
+        String third = transactionTemplate.execute(status -> repository.insertVersion(
+                repository.lockSkill(skillId).orElseThrow(),
+                new SkillVersionCreateRequest("third", "", true, null), List.of()));
+        assertThat(versionValue(third, "version_no")).isEqualTo("3");
+        transactionTemplate.executeWithoutResult(status -> deletions.deleteSkill(skillId));
+        assertThat(queries.findById(skillId)).isEmpty();
+        assertThat(queries.findAll()).isEmpty();
+        assertThat(repository.lockSkill(skillId)).isEmpty();
+        assertThat(versionValue(original, "markdown")).isEqualTo("initial-v1");
+        jdbcTemplate.update("UPDATE pmg_skill SET skill_type = 'orchestrator' WHERE id = ?", skillId);
+        var mapper = new ObjectMapper();
+        var runtime = new RuntimeConfigurationRepository(new NamedParameterJdbcTemplate(jdbcTemplate),
+                new JsonColumnMapper(mapper), org.mockito.Mockito.mock(
+                        com.agentscope.platform.storage.SkillObjectStorage.class));
+        var snapshot = mapper.valueToTree(List.of(
+                java.util.Map.of("type", "agent", "agent_id", "old-agent", "name", "原助手",
+                        "system_prompt", "原提示", "model_name", "model", "max_iterations", 10),
+                java.util.Map.of("type", "skill", "skill_id", skillId,
+                        "skill_version_id", original, "role", "orchestrator")));
+        assertThat(runtime.findPinnedAgent("old-agent", snapshot).skills()).singleElement()
+                .satisfies(item -> assertThat(item.markdown()).isEqualTo("initial-v1"));
+    }
+
+    @Test
+    void shouldRejectBoundResourcesAndVersionsOutsideTheSkill() {
+        String skillId = transactionTemplate.execute(status -> repository.insertSkill(skillRequest(true), List.of()));
+        String versionId = latestVersionId(skillId);
+        jdbcTemplate.update("INSERT INTO pmg_agent(id, name) VALUES ('agent', '分析助手')");
+        jdbcTemplate.update("""
+                INSERT INTO pmg_agent_skill_binding(id, agent_id, skill_id, skill_version_id)
+                VALUES ('binding', 'agent', ?, ?)
+                """, skillId, versionId);
+        var deletions = new com.agentscope.platform.application.SkillDeletionService(repository);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> transactionTemplate.executeWithoutResult(
+                status -> deletions.deleteSkill(skillId)))
+                .isInstanceOf(com.agentscope.platform.api.ApiRequestException.class).hasMessageContaining("分析助手");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> transactionTemplate.executeWithoutResult(
+                status -> deletions.deleteVersion(skillId, versionId)))
+                .isInstanceOf(com.agentscope.platform.api.ApiRequestException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> transactionTemplate.executeWithoutResult(
+                status -> deletions.deleteVersion(skillId, "other-version")))
+                .isInstanceOf(com.agentscope.platform.api.ResourceNotFoundException.class);
+        assertThat(versionValue(versionId, "status")).isEqualTo("published");
+        jdbcTemplate.update("DELETE FROM pmg_agent_skill_binding");
+        transactionTemplate.executeWithoutResult(status -> deletions.deleteVersion(skillId, versionId));
+        assertThat(latestVersionId(skillId)).isNull();
+        assertThat(jdbcTemplate.queryForObject("SELECT status FROM pmg_skill WHERE id = ?", String.class, skillId))
+                .isEqualTo("draft");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> transactionTemplate.executeWithoutResult(
+                status -> deletions.deleteVersion(skillId, versionId)))
+                .isInstanceOf(com.agentscope.platform.api.ResourceNotFoundException.class);
+    }
+
     private String createConcurrentVersion(
             String skillId,
             String markdown,
@@ -167,6 +238,12 @@ class SkillCommandRepositoryTest {
     }
 
     private void createSchema() {
+        jdbcTemplate.execute("CREATE TABLE pmg_agent (id VARCHAR(36) PRIMARY KEY, name VARCHAR(128))");
+        jdbcTemplate.execute("""
+                CREATE TABLE pmg_agent_skill_binding (id VARCHAR(36) PRIMARY KEY,
+                    agent_id VARCHAR(36), skill_id VARCHAR(36), skill_version_id VARCHAR(36))
+                """);
+
         jdbcTemplate.execute("""
                 CREATE TABLE pmg_skill (
                     id VARCHAR(36) PRIMARY KEY,
@@ -211,6 +288,7 @@ class SkillCommandRepositoryTest {
                 CREATE TABLE pmg_mcp_server (
                     id VARCHAR(36) PRIMARY KEY,
                     name VARCHAR(128) NOT NULL,
+                    display_name VARCHAR(160),
                     tool_allowlist_json CLOB NOT NULL
                 )
                 """);

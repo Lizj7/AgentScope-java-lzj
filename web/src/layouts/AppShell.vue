@@ -20,7 +20,7 @@ defineProps({ title: { type: String, required: true }, eyebrow: { type: String, 
           {{ link.label }}
         </RouterLink>
       </nav>
-      <div class="sidebar-foot">AgentScope Java<br />TiDB · DeepSeek</div>
+      <div class="sidebar-foot">AgentScope Java<br />TiDB · OpenAI 兼容网关</div>
     </aside>
     <main>
       <header class="page-header">

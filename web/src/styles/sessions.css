@@ -1,0 +1,50 @@
+/* The task output owns scrolling; the composer stays visible below it. */
+.sessions-shell { height: 100dvh; min-height: 0; overflow: hidden; }
+.sessions-shell > main { height: 100%; min-height: 0; padding-bottom: 16px; display: flex; flex-direction: column; }
+.sessions-shell .page-header { height: 86px; flex-shrink: 0; }
+.sessions-shell .content { flex: 1; min-height: 0; padding-top: 16px; display: flex; flex-direction: column; }
+.sessions-shell .task-views { flex-shrink: 0; margin-bottom: 12px; padding: 6px; }
+.sessions-shell .task-views button { padding: 9px 14px; }
+.run-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; gap: 12px; }
+.run-layout > .result-panel { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.result-heading { gap: 16px; }
+.result-heading h3 { overflow-wrap: anywhere; }
+.task-empty { min-height: 100%; }
+.task-input-details { margin-bottom: 16px; font-size: 12px; color: var(--muted); }
+.task-input-details summary { cursor: pointer; padding: 4px 0; }
+.task-input-details .input-quote { margin-top: 8px; color: var(--ink); }
+.task-composer { gap: 8px; padding: 12px 16px; box-shadow: 0 4px 18px #14332608; }
+.task-composer .composer-input textarea { min-height: 54px; max-height: 130px; padding: 4px 2px; border: 0; background: transparent; resize: vertical; font-size: 14px; line-height: 1.6; }
+.task-composer .composer-input textarea:focus { outline-offset: 4px; }
+.composer-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.composer-options { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-width: 0; }
+.task-composer .composer-options label { flex-direction: row; align-items: center; gap: 6px; min-width: 0; }
+.task-composer .composer-options label > span { font-size: 11px; white-space: nowrap; }
+.task-composer .composer-options select { width: auto; max-width: 240px; padding: 7px 9px; background: #eaf0e8; border-color: #d5dfd4; font-size: 12px; }
+.composer-submit { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
+.composer-submit small { color: var(--muted); font-size: 10px; }
+.task-composer .composer-submit button { padding: 9px 14px; font-size: 12px; white-space: nowrap; }
+.composer-submit button span { margin-left: 6px; }
+.task-composer .error-notice { margin: 0; font-size: 12px; }
+.sessions-shell .history-panel { flex: 1; min-height: 0; margin-top: 0; overflow: auto; }
+@media (max-width: 960px) {
+  .sessions-shell > main { padding: 0 18px 12px; }
+  .composer-submit small { display: none; }
+  .task-composer .composer-options select { max-width: 190px; }
+}
+@media (max-width: 600px) {
+  .sessions-shell .sidebar { display: none; }
+  .sessions-shell { grid-template-columns: 1fr; }
+  .sessions-shell > main { grid-column: 1; padding: 0 10px 10px; }
+  .sessions-shell .page-header { height: 68px; }
+  .sessions-shell .page-header h1 { font-size: 22px; }
+  .sessions-shell .workspace-label { display: none; }
+  .run-layout > .result-panel { padding: 16px; }
+  .task-composer { padding: 10px; }
+  .composer-toolbar { align-items: flex-end; gap: 8px; }
+  .composer-options { flex: 1; gap: 6px; }
+  .task-composer .composer-options label { width: 100%; }
+  .task-composer .composer-options select { flex: 1; width: 0; max-width: none; }
+  .session-stage { grid-template-columns: auto 1fr; }
+  .session-stage span { grid-column: 1 / -1; }
+}

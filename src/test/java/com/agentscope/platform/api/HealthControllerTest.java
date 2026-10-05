@@ -25,4 +25,17 @@ class HealthControllerTest {
         assertThat(response.database()).isEqualTo("agentscope_platform");
         assertThat(response.deepseekConfigured()).isFalse();
     }
+    @Test
+    void shouldReportGenericGatewayConfigurationWithoutLeakingItsCredential() {
+        PlatformProperties properties = new PlatformProperties();
+        properties.setLlmBaseUrl("http://gateway.internal/v1");
+        properties.setLlmApiKey("private-test-key");
+        properties.setLlmModel("qwen-internal");
+        HealthResponse response = new HealthController(() -> { }, properties).health();
+        assertThat(response.modelConfigured()).isTrue();
+        assertThat(response.defaultModel()).isEqualTo("qwen-internal");
+        assertThat(response.modelFormat()).isEqualTo("openai");
+        assertThat(response.toString()).doesNotContain("private-test-key");
+    }
+
 }

@@ -1,5 +1,8 @@
 # SKILL 附件存储与 Python 执行
 
+> 附件存储和 ZIP 接口已实现；末尾 Python runner 为待实现方案。内网配置及备份见
+> [迁入指南](INTRANET_DEPLOYMENT.md)。文中本地执行记录不代表目标库状态。
+
 ## RustFS 附件
 
 Java 后端使用 S3 兼容 SDK 上传附件到 RustFS。连接参数来自 `.env.local` 或环境变量：
@@ -15,8 +18,10 @@ RUSTFS_BUCKET=agentscope-skills
 首次上传时自动创建 bucket。应用若运行在 Docker 中，需要把 endpoint 改为其可访问的 RustFS
 容器地址；`127.0.0.1` 表示应用所在容器自身。
 
-启动新版后端前，在目标数据库执行一次 `scripts/sql/skill_asset_object_storage.sql`。
-本地数据库已增加 `jng_skill_builder_asset.object_key` 和 `pmg_skill_asset.object_key`。
+升级旧库时先检查两张资源表是否缺少 `object_key`，仅对缺列执行
+[skill_asset_object_storage.sql](../scripts/sql/skill_asset_object_storage.sql) 中相应 ALTER；
+该脚本不幂等，重复执行会报重复列。使用当前全量 DDL 初始化的空库已包含这两列。
+开发环境数据库已增加 `jng_skill_builder_asset.object_key` 和 `pmg_skill_asset.object_key`。
 旧记录继续从 `content` 读取；新上传的记录只保留空 `content` 和对象 key。
 密钥只保存在被 Git 忽略的本地配置中。
 
@@ -119,3 +124,17 @@ Python 依赖应预装在指定 runner 镜像中，例如 `pandas`、`openpyxl`�
 固定可信脚本也可以封装为专门的 MCP 工具，继续由 Java agent 调用。
 
 此文描述 Python 执行的接入方案；本次只实现附件对象存储，没有开放脚本执行工具。
+
+## 删除 SKILL 与版本
+
+在 SKILL 库选中条目后，快速编辑页提供“删除 SKILL”和“删除所选版本”，确认后执行。
+接口分别为 `DELETE /api/v1/skills/{skillId}` 和
+`DELETE /api/v1/skills/{skillId}/versions/{versionId}`，成功返回 204。
+若智能体仍有绑定，返回 409 和引用它的智能体名称；须先解除或更换绑定。
+资源不存在、已删除或版本不属于指定 SKILL 时返回 404。
+
+删除以 status=deleted 标记失效，从列表、版本历史、下载及新绑定中移除，保留正文、
+校验值与附件，已创建任务仍可加载固定版本。删除最新版后 latest_version_id 指向剩余的
+最新已发布版本；若没有已发布版本则置空并转为 draft。新版本号继续递增，不复用已删除编号。
+删除整个 SKILL 后所有版本均失效，其名称仍保留，不自动释放给同名新建条目。
+当前未实现用户身份与权限检查，后续在内网统一登录中为编辑及删除接口增加管理员授权。

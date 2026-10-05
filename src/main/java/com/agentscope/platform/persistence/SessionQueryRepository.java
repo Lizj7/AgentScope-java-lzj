@@ -23,7 +23,9 @@ public class SessionQueryRepository {
 
     private static final String SELECT_SESSIONS = """
             SELECT id, agent_id, title, status, current_stage, input_text, output_text,
-                   started_at, finished_at, created_at, updated_at
+                   started_at, finished_at, created_at, updated_at,
+                   (SELECT r.model_name FROM jng_agent_run r WHERE r.session_id = jng_agent_session.id
+                    ORDER BY r.created_at DESC, r.id DESC LIMIT 1) AS model_name
             FROM jng_agent_session
             ORDER BY created_at DESC
             LIMIT 100
@@ -31,7 +33,9 @@ public class SessionQueryRepository {
 
     private static final String SELECT_SESSION = """
             SELECT id, agent_id, title, status, current_stage, input_text, output_text,
-                   started_at, finished_at, created_at, updated_at
+                   started_at, finished_at, created_at, updated_at,
+                   (SELECT r.model_name FROM jng_agent_run r WHERE r.session_id = jng_agent_session.id
+                    ORDER BY r.created_at DESC, r.id DESC LIMIT 1) AS model_name
             FROM jng_agent_session
             WHERE id = :id
             """;
@@ -92,7 +96,7 @@ public class SessionQueryRepository {
                         interactions.get(row.id()),
                         messages.getOrDefault(row.id(), List.of()),
                         stageResults.getOrDefault(row.id(), List.of()),
-                        includeEvents ? loadEvents(row.id()) : List.of()))
+                        includeEvents ? loadEvents(row.id()) : List.of(), row.modelName()))
                 .toList();
     }
 
@@ -227,7 +231,7 @@ public class SessionQueryRepository {
                 localDateTime(resultSet, "started_at"),
                 localDateTime(resultSet, "finished_at"),
                 localDateTime(resultSet, "created_at"),
-                localDateTime(resultSet, "updated_at"));
+                localDateTime(resultSet, "updated_at"), resultSet.getString("model_name"));
     }
 
     private static LocalDateTime localDateTime(ResultSet resultSet, String column) throws SQLException {
@@ -246,6 +250,7 @@ public class SessionQueryRepository {
             LocalDateTime startedAt,
             LocalDateTime finishedAt,
             LocalDateTime createdAt,
-            LocalDateTime updatedAt) {
+            LocalDateTime updatedAt,
+            String modelName) {
     }
 }
