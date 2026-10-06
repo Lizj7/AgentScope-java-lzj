@@ -1,6 +1,6 @@
--- 2026-10-04 actual TiDB SHOW CREATE TABLE export; 23 retained tables.
--- For an empty database; existing databases use scripts/sql/migrations.
--- All table and column comments preserved; FK dependencies ordered.
+-- Current schema: 25 tables. For initialization of an existing empty database.
+-- Databases with data require a reviewed, data-preserving upgrade based on schema differences.
+-- Table and column comments included; foreign-key dependencies ordered.
 
 CREATE TABLE `pmg_skill` (
   `id` varchar(36) NOT NULL COMMENT '记录主键 UUID',
@@ -472,3 +472,40 @@ CREATE TABLE `bsg_bank_credit_facility_snapshot` (
   CONSTRAINT `fk_bank_facility_batch` FOREIGN KEY (`batch_id`) REFERENCES `bsg_bank_credit_snapshot_batch` (`id`),
   CONSTRAINT `fk_bank_facility_customer` FOREIGN KEY (`customer_id`) REFERENCES `bsg_bank_customer` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='银行逐授信业务快照，分别保留已用信、未提款和表外金额';
+
+-- 通用聊天会话与消息，独立于分析工作流。
+CREATE TABLE IF NOT EXISTS jng_chat_conversation (
+    id VARCHAR(36) NOT NULL COMMENT '聊天会话 UUID',
+    title VARCHAR(300) NOT NULL COMMENT '聊天标题',
+    model_name VARCHAR(128) NOT NULL COMMENT '最近使用的聊天模型',
+    summary_text MEDIUMTEXT DEFAULT NULL COMMENT '较早历史的模型摘要',
+    summary_through INT NOT NULL DEFAULT 0 COMMENT '摘要覆盖的消息序号',
+    active_request_id VARCHAR(36) DEFAULT NULL COMMENT '当前生成请求 UUID，用于串行化和过期保护',
+    active_since DATETIME DEFAULT NULL COMMENT '当前生成开始时间 UTC',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间 UTC',
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '更新时间 UTC',
+    PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='持久化多轮聊天会话';
+
+CREATE TABLE IF NOT EXISTS jng_chat_message (
+    id VARCHAR(36) NOT NULL COMMENT '消息 UUID',
+    conversation_id VARCHAR(36) NOT NULL COMMENT '所属聊天会话 UUID',
+    sequence_no INT NOT NULL COMMENT '会话内递增序号',
+    role VARCHAR(20) NOT NULL COMMENT 'user 或 assistant',
+    content MEDIUMTEXT NOT NULL COMMENT '消息正文或智能体结果',
+    request_id VARCHAR(36) NOT NULL COMMENT '客户端请求 UUID，重复提交幂等',
+    agent_id VARCHAR(36) DEFAULT NULL COMMENT '本轮显式指定的智能体 UUID',
+    task_session_id VARCHAR(36) DEFAULT NULL COMMENT '关联的分析任务 UUID',
+    model_name VARCHAR(128) NOT NULL COMMENT '本轮选择的模型',
+    status VARCHAR(20) NOT NULL COMMENT 'pending、succeeded 或 failed',
+    error_message VARCHAR(500) DEFAULT NULL COMMENT '失败提示',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间 UTC',
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_chat_sequence (conversation_id, sequence_no),
+    UNIQUE KEY uq_chat_request_role (conversation_id, request_id, role),
+    KEY ix_chat_task (task_session_id),
+    CONSTRAINT fk_chat_message_conversation FOREIGN KEY (conversation_id)
+        REFERENCES jng_chat_conversation (id) ON DELETE CASCADE,
+    CONSTRAINT fk_chat_message_task FOREIGN KEY (task_session_id)
+        REFERENCES jng_agent_session (id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='聊天消息、幂等请求及智能体任务引用';

@@ -16,6 +16,7 @@ test('review resumes live output and history has a separate view', async ({ page
   const event = (id, text) => ({ id, run_id: 'r2', event_type: 'TEXT_BLOCK_DELTA', payload_json: { reply_id: 'reply', block_id: 'b1', text } })
   await page.route('**/api/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/models')) return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ default_model: 'model', models: ['model'] }) })
     let value = []
     if (path.endsWith('/sessions')) value = [pending, historical]
     else if (path.endsWith('/respond')) {
@@ -26,7 +27,9 @@ test('review resumes live output and history has a separate view', async ({ page
     else if (path.endsWith('/sessions/s2')) value = historical
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify(value) })
   })
-  await page.goto('/runs')
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: /^历史记录/ }).click()
+  await page.locator('.history-row').first().click()
   await expect(page.getByRole('navigation', { name: '主导航' }).getByText('总览')).toHaveCount(0)
   await expect(page.getByRole('navigation', { name: '主导航' }).getByText('客户关系')).toHaveCount(0)
   await expect(page.locator('.history-panel')).toHaveCount(0)

@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import AppShell from '../layouts/AppShell.vue'
 import ErrorNotice from '../components/common/ErrorNotice.vue'
 import HumanMessage from '../components/sessions/HumanMessage.vue'
@@ -15,8 +16,13 @@ import { sessionsApi } from '../api/modules/sessions'
 import { useSessionPolling } from '../composables/useSessionPolling'
 import { useSessionStore } from '../stores/session'
 import { formatTime, isLegacyMcpSnapshotError, latestStageResults, stageLabel, workflowErrorText } from '../utils/display'
+const route = useRoute()
+const returnToChat = computed(() => {
+  const id = route?.query?.conversation || window.sessionStorage.getItem('agentscope:lastConversation')
+  return { path: '/runs', query: typeof id === 'string' && id ? { conversation: id } : {} }
+})
 const store = useSessionStore()
-// Each visit starts a fresh workspace; history opens only on an explicit selection.
+// Each visit starts in history; selecting a task opens its details.
 store.selectedId = null
 const agents = ref([])
 const agentId = ref('')
@@ -29,10 +35,13 @@ watch(agentId, (id) => {
   modelName.value = models.value.includes(preferred) ? preferred : defaultModel.value
 })
 const busy = ref(false)
-const activeView = ref('current')
+const activeView = ref('history')
+watch(() => route?.query?.view, (view) => {
+  if (view === 'history') activeView.value = 'history'
+})
 function openSession(id) {
   store.selectedId = id
-  activeView.value = 'current'
+  activeView.value = 'detail'
 }
 const error = ref('')
 const reviewError = ref(null)
@@ -127,13 +136,15 @@ onMounted(() => void load().catch((reason) => { error.value = reason.message; })
 <template>
   <AppShell class="sessions-shell" title="智能体任务" eyebrow="AGENT SESSIONS">
     <nav class="mode-switch task-views" aria-label="任务视图">
-      <button type="button" :class="{ active: activeView === 'current' }" :aria-pressed="activeView === 'current'" @click="activeView = 'current'">当前任务</button>
+      <RouterLink class="return-to-chat" :to="returnToChat">← 返回对话</RouterLink>
+      <button type="button" :class="{ active: activeView === 'detail' }" :aria-pressed="activeView === 'detail'" @click="activeView = 'detail'">任务详情</button>
       <button type="button" :class="{ active: activeView === 'history' }" :aria-pressed="activeView === 'history'" @click="activeView = 'history'">历史记录 · {{ store.items.length }}</button>
     </nav>
-    <div v-show="activeView === 'current'" class="run-layout">
+    <ErrorNotice :message="error" />
+    <div v-show="activeView === 'detail'" class="run-layout">
 
       <section class="panel result-panel">
-        <div v-if="!selected" class="task-empty" aria-label="暂无当前任务" />
+        <div v-if="!selected" class="task-empty empty">从历史记录中选择任务，查看分析进度和结果；也可在下方创建新任务。</div>
         <template v-else>
           <div class="result-heading"><div><small>SESSION</small><h3>{{ selected.title }}</h3></div><StatusBadge :status="selected.status" /></div>
           <p v-if="selected.model_name" class="form-hint">分析模型：{{ selected.model_name }}</p>
@@ -158,7 +169,6 @@ onMounted(() => void load().catch((reason) => { error.value = reason.message; })
           </div>
           <div class="composer-submit"><small>Ctrl / ⌘ + Enter</small><button :disabled="busy || !agents.length || !models.length || !modelName || !inputText.trim()">{{ busy ? '提交中…' : '创建任务' }} <span aria-hidden="true">↑</span></button></div>
         </div>
-        <ErrorNotice :message="error" />
       </form>
     </div>
     <section v-if="activeView === 'history'" class="panel history-panel"><div class="panel-title"><h3>任务历史</h3><span>{{ store.items.length }} 项</span></div><div v-if="!store.items.length" class="empty">暂无任务记录。</div><div class="history-list"><button v-for="item in store.items" :key="item.id" type="button" class="history-row" :class="{ selected: store.selectedId === item.id }" @click="openSession(item.id)"><div><strong>{{ item.title }}</strong><p>{{ item.input_text }}</p></div><div class="history-side"><StatusBadge :status="item.status" /><span>{{ stageLabel(item.current_stage) }}</span><time>{{ formatTime(item.created_at) }}</time></div></button></div></section>

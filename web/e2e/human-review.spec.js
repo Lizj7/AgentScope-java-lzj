@@ -15,6 +15,7 @@ test('v1 review survives a 422 and resumes after resubmission', async ({ page })
   let current = pending
   await page.route('**/api/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/models')) return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ default_model: 'model', models: ['model'] }) })
     const fulfill = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
     if (path.endsWith('/respond')) {
       submissions.push(route.request().postDataJSON())
@@ -31,7 +32,9 @@ test('v1 review survives a 422 and resumes after resubmission', async ({ page })
       return fulfill(current)
     return fulfill([])
   })
-  await page.goto('/runs')
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: /^历史记录/ }).click()
+  await page.locator('.history-row').first().click()
   const review = page.locator('.human-review')
   await expect(review).toBeVisible()
   await review.locator('.company-list input[type=checkbox]').uncheck()

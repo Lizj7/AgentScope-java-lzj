@@ -3,7 +3,7 @@ const links = [
   { to: '/skills', label: 'SKILL 工作台' },
   { to: '/mcps', label: 'MCP 管理' },
   { to: '/agents', label: '智能体编排' },
-  { to: '/runs', label: '智能体任务' },
+  { to: '/runs', label: '对话' },
 ]
 defineProps({ title: { type: String, required: true }, eyebrow: { type: String, required: true } })
 </script>

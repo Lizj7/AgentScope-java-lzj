@@ -1,14 +1,15 @@
 # AgentScope Platform Java
 
-本仓库用于将现有 AgentScope Python 平台重构为 Java 17、Spring Boot 3.x 和
-AgentScope Java 2.0.3。
+本项目使用 Java 17、Spring Boot 3.5.6 和 AgentScope Java 2.0.3，提供普通多轮聊天、
+SKILL 驱动的智能体工作流、人工审核及配置管理。
 
 文档与内网携带范围见 [文档索引](docs/README.md)，部署准备见 [内网迁入指南](docs/PROJECT_HANDOVER.md#deployment)。
-下文已执行迁移、发布绑定及演示数量为开发环境记录，不代表内网状态。
+开发约定见 [AGENTS.md](AGENTS.md)，包含表名前缀、迁移及智能体架构规则。
+目标环境的配置、数据及验收结果以交付记录为准。
 
-## 当前阶段
+## 当前能力
 
-当前代码包含“阶段 5：切换”门禁，默认配置为 fail-closed 的 `DRAIN`；目标环境状态以 readiness API 为准。
+当前代码包含工作流切换门禁，默认配置为 fail-closed 的 `DRAIN`；目标环境状态以 readiness API 为准。
 工商关系、业务资金关系和风险敞口三个业务 MCP 已由 Java 实现。工程继续复用现有 TiDB 数据库：
 
 - 不创建数据库；
@@ -45,14 +46,14 @@ AgentScope Java 2.0.3。
 新增，使用 SKILL 行锁串行分配版本号；Agent 写入前会校验 SKILL 角色、MCP 依赖、服务状态
 和工具白名单。MCP 配置只接受环境变量名引用，不接受明文密钥。
 
-阶段 3 新增运行接口：
+运行接口：
 
-- `POST /api/v1/runs`：同步 DeepSeek 调试运行，提供受限的普通 Java Tool。
+- `POST /api/v1/runs`：同步模型调试运行，提供受限的普通 Java Tool。
 - `POST /api/v1/sessions`：创建固定 SKILL/MCP 快照的异步工作流会话。
 - `POST /api/v1/sessions/{id}/retry`：从 Java 检查点恢复失败会话。
 - `POST /api/v1/sessions/{id}/interactions/{iid}/respond`：恢复人工检查点。
 
-运行时使用 AgentScope Java `HarnessAgent`、DeepSeek OpenAI 兼容模型、会话固定的只读
+运行时使用 AgentScope Java `HarnessAgent`、OpenAI 兼容模型网关、会话固定的只读
 SKILL 仓库和 MCP 工具白名单。`UpdateStage` 与 `PublishStageResult` 由声明式 workflow 门禁
 校验；工作流未到终态时不会交付最终文本。Session 状态带 `agentscope-java` 标记，明确拒绝
 恢复不兼容的 Python AgentState。Java run 使用数据库状态原子认领、运行心跳和完成前校验，
@@ -65,12 +66,12 @@ payload，人工响应在推进工作流前再次归一化并校验；非法响�
 `response_schema` 由服务端生成，前端只负责编辑契约允许的字段。该机制复用现有
 `request_json` 和 `response_json`，不要求数据库 DDL。
 
-阶段 5 新增 `GET /api/v1/cutover/readiness` 和 `DRAIN/SHADOW/CANARY/FULL/ROLLBACK`
+切换控制提供 `GET /api/v1/cutover/readiness` 和 `DRAIN/SHADOW/CANARY/FULL/ROLLBACK`
 门禁。默认 `DRAIN` 拒绝创建新 Java Session；只有备份、影子、路由、安全和 legacy 排空条件
 满足后才允许灰度或全量。运行步骤和待验证条件见
 [切换运行手册](docs/PHASE5_CUTOVER_RUNBOOK.md)。
 
-阶段 3.5 补齐了原前端依赖的全部 Skill Builder 写接口：
+Skill Builder 与 MCP 测试接口：
 
 - `POST /api/v1/skill-builder/sessions`
 - `POST /api/v1/skill-builder/sessions/{id}/messages`
@@ -80,9 +81,74 @@ payload，人工响应在推进工作流前再次归一化并校验；非法响�
 - `POST /api/v1/skill-builder/sessions/{id}/publish`
 - `POST /api/v1/mcp-servers/{id}/test`
 
-Builder 使用独立、无业务 MCP 的 DeepSeek 模型调用，发布时复用现有 workflow 校验、不可变
+Builder 使用独立、无业务 MCP 的模型调用，发布时复用现有 workflow 校验、不可变
 SKILL v1、资源快照和 MCP 依赖规则。JSON 文本资源接口单文件最大 1 MB；multipart 支持二进制附件和 ZIP，限制见附件存储文档；
 已发布 Builder 会话只读。MCP 测试按服务白名单返回工具，并在成功和失败路径都关闭客户端。
+
+## 通用多轮聊天与 @ 智能体
+
+默认入口 `/runs` 是聊天页面，直接发送消息即可进行普通 LLM 对话，不需要配置智能体、
+SKILL 或 MCP。输入 `@` 后从候选列表选择智能体，或点击 `@ 智能体` 按钮，仅本轮启动分析。
+下一轮没有显式选择时回到普通聊天。原任务页和历史保留在 `/tasks`，顶部“返回对话”按钮
+携带原聊天 ID，回到离开前的会话。“查看分析任务历史”直接打开历史记录，选中任务后进入
+“任务详情”，查看进度、人工审核和最终报告。普通聊天使用模型真实流式输出，收到第一段即显示。
+
+聊天使用独立的 `jng_chat_conversation`、`jng_chat_message` 表；分析任务仍使用现有 `jng_agent_session`。
+空库使用完整 [tidb_schema.sql](scripts/sql/tidb_schema.sql) 初始化，包含当前全部 25 张表。
+已有数据的库先比对当前 DDL，再制定保留数据的差异升级方案；应用启动不自动执行迁移。
+
+聊天接口（请求和响应使用 snake_case）：
+
+- `POST /api/v1/conversations`：请求 `{ "model_name": "已配置模型" }`，也可传 `{}` 使用默认模型。
+- `GET /api/v1/conversations`：最近 100 个聊天的摘要列表。
+- `GET /api/v1/conversations/{id}`：全部聊天消息和关联任务详情。
+- `POST /api/v1/conversations/{id}/messages`：兼容的完整回复接口。
+- `POST /api/v1/conversations/{id}/messages/stream`：页面使用的 POST SSE 流式接口，事件为
+  `accepted`（用户消息已保存）、`delta`（新增正文）、`complete`（最终会话），异常使用 `error`。
+
+消息请求示例：
+
+```json
+{
+  "request_id": "238a026a-c0d4-4db3-9134-cf46d4dff8fe",
+  "content": "解释刚才的分析结果",
+  "agent_id": null,
+  "model_name": "已配置模型"
+}
+```
+
+`agent_id` 可空；仅显式选择智能体时携带其 ID。正文中的邮箱或未选择的 `@文字` 不会触发分析。
+每轮 `request_id` 使用新的 UUID；网络重试复用原 UUID 和原消息内容，防止重复消息或重复分析。
+失败轮次保存为 `failed`，最新失败消息可使用同一 UUID 重试；若后面已有新消息，应作为新消息发送。
+生成失败返回带失败消息和已生成部分回复的会话；参数非法为 422，不同内容复用 UUID 或同会话并发发送为 409。
+
+每轮模型请求包含通用 system prompt、较早历史摘要、近期成功消息和当前输入。
+消息与摘要持久化，刷新后可以从 URL 的 `conversation` 参数或历史列表恢复。
+近期历史采用 16000 字符的保守预算，较早消息分块压缩为最多 4000 字符的摘要；
+当前输入最多 12000 字符。摘要由同一模型生成，额外产生模型请求。
+这是当前聊天的记忆，新建聊天不会自动继承其他聊天的记忆。
+
+分析任务在聊天中展示进度、人工审核、失败重试及阶段结果。完成后优先读取
+`report_generation` 阶段报告，回填聊天消息，后续普通聊天即可引用。
+若报告在较早摘要生成后才到达，旧摘要会失效并在下一轮重建。
+智能体执行仍遵守原切换门禁、固定 SKILL/MCP 快照和审核契约。
+
+聊天模型调用不持有数据库事务；行锁串行预留同会话的生成请求，使用独立、有界的聊天线程池。
+单次模型请求无数据超时 90 秒、总等待最多 100 秒，含模型排队和历史压缩的一轮总超时 180 秒。
+流式 HTTP 使用独立有界线程池和 210 秒超时。
+用户消息在生成前保存；助手流式正文先保存首段，再每约 750 毫秒更新同一消息，完成时写入完整正文。
+生成失败时保存部分正文及失败状态；浏览器断线后后端继续生成并保存，刷新可读取结果。
+失败重试复用同一轮消息并替换该轮助手正文，不为每个 token 或每次重试建立独立审计记录。
+历史摘要保存在 `jng_chat_conversation.summary_text`，摘要模型请求的完整输入输出不额外落表。
+进程异常后遗留的生成请求在五分钟后再次读取会话时标记失败，允许重试。
+
+聊天测试覆盖普通历史恢复、摘要压缩、幂等、并发、过期恢复、模型失败、@ 路由和报告回填。
+真实 HTTP / TiDB 测试使用模拟模型和捕获的工作流调度，不执行付费推理或业务 MCP；
+先确认目标为本地开发库，具有当前 DDL 定义的聊天表和可用的编排智能体；测试完成后删除本次创建的临时聊天和任务：
+
+```bash
+RUN_CHAT_TIDB_INTEGRATION_TESTS=true mvn -Dtest=ChatTidbIntegrationTest test
+```
 
 ## 工程结构
 
@@ -96,6 +162,7 @@ SKILL v1、资源快照和 MCP 依赖规则。JSON 文本资源接口单文件�
 - `workflow`：声明式工作流 frontmatter 解析和图校验。
 - `runtime`：AgentScope Java、MCP、SKILL 快照、工作流工具和运行事件适配。
 - `skillbuilder`：对话式 SKILL 创建器、模型响应校验和资源路径规则。
+- `chat`：通用模型调用、上下文组装和历史摘要。
 - `mcp`：工商关系、业务资金关系与风险敞口 MCP 能力。
 
 ## 本地运行

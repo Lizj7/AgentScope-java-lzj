@@ -6,7 +6,8 @@ test.beforeEach(() => {
   test.skip(!api || sessionIds.length !== 3, 'Run through HumanReviewTidbMcpIntegrationTest to provision TiDB sessions')
 })
 async function selectReview(page, index) {
-  await page.goto('/runs')
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: /^历史记录/ }).click()
   await page.locator('.history-row').filter({ has: page.getByText(sessionTitles[index], { exact: true }) }).click()
   const review = page.locator('.human-review')
   await expect(review).toBeVisible()

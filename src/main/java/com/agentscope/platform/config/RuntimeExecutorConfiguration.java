@@ -25,6 +25,20 @@ public class RuntimeExecutorConfiguration {
         return executor;
     }
 
+    @Bean("chatRuntimeExecutor")
+    public TaskExecutor chatRuntimeExecutor(PlatformProperties properties) {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(properties.getRuntimeWorkers());
+        executor.setMaxPoolSize(properties.getRuntimeWorkers());
+        executor.setQueueCapacity(properties.getRuntimeQueueCapacity());
+        executor.setThreadNamePrefix("chat-runtime-");
+        executor.setWaitForTasksToCompleteOnShutdown(true);
+        executor.setAwaitTerminationSeconds(30);
+        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
+        executor.initialize();
+        return executor;
+    }
+
     @Bean("agentRuntimeHeartbeatScheduler")
     public TaskScheduler agentRuntimeHeartbeatScheduler() {
         ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();

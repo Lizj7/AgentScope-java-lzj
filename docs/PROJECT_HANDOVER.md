@@ -2,9 +2,11 @@
 
 本文面向内网接手本项目的开发、测试、部署和运维人员。目标是使接手人员能够定位代码、复用已有能力、部署运行、排查任务，并完成增量开发。
 
-核对日期：2026-10-06。代码基线：`49301579afec7f4156ac0d3242cf912dbf9a8e24`。本文依据仓库源码、配置、SQL 和测试整理，不代表已经完成内网部署或真实业务验收。交付时应另行记录实际交付提交号、JAR 和静态包校验值、数据库结构版本及配置清单。
+本文描述当前代码的功能、接口、数据结构和维护方式。交付时记录实际交付提交号、JAR 和静态包校验值、数据库结构及配置清单；目标环境验收结果填写在第 14 章交付记录中。
 
 阅读顺序建议：开发人员先读第 1–6 章，再按需求查第 7–10 章；部署人员读第 11–13 章；项目负责人核对第 14 章交接清单。
+
+聊天维护入口：[调用链、状态与摘要](#chat)、[请求与 SSE 契约](#chat-api)、第 8.6 节表结构、第 9.4 节页面恢复、第 10.8 节扩展步骤，以及第 11–14 章部署/验收/排障。
 
 ## 目录
 
@@ -28,7 +30,7 @@
 
 ### 1.1 当前项目是什么
 
-本项目是一个以 SKILL 为中心的 Agent 工作流平台。后端负责配置管理、模型执行、业务工具调用、阶段结果保存、人工确认和故障恢复；前端提供 SKILL、MCP、Agent 配置与任务执行界面。当前示例业务为银行舆情风险排查，包含企业主体定位、工商关系、业务/资金关系、授信范围筛查和风险报告。
+本项目提供通用多轮聊天和以 SKILL 为中心的 Agent 工作流。默认入口是聊天；用户显式选择 @ 智能体后，当前消息创建一个完整分析任务，任务报告随后回填聊天，下一轮默认继续普通对话。后端负责配置管理、模型执行、业务工具调用、阶段结果保存、人工确认和故障恢复；前端提供聊天、任务历史及 SKILL、MCP、Agent 配置界面。当前示例业务为银行舆情风险排查，包含企业主体定位、工商关系、业务/资金关系、授信范围筛查和风险报告。
 
 当前开发范式可以概括为：**单体分层服务 + 命令/查询分离 + SKILL 声明流程 + Java 工具和 MCP 提供能力 + 数据库检查点驱动恢复**。
 
@@ -37,12 +39,13 @@
 | 工程形态 | 单 Maven 模块、单 Spring Boot HTTP 服务 | 新业务先沿现有 package 扩展；无需先拆微服务或多模块 |
 | 业务入口 | HTTP Controller → application Service → Repository / runtime | Controller 保持轻量；业务校验与事务放在应用服务 |
 | 命令/查询 | `*CommandRepository`、`*QueryRepository`，部分查询直接映射 API View | 类似 CQRS 的职责拆分，共用同一数据库；没有独立读库或消息总线 |
+| 通用聊天 | `ChatService → ChatContextAssembler → ChatModel`，历史和摘要存 TiDB | 无需配置 Agent/SKILL/MCP；普通聊天不使用 Harness 或工作流工具 |
 | Agent 编排 | `HarnessAgent` 运行一个主控 SKILL，并按需加载能力 SKILL | 能力 SKILL 是提示词/资源包，并不自动创建子 Agent |
 | 阶段控制 | workflow YAML + `WorkflowGuard` + `UpdateStage` | 改提示词不能绕过 Java 阶段门禁 |
-| 执行模式 | Session 异步执行；Run 可用于同步调试 | 业务流程使用 Session；调试接口不等价于完整任务 |
+| 执行模式 | 普通聊天同步/POST SSE；工作流 Session 异步；Run 同步调试 | 聊天完成、任务创建、任务完成是不同事件，必须分别读取状态 |
 | 人工交互 | 外部工具事件 → 检查点 → HTTP respond → 工具结果续跑 | 复用现有人工交互恢复链，避免另做一套暂停逻辑 |
 | 数据访问 | Spring JDBC 显式 SQL、Spring 事务 | 没有 JPA、MyBatis、自动 DDL 或自动迁移框架 |
-| 前端 | Vue 3 Composition API、JavaScript、Pinia、Vue Router | 复用 API 客户端和轮询；项目无 TypeScript 编译流程 |
+| 前端 | Vue 3 Composition API、JavaScript、Pinia、Vue Router | 复用 API 客户端、SSE 解析和任务轮询；项目无 TypeScript 编译流程 |
 
 该工程不是严格的六边形架构：`persistence` 会引用 runtime 模型和 API View，`workflow/WorkflowGuard` 会读取 SDK `AgentState`，`workflow` 校验器有 Spring 注解。`domain` 目前仅有少量领域类型和端口。开发规范表达的是职责约束，不能据此假定仓库已经实现全面的领域隔离或自动架构检查。
 
@@ -63,15 +66,15 @@
 
 ### 1.3 已实现与待实现
 
-已实现：SKILL 不可变版本、附件与 ZIP 导入导出、软删除、Agent/MCP 管理、模型列表和单任务选模、异步工作流、人工审核、失败重试、运行事件与阶段结果、Java 检查点隔离、启动时过期任务扫描、切换 readiness 门禁、三个 Java 业务 stdio MCP。
+已实现：普通多轮聊天及持久化历史/摘要、POST SSE/部分回复保存、request_id 幂等与失败重试、聊天显式 @ 智能体/任务卡片/报告回填，SKILL 不可变版本、附件与 ZIP 导入导出、软删除、Agent/MCP 管理、模型列表和单任务选模、异步工作流、人工审核、失败重试、运行事件与阶段结果、Java 检查点隔离、启动时过期任务扫描、切换 readiness 门禁、三个 Java 业务 stdio MCP。
 
 以下不应作为已有平台能力交付：
 
 - `run_skill_script` / Python runner：只有设计文档；读取 `.py` 附件会显示源码，不执行脚本。
 - 多 Agent 协同：正常和调试 Harness 均关闭 subagents / dynamic subagents。
-- 任意文件、Shell、动态 SKILL、默认工作区技能、记忆和 Harness 自带会话持久化：当前明确关闭。
+- 任意文件、Shell、动态 SKILL、默认工作区技能、Harness 自带记忆和会话持久化：当前明确关闭；普通聊天有独立的数据库历史与摘要，不跨会话。
 - 任意人工表单类型：当前新建交互只接受 `customer_relation_confirmation`，契约版本为 1。
-- 浏览器 SSE / WebSocket：后端接收模型事件并落库，前端通过 HTTP 轮询读取。
+- 工作流事件的浏览器 SSE、WebSocket：当前未实现；普通聊天已支持 POST SSE，工作流进度/人审仍通过 HTTP 轮询读取。
 - 新闻联网检索：当前没有对应工具；内网任务应提供新闻正文、日期、来源等输入。
 - 用户身份、SSO、RBAC、管理端认证授权：当前仓库未实现；生产接入需作为目标环境工作项。
 - 自动数据库升级、分布式任务队列、定时持续恢复扫描、任务取消 API：当前没有这些机制。
@@ -87,10 +90,11 @@
 | --- | --- | --- |
 | 根目录 | HTTP / stdio MCP 两种启动模式分流 | [`PlatformApplication`](../src/main/java/com/agentscope/platform/PlatformApplication.java) |
 | `api/`、`api/dto/` | 路由、参数校验、请求/响应契约、统一异常 | `SessionQueryController`、`RuntimeRequests`、`SessionViews`、`ApiExceptionHandler` |
-| `application/` | 配置校验、业务事务、运行命令、Builder、切换门禁 | `PlatformCommandService`、`RuntimeCommandService`、`SkillBuilderCommandService` |
-| `config/` | 配置绑定、模型实例创建、有限线程池 | `PlatformProperties`、`OpenAIModelFactory`、`RuntimeExecutorConfiguration` |
+| `application/` | 配置校验、业务事务、运行命令、聊天、Builder、切换门禁 | `PlatformCommandService`、`RuntimeCommandService`、`ChatService`、`SkillBuilderCommandService` |
+| `chat/` | 通用对话模型端口、历史/摘要组装、无工具模型适配 | `ChatModel`、`ChatContextAssembler`、`GeneralChatModel` |
+| `config/` | 配置绑定、模型工厂、有限线程池、MVC 异步响应 | `PlatformProperties`、`OpenAIModelFactory`、`RuntimeExecutorConfiguration`、`ChatWebConfiguration` |
 | `domain/` | 少量纯 Java 领域类型和端口 | `CutoverMode`、`port/DatabaseHealthPort` |
-| `persistence/` | 显式 SQL、行锁、JSON 转换、快照读取、运行日志 | `RuntimeConfigurationRepository`、`SessionCommandRepository`、`RuntimeJournalService` |
+| `persistence/` | 显式 SQL、行锁、JSON 转换、快照读取、运行日志与聊天历史 | `RuntimeConfigurationRepository`、`SessionCommandRepository`、`RuntimeJournalService`、`ChatRepository` |
 | `runtime/` | SDK 边界、执行协调、平台工具、人工契约、检查点 | `AgentScopeRuntime`、`SessionExecutionCoordinator`、`HumanInteractionContractService` |
 | `workflow/` | YAML 解析、工作流图校验、阶段推进规则 | `WorkflowManifestValidator`、`WorkflowGuard`、`WorkflowState` |
 | `skillbuilder/` | 模型生成草稿、Markdown 归一化、资源路径、ZIP | `SkillBuilderGenerator`、`AgentScopeSkillBuilderGenerator`、`SkillArchiveCodec` |
@@ -111,6 +115,7 @@
 | SKILL Version | 某次正文和资源的不可变版本 | 发布新版本，不 UPDATE 旧正文 |
 | Agent | 模型参数、system prompt、SKILL/MCP 绑定配置 | 配置变更主要作用于以后新建任务 |
 | MCP Server | 工具服务连接和服务级工具白名单 | 是可执行连接配置；stdio 可启动本地进程 |
+| Conversation / Chat Message | 普通对话容器及 user/assistant 消息 | 独立 `chat_*` 表；可通过 task_session_id 关联工作流；没有 SDK checkpoint |
 | Session | 用户的一次完整工作流任务 | 保存固定配置快照与当前检查点 |
 | Run | Session 的一次执行或恢复；也可独立调试 | 一次 Session 可对应多个 Run |
 | Stage Result | 某阶段的一次结果发布 | 是追加记录；同阶段可能因重试有多条 |
@@ -148,7 +153,10 @@ DDL 和种子导入按目标环境确认执行范围；历史开发库执行记�
 
 | 需求 | 复用组件 / 入口 | 已提供什么 | 使用边界 |
 | --- | --- | --- | --- |
-| 创建 OpenAI 兼容模型 | [`OpenAIModelFactory.create(properties, modelName, temperature, stream)`](../src/main/java/com/agentscope/platform/config/OpenAIModelFactory.java) | 网关、密钥、formatter、模型、温度、stream 统一配置 | 不另写供应商 HTTP 客户端；任务和 Builder 共用它 |
+| 创建 OpenAI 兼容模型 | [`OpenAIModelFactory.create(properties, modelName, temperature, stream)`](../src/main/java/com/agentscope/platform/config/OpenAIModelFactory.java) | 网关、密钥、formatter、模型、温度、stream 统一配置 | 不另写供应商 HTTP 客户端；任务、聊天和 Builder 共用它 |
+| 普通对话生命周期 | [`ChatService.create / get / send / prepare / complete`](../src/main/java/com/agentscope/platform/application/ChatService.java) + [`ChatRepository`](../src/main/java/com/agentscope/platform/persistence/ChatRepository.java) | 选模、幂等、行锁、部分回复、失败恢复、关联任务回填 | 不复制消息表和恢复逻辑；get 会进行状态修复和报告回填 |
+| 多轮上下文与摘要 | [`ChatContextAssembler.assemble`](../src/main/java/com/agentscope/platform/chat/ChatContextAssembler.java) | 成功历史筛选、分块摘要、上下文组装 | 当前会话范围；字符预算不等于 token 预算 |
+| 通用模型调用/流式扩展 | [`ChatModel`](../src/main/java/com/agentscope/platform/chat/ChatModel.java) + [`GeneralChatModel`](../src/main/java/com/agentscope/platform/chat/GeneralChatModel.java) | generate/stream 统一端口，复用模型工厂 | 不提供工具；默认 stream 仅把完整 generate 结果作为一个片段发出，实时流需实现覆盖 |
 | 单任务选择模型 | [`ModelCatalogService.catalog / forTask`](../src/main/java/com/agentscope/platform/application/ModelCatalogService.java) | 配置模型清单、选择校验、复制到任务快照 | 不修改 Agent 默认模型 |
 | 启动完整业务任务 | [`RuntimeCommandService.createSession`](../src/main/java/com/agentscope/platform/application/RuntimeCommandService.java) | 切换门禁、选模、workflow、快照、事务后调度 | 对外通过 Session API；不要在新 Controller 直接实例化 Harness |
 | 失败重试/人工恢复 | 同类 `retrySession / respond` | 行锁、Java 检查点校验、创建恢复 Run、提交后调度 | 不自行更新 Session 状态后重跑模型 |
@@ -193,7 +201,7 @@ DDL 和种子导入按目标环境确认执行范围；历史开发库执行记�
 
 先判断需求能否通过新 SKILL/版本和现有 MCP 满足；能满足时，不改运行时。需要新增业务数据能力时，扩展现有 MCP 的 Service/Repository 或注册新的外部 MCP。只有涉及平台控制能力，例如新人工交互类型、执行状态或工具生命周期，才扩展 runtime/application。
 
-统一网关、检查点、恢复、日志、ZIP、路径校验、前端请求与轮询均已有入口；新功能不应重新实现这些基础机制。
+统一网关、聊天上下文/摘要、幂等、检查点、恢复、日志、ZIP、路径校验、前端请求、SSE 解析与轮询均已有入口；新功能不应重新实现这些基础机制。需要工具/审核的任务走 RuntimeCommandService，普通问答走 ChatService；不要把工作流工具直接塞入无工具的聊天模型端口。
 
 <a id="runtime"></a>
 ## 4. Agent 运行与交互调用链
@@ -282,6 +290,88 @@ POST 成功返回 **201**，意味着任务已创建；响应可能处于运行�
 - `WORKFLOW_GUARD_CONTINUATION` 是额外纠偏记录；未进入终态时最多追加 2 次提示继续，仍未达终态则 `failed`。
 - `FINAL_MESSAGE` 事件是模型产生的候选输出；任务能否交付以 Session 状态和 `output_text` 为准。不能只看到该事件就认定 workflow 成功。
 
+<a id="chat"></a>
+### 4.6 普通聊天、SSE 与 @ 智能体调用链
+
+主要入口：[`ChatController`](../src/main/java/com/agentscope/platform/api/ChatController.java) → `ChatService` → `ChatRepository`。每轮先执行 `prepare`，再执行 `complete`；同步接口由 `send` 串起二者，流式接口在返回响应前 prepare，再通过 MVC 异步响应执行 complete。
+
+```mermaid
+sequenceDiagram
+    participant UI as ChatView
+    participant API as ChatController
+    participant SVC as ChatService
+    participant DB as TiDB
+    participant MODEL as ChatContextAssembler与ChatModel
+    participant TASK as RuntimeCommandService
+    UI->>API: POST /conversations 创建对话
+    API->>SVC: create(model_name)
+    SVC->>DB: 保存Conversation
+    UI->>API: POST /conversations/{id}/messages/stream
+    API->>SVC: prepare(id,request)
+    SVC->>DB: 回填报告、锁对话、检查幂等、预占本轮
+    alt 本轮agent_id为空
+        API-->>UI: accepted（消息已保存）
+        API->>SVC: complete(turn,onDelta)
+        SVC->>MODEL: 组装历史/必要时摘要，再生成回复
+        MODEL-->>SVC: 文本增量
+        SVC->>DB: 首段及后续部分正文短事务落库
+        API-->>UI: delta（追加正文）
+        SVC->>DB: 完成/失败，释放本轮占用
+        API-->>UI: complete（最终ConversationView）
+    else 本轮agent_id非空
+        SVC->>TASK: createSession（沿用门禁/快照/调度）
+        SVC->>DB: 保存task_session_id，释放聊天占用
+        API-->>UI: accepted及complete（包含任务卡片）
+        UI->>API: GET /conversations/{id}轮询任务
+        SVC->>DB: 更新任务占位/最终报告，必要时失效旧摘要
+        API-->>UI: ConversationView及嵌套task
+    end
+```
+
+**普通对话的事务边界**：prepare 先 get 核对历史任务结果，再在短事务内锁定 Conversation、校验 request_id、保存 pending 用户消息和 active_request_id/active_since。模型推理及历史摘要在 `chatRuntimeExecutor` 上执行，期间不持有整个推理周期的数据库事务；部分正文和最终结果各自短事务落库。并发请求仍须经过行锁，不能仅用前端“生成中”按钮防重入。
+
+**@ 分支的边界**：服务端只检查请求中非空 agent_id，不解析正文里的 @ 字符。前端从候选列表选中智能体后传 ID；邮箱、未选择的 @ 文本不会启动任务。createSession 在聊天预占事务内创建工作流任务，提交后沿原协调器调度；随后保存 assistant 占位及 task_session_id。此时聊天消息可为 succeeded、Conversation 可为 idle，而嵌套 task 仍为 running/waiting_human/failed。下一轮可以普通问答，不能把“消息发送成功”当成“分析成功”。工作流调用门禁失败时预占事务回滚。
+
+**任务回填**：get 读取关联的 AgentSessionView，将运行中、待人审、失败转换为占位说明。成功任务优先采用最后一条非空 `stage_code=report_generation` 的 content_markdown，缺少该阶段则使用 output_text（为 null 时用默认完成提示）。这是当前按阶段名约定的实现；新主控使用其他报告编码时要保证 output_text 可交付，或扩展报告选择规则。任务卡片的人审/重试调用原 Session 接口，不能对工作流失败使用聊天消息重试。
+
+### 4.7 聊天状态、幂等与恢复
+
+| 场景 | 代码行为 | 调用方应做什么 |
+| --- | --- | --- |
+| 首次普通流式消息 | user 为 pending；首段生成后插入 pending assistant；成功后两者 succeeded，释放 active 字段 | 接收 accepted/delta/complete；以最终消息 status 判断结果；同步接口在最终完成时保存 assistant |
+| 同 UUID、同正文/agent/实际模型，原消息 pending 或 succeeded | 返回当前对话，不重复调用模型或创建任务 | 可用于网络不确定后的安全重发；不会续传缺失的历史 delta |
+| 同 UUID 但正文、agent 或实际模型改变 | 409 | 为新消息生成新 UUID |
+| 同对话已有普通回复生成，发送另一 UUID | 409 | 等待或读取详情；不能并行改同一对话上下文 |
+| 本轮模型异常、空文本、队列拒绝或总等待超时 | 将本轮标 failed，释放占用；保存已收到的部分正文 | 刷新确认；最后失败轮可按原 UUID、正文、agent、模型重试 |
+| 原失败消息之后已有其他 request_id 的消息 | 原 UUID 重试 409 | 作为新消息发送，保持历史次序 |
+| 浏览器断开、切页、刷新或 abort | 停止写 SSE；服务端继续生成和保存 | GET 读取已保存状态；没有取消生成 API |
+| 进程退出留下 active_request_id | 详情读取/下一次 prepare 在 active_since 超过 5 分钟后标 failed | 不存在聊天启动恢复扫描或后台自动重跑；只读列表不会触发过期处理 |
+
+重试普通失败轮会清空旧 assistant 的部分正文并重新生成，不是从断点续写。失败/待生成消息不会作为下一轮普通聊天的历史；工作流占位消息可为 succeeded，因此模型可能看到“任务进行中/失败”的参考说明，应明确其状态。
+
+每次生成保留预占时的 active_request_id 和 active_since；ChatService 保存片段/收尾前检查二者仍一致。旧生成过期后不能覆盖新轮结果。这个五分钟占用与工作流的 900 秒租约/心跳是两套机制，聊天没有周期续租。GET 详情会锁行、修复过期占用及回填报告，是有写入副作用的读取，不适合在普通只读副本执行。
+
+### 4.8 上下文、模型与并发容量
+
+`ChatContextAssembler` 只读当前 Conversation 的历史：保留 summary_through 之后的 succeeded、非空消息，按 sequence_no 顺序组装 system、摘要参考、user/assistant 历史和本轮输入。摘要与报告被提示为参考资料；普通模型不携带工具列表，也不会自动创建 Agent。会话记忆由数据库维护，与 Harness 的 memory 开关无关。
+
+| 限制/行为 | 当前实现 | 维护含义 |
+| --- | --- | --- |
+| 单条用户输入 | 最多 12000 字符 | DTO 和前端 maxlength；这是字符上限 |
+| 普通历史预算 | 最近正文长度 + 每条 64 字符开销 + 摘要 ≤ 16000 | 不包括 system、本轮输入和输出；不是模型 token/context-window 的精确限制 |
+| 历史压缩 | 超预算时从最旧消息开始，每 8000 字符分块调用同一选定模型 | 每块均带已有摘要；可能多次推理，费用/延迟计入本轮 |
+| 摘要长度 | 提示最多 1500 字，代码截到最多 4000 字符 | 事实摘要可能丢细节；完整消息仍在数据库 |
+| @ 任务输入 | 当前任务 + 已有摘要 + 最近成功历史约 16000 字符 | 过长片段截取并提示；摘要及提示额外增加长度；不复制 SDK 工具状态 |
+| 普通模型 | GeneralChatModel，温度 0.5，generate 非流式/stream 流式，无工具 | Agent 配置温度不控制普通对话；摘要也走该适配器 |
+| 单次模型请求 | Reactor 90 秒无响应事件超时；blockLast 最多 100 秒 | 无响应事件超时不是整轮超时；摘要请求也受这些限制 |
+| 整轮生成 | 提交 FutureTask 后最多等待 180 秒，含队列等待、摘要及最终生成 | 超时取消 FutureTask 并落失败；外部服务实际中止能力取决于 SDK |
+| 流式部分正文持久化 | 首个片段立即保存，之后片段到来时距上次至少 750 ms 再保存；结束保存完整文本 | 不是每 token 写入，也不是后台每 750 ms 强制刷新；异常保存已收内容；同步 generate 不走片段保存 |
+| HTTP SSE | MVC 和前端总等待均为 210 秒 | 网关须允许流式输出和更长连接，见第 11.5 节 |
+
+完成本轮时才保存新摘要及 summary_through。关联任务在被摘要后才产生完整报告时，回填清空覆盖该消息的摘要，后续重新压缩；模型生成期间任务内容变动，收尾也丢弃本轮旧摘要。当前不会因此重新生成已经发出的答复，要求使用最新报告时应在任务成功后追问。
+
+`agentRuntimeExecutor`、`chatRuntimeExecutor` 和 `chatHttpExecutor` 是三个独立有限线程池，均使用 PLATFORM_RUNTIME_WORKERS（默认 4）和 PLATFORM_RUNTIME_QUEUE_CAPACITY（默认 32）、AbortPolicy；不能理解为三者共用 4 个 worker/32 个排队槽。前两者在 RuntimeExecutorConfiguration，第三个在 ChatWebConfiguration。MVC 异步 executor/210 秒配置是全局异步支持配置，今后其他 StreamingResponseBody 也受影响。同步聊天的 HTTP 等待占用请求线程，SSE 等待占用 chat-http 线程；模型在 chat-runtime 线程执行。容量规划应同时核对线程、HTTP 连接、数据库连接、模型网关并发和摘要次数，没有新增专用聊天环境变量。
+
 <a id="workflow"></a>
 ## 5. SKILL 与工作流开发
 
@@ -324,6 +414,10 @@ workflow:
 如需业务工具，将实际工具名写入该阶段 `exit_requires.tools`，同时给 Agent 配好 MCP。客户关系审核可声明 `human_interactions: [customer_relation_confirmation]`，并按第 7.4 节调用平台工具。
 
 ### 5.3 解析和执行约束
+
+`UpdateStage` 是注册给模型调用的 Java ToolBase（UpdateStageTool），不是 HTTP 接口，也不是 YAML 自动运行的指令。主控正文告诉模型何时调用；工具收到 stage_code 后让 WorkflowGuard 判断是否允许，允许才通过 journal 保存新阶段和检查点。正文只是行为指引，Java 门禁才决定能否推进。
+
+“解析”发生在发布主控及新建任务时：把 YAML 转成阶段图并校验结构。“执行”发生在任务运行时：例如当前 analysis 要求工具 query 成功、人工审核完成、阶段正文已发布；模型先调用这些能力，再调用 UpdateStage(done)。缺一项 guard 就拒绝跳转；模型应补齐要求后再调用。没有 exit_requires.tools 时平台不强制调用查询，但仍按 stage_output 等已声明条件判断。进入 terminal 后才允许正常完成任务。普通聊天没有主控 YAML，因此不使用这套门禁。
 
 `WorkflowManifestValidator` 的 workflow 字段仅支持 `version`、`initial`、`stages`；每个阶段仅支持 `next`、`terminal`、`exit_requires`；退出条件仅支持 `tools`、`human_interactions`、`stage_output`。未知字段、重复 YAML key、非法类型会被拒绝。
 
@@ -451,12 +545,12 @@ workflow:
 
 ### 7.1 通用规则
 
-- API 前缀 `/api/v1`；普通请求/响应 `application/json`。
+- API 前缀 `/api/v1`；普通请求/响应 `application/json`，聊天 stream 请求仍为 JSON，响应为 `text/event-stream`。
 - 全局 Jackson `SNAKE_CASE`；API 返回保留 nullable 字段；列表通常为直接数组，无统一 `{data,code}` envelope。
 - Controller 请求定义在 `api/dto/`，响应以 View record 为准。禁止前端和新增客户端自行把字段改为 camelCase。
 - 资源 ID 通常是 UUID；路由参数中的 `versionId` 是版本 UUID，不是整数版本号。
 - 更新 Agent/MCP 采用 PUT 全量配置，不是 PATCH；省略数组字段会按 DTO 默认空列表解释，可能移除绑定。编辑页面应先读完整数据再提交。
-- 当前列表 API 没有通用分页协议；不能传 `page/size` 就期待分页。Session 列表只返回最近 100 个。
+- 当前列表 API 没有通用分页协议；不能传 `page/size` 就期待分页。Session、Conversation 列表分别只返回最近 100 个。
 - 时间字段为没有时区后缀的 `LocalDateTime`，仓库约定按 UTC；前端 `formatTime` 对无时区串补 `Z`。部署必须核对 DB/JVM 时间策略，不应把服务器当地时区默认为正确。
 
 | 状态码 | 已定义情况 | 响应说明 |
@@ -481,6 +575,11 @@ workflow:
 | GET | `/health` | 无 | 200 HealthResponse；检查数据库并返回模型配置标记 |
 | GET | `/models` | 无 | 200 `{default_model, models}`，不远程发现模型 |
 | GET | `/cutover/readiness` | 无 | 200 CutoverReadinessView，模式/证据/计数/阻断项 |
+| POST | `/conversations` | CreateConversationRequest，允许 `{}` | 201 ConversationView，创建空对话 |
+| GET | `/conversations` | 无 | 200 最近更新的 100 个 ConversationView，messages 为空列表 |
+| GET | `/conversations/{id}` | 无 | 200 ConversationView，全部消息及关联 task；会修复过期/回填结果 |
+| POST | `/conversations/{id}/messages` | ChatMessageRequest | 200 ConversationView；普通聊天等待完成，@ 分支创建异步任务 |
+| POST | `/conversations/{id}/messages/stream` | 同上，Accept: text/event-stream | 200 SSE：accepted、delta、complete、error |
 | GET | `/skills` | 无 | 200 SkillView[] |
 | GET | `/skills/{skillId}` | 无 | 200 SkillView |
 | POST | `/skills` | SkillCreateRequest | 201 SkillView |
@@ -521,7 +620,7 @@ workflow:
 | GET | `/skills/{skillId}/versions/{versionId}/package.zip` | 无 | 200 指定版本包 |
 | GET | `/skills/{skillId}/versions/{versionId}/assets/{assetId}/download` | 无 | 200 指定版本附件 |
 
-当前没有 `/mcp-servers/{id}` GET、Agent/MCP DELETE、Run 单项 GET、Session DELETE/CANCEL、单独的事件分页 API。调用方应以本表和 Controller 为准。
+当前没有 `/mcp-servers/{id}` GET、Agent/MCP DELETE、Run 单项 GET、Session DELETE/CANCEL、Conversation 修改/删除/取消、单独的事件或聊天消息分页 API。调用方应以本表和 Controller 为准。前端页面 `/runs` 是聊天页面，HTTP `/api/v1/runs` 仍是调试 Run，两者不能按名称类推。
 
 ### 7.3 配置请求字段
 
@@ -627,6 +726,8 @@ action 支持 `confirmed/amended/excluded/retry`；comment 最多 2000 字符；
 | SkillView | `id/name/display_name/skill_type/status/latest_version_id/versions/mcp_requirements`；版本含 `version_no/markdown/checksum/status/assets` |
 | AgentView | `id/system_prompt/model_provider/model_name/temperature/max_iterations/status/bindings/mcp_bindings`；bindings 含 role、版本 UUID、版本号 |
 | McpServerView | 注册连接字段、变量引用、工具白名单、timeout、status；不返回解析后的真实密钥 |
+| ConversationView | `id/title/model_name/status/created_at/updated_at/messages`；status 根据 active_request_id 计算为 idle/running，无独立 succeeded/failed 会话状态 |
+| ChatMessageView | `id/sequence_no/role/content/request_id/agent_id/task_session_id/model_name/status/error_message/created_at/task`；task 是可空 AgentSessionView |
 | AgentSessionView | `id/agent_id/status/current_stage/input_text/output_text/model_name/last_run_error/pending_interaction/messages/stage_results/events` 和时间 |
 | StageResult | `run_id/sequence_no/stage_code/stage_name/status/summary/content_markdown/data_json` |
 | RunEvent | `run_id/sequence_no/event_type/payload_json/created_at`；sequence 只在各 Run 内单调递增 |
@@ -635,10 +736,63 @@ action 支持 `confirmed/amended/excluded/retry`；comment 最多 2000 字符；
 
 Session 列表不含事件内容；详情事件只来自最新一次 Run，不是完整历史所有执行事件。阶段结果和消息按 Session 聚合；读取历史 Run 事件需通过新增查询能力或受控只读 SQL，不能假定当前详情已覆盖完整执行史。
 
+<a id="chat-api"></a>
+### 7.6 聊天请求及 SSE 契约
+
+请求定义：[`ChatDtos`](../src/main/java/com/agentscope/platform/api/dto/ChatDtos.java)。创建对话传 `{}` 使用环境默认模型，或 `{"model_name":"内网候选模型"}`；model_name 最多 128 字符。消息字段如下：
+
+| 字段 | 必填/约束 | 语义 |
+| --- | --- | --- |
+| request_id | 必填，标准 36 字符 UUID；Service 额外校验规范 UUID 文本 | 客户端生成，同一轮网络重发使用原值；作用域为当前 Conversation |
+| content | 必填非空白，最多 12000 字符 | 用户正文；相同 request_id 必须保留原正文 |
+| agent_id | 可空，最多 36 字符 | 非空白则创建该 Agent 的任务；为空/未传则普通聊天；不靠正文识别 @ |
+| model_name | 可空，最多 128 字符 | 正常新轮未传沿用对话最近模型，重发未传用原轮模型；空串使用环境默认；必须在模型目录内 |
+
+@ 分支显式传所选模型到 createSession，所以它优先于 Agent 默认模型。会话最近模型在本轮 begin 更新；每条消息保留实际选模。修改全局候选清单可能使原轮重试的模型不再可选，此时应作为新消息使用有效模型。agent_id 在 DTO 仅有长度约束，资源有效性由 RuntimeCommandService 校验。
+
+同步 POST `/conversations/{id}/messages` 的普通示例（替换对话路径 ID）：
+
+```json
+{
+  "request_id": "7fe0f5d8-b92a-4cd4-a2f5-018002ba6f31",
+  "content": "请记住本次讨论的目标是内网交付维护。",
+  "agent_id": null
+}
+```
+
+发起智能体任务时只为本轮设置 agent_id（示例 ID 须替换为已配置的 Agent）：
+
+```json
+{
+  "request_id": "810b7e9b-311e-4a12-8b47-0ce6b9ef64a4",
+  "content": "请按提供的新闻、银行编码及快照日期分析风险……",
+  "agent_id": "9133c69c-a7ea-4b48-9e95-3667e94f3d08"
+}
+```
+
+流式 POST 使用相同正文，响应 Header 为 `Content-Type: text/event-stream`、`Cache-Control: no-cache`、`X-Accel-Buffering: no`。SSE 每个事件以空行分隔，data 是 JSON；delta 示例：
+
+```text
+event: delta
+data: {"request_id":"7fe0f5d8-b92a-4cd4-a2f5-018002ba6f31","text":"已记住"}
+
+```
+
+| event | data | 客户端处理 |
+| --- | --- | --- |
+| accepted | 当前持久化 ConversationView | 确认已接收，替换本地状态；普通新轮可能仅有 pending user；重复请求/@ 分支可能已完成消息 |
+| delta | `{request_id,text}` | 只给对应 request_id 的 assistant 追加 text；不把片段当完整回复替换 |
+| complete | 最终 ConversationView | 用权威详情替换增量；检查消息 status/error_message 及 task.status |
+| error | `{message}` | 流式执行未被服务层处理的异常提示；刷新 GET 核对持久化状态 |
+
+prepare 在响应建立前执行，因此请求验证/不存在/冲突/门禁仍可返回普通 422/404/409 错误。响应建立后不能靠 HTTP 200 判断模型成功：常见模型异常由 ChatService 转为 failed 消息，并通过 complete 返回。@ 分支通常只有 accepted/complete，没有普通模型的 delta；complete 表示聊天发送链完成，不表示任务完成。
+
+流没有 event ID、心跳事件、Last-Event-ID 或断点续传。浏览器须用 fetch POST 和 ReadableStream；原生 EventSource 不能发送该 JSON POST。复用 requestEvents/readEventStream，它们处理分片 UTF-8、多事件、CRLF、多行 data 和 JSON 解析错误；连接结束没有 complete 会报断开并由页面 GET 恢复，不能静默把截断正文当成功。
+
 <a id="data"></a>
 ## 8. 数据库、版本、快照与附件
 
-### 8.1 当前 23 张表的用途
+### 8.1 当前 25 张表的用途
 
 全字段、索引、约束和注释见 [`TIDB_SCHEMA.md`](TIDB_SCHEMA.md) 与 [`tidb_schema.sql`](../scripts/sql/tidb_schema.sql)。本节给出开发定位地图。
 
@@ -661,6 +815,8 @@ Session 列表不含事件内容；详情事件只来自最新一次 Run，不�
 | | `jng_agent_run_event` | 工具和模型事件 |
 | | `jng_agent_stage_result` | 阶段输出与结构化证据 |
 | | `jng_human_interaction` | 人工请求、响应及 SDK 外部调用标识 |
+| 聊天 2 张 | `jng_chat_conversation` | 对话标题、最近模型、摘要覆盖范围和本轮生成占用 |
+| | `jng_chat_message` | user/assistant 消息、幂等 request_id、部分正文、关联分析任务 |
 | 业务 6 张 | `bsg_corporate_relation` | 股权、控制、实控人、集团关系 |
 | | `bsg_business_fund_relation` | 尽调上下游与资金流关系 |
 | | `bsg_customer_exposure` | 普通模拟敞口记录 |
@@ -671,7 +827,7 @@ Session 列表不含事件内容；详情事件只来自最新一次 Run，不�
 ### 8.2 修改数据库必须保留的约束
 
 - 复用目标数据库，禁止把初始化应用写成自动 CREATE DATABASE / schema update；`spring.sql.init.mode=never`。
-- 主键为现有 UUID，保留 `bsg_/pmg_/jng_` 前缀、外键、索引和父对象内 sequence 唯一约束。
+- 主键为现有 UUID，保留 `bsg_/pmg_/jng_` 前缀、外键、索引和父对象内 sequence 唯一约束；通用聊天属于 `jng_` 流水表，使用 `jng_chat_conversation`、`jng_chat_message`。开发规范见根目录 [AGENTS.md](../AGENTS.md)。
 - 版本号在锁定 SKILL 行后按 MAX + 1 分配；软删除编号也不复用。
 - Session/Run 的写入不能绕过 `SessionCommandRepository`、journal 的行锁及当前执行校验。
 - 人工 `tool_call_id` 有唯一约束，恢复必须使用原 SDK 调用身份。
@@ -748,12 +904,30 @@ ZIP 可为根 `SKILL.md` 或单一顶层目录内 `SKILL.md`；拒绝路径穿�
 
 当前数据和服务说明包含模拟性质；迁入真实数据源时需要统一核对 Server instructions、SKILL、前端提示、元数据与逐笔模拟标记，不能只删一处免责声明便认定真实化完成。
 
+### 8.6 聊天表与约束
+
+聊天使用 `jng_chat_conversation`、`jng_chat_message`，完整定义包含在 [tidb_schema.sql](../scripts/sql/tidb_schema.sql)。空库按全量 DDL 初始化；已有数据的库先比对实际字段、索引和外键，按结构差异制定保留数据的升级方案，不能用全量建表脚本覆盖。
+
+| 表/字段组 | 存储和约束 | 维护注意 |
+| --- | --- | --- |
+| jng_chat_conversation 身份 | id UUID 主键；title varchar(300)，由 Repository 创建为“新对话”；model_name varchar(128) | 标题首次 begin 取用户正文前 120 字符并合并换行；当前没有改标题接口 |
+| summary_text / summary_through | MEDIUMTEXT 可空、int 默认 0 | 摘要覆盖到消息 sequence_no；完整消息不删除，不对客户端直接返回摘要 |
+| active_request_id / active_since | UUID 可空、DATETIME 可空 | 占用起始时间；成功/失败清空；读取触发五分钟过期判断，无周期 heartbeat |
+| jng_chat_message 顺序和幂等 | id UUID 主键；unique(conversation_id,sequence_no)；unique(conversation_id,request_id,role) | user/assistant 各最多一条，同 UUID 可以存在于不同对话；事务行锁保证序号分配 |
+| role / content / status / error_message | role varchar(20)；content MEDIUMTEXT；status varchar(20)；error_message 最多 500 | 当前仅 user/assistant 和 pending/succeeded/failed；由应用维护，失败正文可能非空 |
+| agent_id / task_session_id / model_name | 可空 Agent ID、可空工作流 ID、实际模型 | agent_id 没有数据库外键；task_session_id 外键引用 jng_agent_session，ON DELETE RESTRICT |
+| conversation_id | 外键 jng_chat_conversation，ON DELETE CASCADE | 删除会话行会删全部聊天消息；当前没有公开删除 API，DB 维护须核对引用/备份 |
+
+任务关联是消息级关系，删除被聊天引用的 jng_agent_session 会被外键阻止。新增清理工具应先核对引用与保留政策；集成测试只删除自己创建的聊天后再清理对应任务，不能按全局日期批量删工作流。
+
+当前列表最近 100 个按 updated_at/id 倒序，详情加载全部消息，并逐条加载关联任务；尚无消息分页或统一用户归属字段。长对话的 DB 存储、详情传输与任务查询量不会因为模型侧摘要而减少。聊天模型请求/摘要/每个 delta 没有独立 RunEvent 审计，摘要也无版本历史；需要审计时应复用日志/事件能力设计版本化记录，不把 summary_text 当完整推理审计。
+
 <a id="frontend"></a>
 ## 9. 前端开发及组件复用
 
 ### 9.1 入口和当前路由
 
-[`web/src/router/index.js`](../web/src/router/index.js) 使用 history 路由：`/` 跳 `/runs`；`/skills`、`/skills/library` 为 SKILL 工作台；`/mcps` 为 MCP 管理；`/agents` 为 Agent 编排；`/runs` 展示 **SessionsView**（完整任务）。`/relations` 当前重定向 `/runs`；未知路由回到首页。
+[`web/src/router/index.js`](../web/src/router/index.js) 使用 history 路由：`/` 跳 `/runs`；`/skills`、`/skills/library` 为 SKILL 工作台；`/mcps` 为 MCP 管理；`/agents` 为 Agent 编排；`/runs` 展示 **ChatView**（聊天）；`/tasks` 展示 **SessionsView**（完整任务与历史）。`/relations` 当前重定向 `/runs`；未知路由回到首页。任务 HTTP `/sessions` 保持兼容。
 
 仓库存在 `DashboardView.vue`、`RelationsView.vue`，不代表它们当前均为可访问菜单。新增页面需核对 router 与 [`AppShell.vue`](../web/src/layouts/AppShell.vue)，避免只建组件未挂入口。
 
@@ -761,8 +935,10 @@ ZIP 可为根 `SKILL.md` 或单一顶层目录内 `SKILL.md`；拒绝路径穿�
 
 | 位置 | 用途 | 增量开发约定 |
 | --- | --- | --- |
-| [`api/client.js`](../web/src/api/client.js) | request、ApiError、detail 文案、超时、下载 | 全部新模块调用它，不复制 fetch/错误解析 |
-| `api/modules/` | agents、skills、sessions、models、mcp、Builder、关系、health | 新接口按业务模块添加方法 |
+| [`api/client.js`](../web/src/api/client.js) | request、requestEvents、readEventStream、ApiError、detail 文案、超时、下载 | 全部新模块调用它，不复制 fetch/SSE 帧解析/错误处理 |
+| `api/modules/` | conversations、agents、skills、sessions、models、mcp、Builder、关系、health | 新接口按业务模块添加方法 |
+| [`views/ChatView.vue`](../web/src/views/ChatView.vue) | 聊天选择、@、模型选择、增量正文、恢复和任务轮询 | 页面维护自己的 Conversation 状态，不能复用 Session store 当聊天容器 |
+| [`components/sessions/AgentTaskCard.vue`](../web/src/components/sessions/AgentTaskCard.vue) | 聊天中的任务状态、进度、人审、失败重试 | 复用 HumanReviewPanel/RunProgressPanel/StageResultsPanel 和原 Session API |
 | [`composables/useSessionPolling.js`](../web/src/composables/useSessionPolling.js) | 取消旧请求、generation 防串任务、running 轮询 | 不用裸 setInterval；切换任务不覆盖当前选择 |
 | [`stores/session.js`](../web/src/stores/session.js) | Session 列表、selectedId、replace、upsert | 共用状态操作，不维护另一份全局副本 |
 | [`utils/review.js`](../web/src/utils/review.js) | 审核数据解析、候选标识、排除、受阻识别、buildReviewResponse | 复用契约转换；新字段同时改后端与 fixture |
@@ -777,7 +953,7 @@ ZIP 可为根 `SKILL.md` 或单一顶层目录内 `SKILL.md`；拒绝路径穿�
 
 `request` 默认超时 30 秒；Builder 和文件操作多为 120 秒，MCP 测试 60 秒。FormData 自动不设置 JSON Content-Type，保留浏览器 boundary。204 返回 undefined。浏览器请求超时/abort 仅取消等待，不自动取消服务器任务，新增页面不得把它等同为业务取消。
 
-轮询当前 running 间隔 500 ms，错误后 2 秒重试；正常进入 waiting_human/succeeded/failed 后停止。没有跨浏览器实时订阅，等待人工状态被其他人处理时不能假定当前页面自动持续发现。
+任务页的 useSessionPolling 在 running 时每 500 ms 轮询，错误后 2 秒重试；正常进入 waiting_human/succeeded/failed 后停止。聊天页使用自己的递归 setTimeout：Conversation running 或任意嵌套 task 为 running/waiting_human 时每 1500 ms 查聊天详情，错误后 3 秒；其 waiting_human 仍轮询，以发现其他页面的审核处理。聊天正文实时增量来自 SSE，任务状态仍是轮询，没有工作流实时订阅。
 
 ### 9.3 新页面的标准步骤
 
@@ -790,6 +966,18 @@ ZIP 可为根 `SKILL.md` 或单一顶层目录内 `SKILL.md`；拒绝路径穿�
 
 `VITE_API_BASE_URL` 默认 `/api/v1`，在构建时编入前端；`VITE_API_PROXY_TARGET` 仅用于开发代理。所有 VITE 变量都是浏览器可见值，不能存密码和服务端 token。
 
+### 9.4 聊天页面的交互和恢复约定
+
+`ChatView` 并行加载对话列表、模型清单和 Agent 列表；没有 Agent 仍可普通聊天。新建对话按钮先清空当前页面，首次发送时才创建数据库记录。已打开的对话 ID 写入 `/runs?conversation=<UUID>`，显式带此 query 的刷新会加载历史；左侧可再次选择最近对话。
+
+输入 @ 的候选触发要求其前面为起始/空白；必须选择候选或点击“@ 智能体”选中，才能传 agent_id。选择后移除输入中的候选片段，用独立标签表示本轮 Agent。收到 accepted 清空正文和本轮 Agent；模型选择保留。Enter 不直接发送，Ctrl/Cmd+Enter 且非输入法组词时发送。
+
+页面保存 pendingSend：未确定接收结果的网络失败，内容/Agent/模型相同的重发沿用 UUID；accepted 之前失败会保留输入，accepted 之后已清空的正文通过已保存历史恢复。最后一条失败消息提供“重试此消息”，assistant 失败按钮会查找原 user 正文/模型/Agent/UUID 重发。打开别的对话或重新加载页面会清掉内存 pendingSend，需先读取历史核对，不能假定跨刷新保留未接收消息的 UUID。
+
+切换/销毁调用 stopPolling：递增 generation、清计时器、abort 轮询与流连接；每次响应用 generation/对话 ID 检查，防止旧结果写到新对话。SSE 失败后刷新详情；恢复显示来自数据库的部分正文及真实状态，不自行假定成功。此取消只影响浏览器连接，后端语义见第 4.7 节。
+
+任务历史通过 `/tasks?view=history&conversation=<UUID>` 进入；SessionsView 默认打开“历史记录”，选中任务后进入“任务详情”。“返回对话”优先取 query，其次取 sessionStorage 的 `agentscope:lastConversation`。sessionStorage 只存最近 ID，聊天页打开时仍以 query 为准，不会凭此字段自动恢复所有草稿。任务卡片审核失败保留已填写内容；重试/审核后 emit refresh 更新聊天，沿用原契约。卡片将 report_generation 正文放在聊天回复，其他阶段放在“查看分析阶段”。
+
 <a id="extension"></a>
 ## 10. 增量开发操作指南
 
@@ -797,6 +985,9 @@ ZIP 可为根 `SKILL.md` 或单一顶层目录内 `SKILL.md`；拒绝路径穿�
 
 | 新需求 | 优先修改 | 通常不必修改 |
 | --- | --- | --- |
+| 普通聊天提示词、历史预算、摘要策略 | ChatContextAssembler；必要时 ChatModel/GeneralChatModel | 工作流工具、SDK 检查点、另建模型 HTTP 客户端 |
+| 聊天增加任务入口、报告展示 | ChatService、ChatDtos、ChatView、AgentTaskCard | 重新实现 Session 调度、人审或重试 |
+| 新流式客户端/页面 | conversationsApi、requestEvents/readEventStream | 重新解析 SSE 或给普通聊天添加工作流事件表 |
 | 增加一种分析方法/报告模板 | capability SKILL 新版本和资源，主控调用说明 | runtime、模型客户端 |
 | 改阶段顺序/出口 | orchestrator workflow/正文，新版本绑定 | 调度、检查点 |
 | 从新内网系统查数据 | HTTP MCP 注册，或业务 MCP 新工具 | 自建 MCP 客户端和新 Session 执行器 |
@@ -862,7 +1053,7 @@ runtime 最后会移除未批准的 Harness 默认工具。不要靠 SDK 自动�
 
 按目标真实结构编写新的手工增量 SQL，补索引、约束和注释；迁移顺序、备份、回退及数据补齐单独记录。先改 Repository 映射，再改 Service/DTO/前端；保留历史 null/default 处理和 JSON 扩展字段。同步更新全量 DDL、表结构文档和本交付相关章节。
 
-不要把新 DDL 放到 application 启动逻辑，也不要复用旧迁移编号。V0009–V0012 是现有历史脚本，下一编号应以交付时最新目录核对。
+不要把新 DDL 放到 application 启动逻辑，也不要复用已使用的迁移编号。为后续结构变更分配新编号，并记录适用结构、执行顺序和对应后端版本。
 
 ### 10.7 Python 脚本执行接入方案（尚未实现）
 
@@ -881,6 +1072,18 @@ runtime 最后会移除未批准的 Harness 默认工具。不要靠 SDK 自动�
 5. 返回 exit_code/stdout/stderr，生成文件上传现有对象存储并返回文件引用。
 
 Python 和 pandas/openpyxl/python-docx 等依赖预装在固定 runner 镜像，不在每次任务临时安装。上传脚本不能直接在持有数据库/模型密钥的 Java 服务环境执行；固定可信脚本也可封装为专门 MCP。此方案复用资源与调用链，但执行器、隔离和产物契约仍需开发验收。
+
+### 10.8 扩展聊天时的标准步骤
+
+1. 确定新增能力属于普通问答还是有工具/审核的工作流。普通问答复用 ChatModel；工作流通过 ChatService 调 RuntimeCommandService，不在聊天里直接实例化 Harness。
+2. 变更上下文规则先读 ChatContextAssembler：保留成功历史筛选、角色、summary_through、报告迟到失效和输入参考边界。按实际内网模型窗口核算 token，现有 16000 字符预算不保证所有模型均适用。
+3. 变更请求/状态需保持 request_id 幂等、payload 冲突检查、同对话行锁和 active_request_id/active_since 双重生成身份。保留模型在短事务外执行；流式片段回调也不得绕开生成身份校验。
+4. 若接入另一模型适配器，实现 ChatModel 的 generate 与 stream；仅依赖默认 stream 会整段一次发出。复用 OpenAIModelFactory 及候选目录，验证增量是追加文本，避免 SDK 返回累计文本导致重复。
+5. 任务报告改编码/多报告时同时修改 ChatService.taskResult 和卡片阶段展示规则。不要把 running、waiting_human、failed 的占位正文作为最终风险结论。
+6. 前端沿用 conversationsApi/requestEvents；区分 complete 与业务成功，保留断开后 GET、原 UUID 重发、切页取消和 generation 保护。
+7. 验证普通多轮、无 Agent、长历史摘要、任务迟到报告、重复/冲突 UUID、部分失败重试和流式断开；按第 12 章选择本地或目标环境测试。新增数据字段/审计/用户归属走明确迁移，并更新本手册。
+
+当前 cutover 门禁仅在 @ 创建任务时复用，普通聊天不检查该门禁。新增“全平台只读/排空”需求必须覆盖 Conversation 写接口与普通模型调用，不能只改工作流 cutover。
 
 <a id="deployment"></a>
 ## 11. 内网迁入、构建与部署
@@ -942,8 +1145,8 @@ pnpm --dir web build
 | `LLM_BASE_URL/API_KEY` | 未指定时兼容 DEEPSEEK 配置 | 内网 Chat Completions 网关；路径是否含 /v1 按网关规定 |
 | `LLM_MODEL/MODELS` | 以环境为准；示例为 DeepSeek 标识 | MODEL 单值；MODELS 逗号列表、去空格去重并含默认模型 |
 | `DEEPSEEK_BASE_URL/MODEL/API_KEY` | api.deepseek.com / deepseek-chat / 空 | 仅旧配置兼容，生产不应依赖外网默认 |
-| `PLATFORM_RUNTIME_WORKERS` | 4 | 固定线程数量，结合模型/MCP并发能力 |
-| `PLATFORM_RUNTIME_QUEUE_CAPACITY` | 32 | 有限队列，满后拒绝；并非持久消息队列 |
+| `PLATFORM_RUNTIME_WORKERS` | 4 | agent-runtime/chat-runtime/chat-http 各自固定线程数量；三个池独立，结合模型/MCP并发能力 |
+| `PLATFORM_RUNTIME_QUEUE_CAPACITY` | 32 | 上述各线程池分别使用此有限队列容量，满后拒绝；并非持久消息队列 |
 | `PLATFORM_RUNTIME_LEASE_SECONDS` | 900 | 崩溃检测窗口与心跳相关 |
 | `PLATFORM_SKILL_CACHE_ROOT` | data/skill-cache | 建议绝对路径、可写、容量监控 |
 | `PLATFORM_RUNTIME_RUN_ROOT` | data/runtime-runs | 同上；用于固定资源与证据 |
@@ -971,11 +1174,11 @@ pnpm --dir web build
 
 | 目标数据库状态 | 使用方式 |
 | --- | --- |
-| 已存在的空库 | 执行当前全量 DDL建 23 张表；不重复执行已包含的增量加列脚本 |
-| 恢复当前开发库 | 一致性恢复 DB与对象，核对结构/配置/数据；不再机械重跑全量 DDL |
-| 旧 Python/中间版本库 | 先备份、比对结构/会话，再选缺失增量；仓库不提供完整 V0001–V0008 链 |
+| 已存在的空库 | 执行当前全量 DDL 建 25 张表 |
+| 恢复交付数据 | 一致性恢复 DB 与对象，核对结构、配置、数据；不重跑全量 DDL |
+| 已有数据但结构不同的库 | 先备份并比对当前 DDL，制定差异升级与恢复方案；停止受影响写入，保留记录、主键、索引和外键 |
 
-`skill_asset_object_storage.sql` 的 ALTER 不幂等，仅对缺 object_key 的表执行。V0011 有 DROP TABLE，必须验证旧数据已迁入现用表、引用和恢复方案。`split_relation_mcps.sql` 依赖现有工商注册和绑定，不是空库初始化配置脚本。
+历史 SQL 不是新环境的初始化清单，不按文件名顺序批量执行。`skill_asset_object_storage.sql` 的 ALTER 不幂等，仅对缺 object_key 的表执行；`split_relation_mcps.sql` 依赖现有工商注册和绑定，不是空库初始化配置脚本。任何删除或重命名操作均需先核对数据与引用，并准备恢复方案。
 
 模拟种子仅用于独立演练库。旧 `seed_banking_demo.sql`、`seed_zhejiang_banks_demo.sql`、`seed_multisector_demo_relations.sql` 引用了退役混合关系表，不应在现用结构原样重跑。可选杭州种子顺序见第 11.7 节。
 
@@ -999,7 +1202,11 @@ server {
     client_max_body_size 128m;
     location /api/ {
         proxy_pass http://127.0.0.1:8000;
-        proxy_read_timeout 180s;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 240s;
+        proxy_send_timeout 240s;
     }
     location / {
         try_files $uri $uri/ /index.html;
@@ -1007,7 +1214,9 @@ server {
 }
 ```
 
-proxy_pass 保留 `/api/...` 路径；不要误去掉前缀。Builder/文件是较长同步请求，反向代理限额/超时须和应用及浏览器协调；Session 本身为异步。服务管理工具需固定 WorkingDirectory、JAVA_HOME、环境加载、重启策略和日志路径，并允许业务 MCP 子进程启动。
+proxy_pass 保留 `/api/...` 路径；不要误去掉前缀。这里在整个 API location 关闭缓冲/缓存，以支持 POST SSE；也可按实际路由单独设置流式 location。所有中间网关均需禁用该接口响应缓冲并允许 text/event-stream，不能等全文完成才刷新。240 秒是覆盖应用/前端 210 秒等待的示意值，代理 read_timeout 是两次读取间隔，须按目标网关语义核对。
+
+Builder/文件是较长同步请求，普通聊天同步接口最长等待整轮生成，SSE 可能在摘要期间暂时没有 delta；反向代理限额/超时须和应用及浏览器协调，当前没有 SSE 心跳。Session 本身为异步。服务管理工具需固定 WorkingDirectory、JAVA_HOME、环境加载、重启策略和日志路径，并允许业务 MCP 子进程启动。部署后用 `curl -N` 或浏览器验证首段在生成完成前到达，不能仅以 HTTP 200 验收流式代理。
 
 ### 11.6 切换门禁
 
@@ -1017,13 +1226,13 @@ proxy_pass 保留 `/api/...` 路径；不要误去掉前缀。Builder/文件是�
 | CANARY | readiness 对应项通过后允许；流量比例由外部网关控制 |
 | FULL | shared 验证项通过且 legacy running/waiting/recoverable-failed 排空后允许 |
 
-SHADOW 不意味着当前 HTTP API 自动执行双跑；CANARY 不会自动分配百分比；ROLLBACK 不会把 Java checkpoint 转为 Python。详细流程、legacy 隔离和回退见 [`PHASE5_CUTOVER_RUNBOOK.md`](PHASE5_CUTOVER_RUNBOOK.md)。门禁主要检查会话创建，不能把它视为封锁全部写接口或 debug 模型调用的全局开关。
+SHADOW 不意味着当前 HTTP API 自动执行双跑；CANARY 不会自动分配百分比；ROLLBACK 不会把 Java checkpoint 转为 Python。详细流程、legacy 隔离和回退见 [`PHASE5_CUTOVER_RUNBOOK.md`](PHASE5_CUTOVER_RUNBOOK.md)。门禁主要检查工作流会话创建（包括聊天 @ 分支），不能把它视为封锁全部写接口、普通聊天或 debug 模型调用的全局开关。
 
 ### 11.7 可选模拟演练的导入顺序
 
 仅在独立演练库、明确需要模拟样本时导入；不能作为生产数据初始化步骤。
 
-1. 当前 23 表结构就绪后执行 [`seed_hangzhou_bank_credit_demo.sql`](../scripts/sql/seed_hangzhou_bank_credit_demo.sql)，建立 2026-09-30 四客户批次。
+1. 当前 25 表结构就绪后执行 [`seed_hangzhou_bank_credit_demo.sql`](../scripts/sql/seed_hangzhou_bank_credit_demo.sql)，建立 2026-09-30 四客户批次。
 2. 按需执行 [`seed_hangzhou_multisector_demo.sql`](../scripts/sql/seed_hangzhou_multisector_demo.sql)，扩充跨行业样本。
 3. 准备目标 Agent、主控及五项能力包，发布并绑定确认使用的版本与 MCP；历史 v5 演练样例可参考保留模板，当前 v6 未经发布绑定不会自动生效。更换银行需同步改流程、任务与数据范围。
 4. 构建 JAR 后，在仓库根目录运行下面的只读核验，java 需指向 JDK 17：
@@ -1046,7 +1255,8 @@ python3 scripts/verify_hangzhou_multisector_mcp.py
 
 | 修改范围 | 可参考的现有测试 |
 | --- | --- |
-| HTTP 契约 | `QueryApiContractTest`、`CommandApiContractTest`、`RuntimeApiContractTest`、`SkillPackageApiContractTest`、`CutoverApiContractTest` |
+| HTTP 契约 | `QueryApiContractTest`、`CommandApiContractTest`、`RuntimeApiContractTest`、`SkillPackageApiContractTest`、`CutoverApiContractTest`、`ChatApiContractTest` |
+| 聊天后端 | `ChatServiceTest`（历史持久化、幂等冲突、失败重试、并发、过期、任务关联、部分正文）；`ChatContextAssemblerTest`（压缩与失败历史排除）；`GeneralChatModelTest`（本地模拟网关的历史/流式适配） |
 | 健康/模型 | `HealthControllerTest`、`HealthResponseJsonTest`、`OpenAIModelConfigurationTest`、`SessionModelSelectionTest` |
 | 角色/依赖校验 | `PlatformCommandServiceValidationTest`、`SkillBuilderCommandServiceTest` |
 | workflow | `WorkflowManifestValidatorTest`、`WorkflowGuardTest` |
@@ -1056,7 +1266,18 @@ python3 scripts/verify_hangzhou_multisector_mcp.py
 | MCP | `McpClientFactoryTest`、`McpArgumentsTest`、`BusinessMcpToolSchemaTest`、`BusinessMcpStdioIntegrationTest` |
 | 银行业务 | `CustomerRelationServiceTest`、`BusinessFundRelationServiceTest`、`RiskExposureServiceTest`、`BankCreditScreeningServiceTest` |
 | 前端任务 | `SessionsView.test.js`、`useSessionPolling.test.js`、`RunProgressPanel.test.js`、API client/modules tests |
-| 普通 E2E | `web/e2e/navigation.spec.js`、`human-review.spec.js`、`task-progress.spec.js`，使用 API 模拟与 Chrome |
+| 前端聊天 | `ChatView.test.js`（无 Agent、显式 @、邮箱、网络失败 UUID、URL 历史、accepted/delta、失败片段重试）；`api/stream.test.js`（UTF-8 分片、CRLF、多事件、错误 JSON） |
+| 普通 E2E | `web/e2e/navigation.spec.js`、`human-review.spec.js`、`task-progress.spec.js`、`chat.spec.js`，使用 API 模拟与 Chrome |
+
+聊天功能的定向本地验证命令（模型网关为测试替身，未连接真实模型；真实 TiDB 测试另有开关）：
+
+```bash
+mvn -Dtest=ChatApiContractTest,ChatServiceTest,ChatContextAssemblerTest,GeneralChatModelTest test
+pnpm --dir web exec vitest run src/views/ChatView.test.js src/api/stream.test.js
+pnpm --dir web exec playwright test e2e/chat.spec.js
+```
+
+定向测试用于定位改动，不替代功能提交时的 clean verify、前端 test/build 和受影响 E2E。覆盖报告失效、跨页面审核或特殊模型窗口的新行为，应增加相应场景测试，不能仅因上表列出组件便认为所有边界都已覆盖。
 
 ### 12.2 可选真实集成测试
 
@@ -1067,6 +1288,7 @@ RUN_TIDB_INTEGRATION_TESTS=true mvn -Dtest=ExistingTidbCommandIntegrationTest te
 RUN_RUSTFS_INTEGRATION_TESTS=true mvn -Dtest=RustFsStorageIntegrationTest test
 RUN_DEEPSEEK_INTEGRATION_TESTS=true mvn -Dtest=RealSkillBuilderSmokeTest test
 RUN_TIDB_BROWSER_INTEGRATION_TESTS=true mvn -Dtest=HumanReviewTidbMcpIntegrationTest test
+RUN_CHAT_TIDB_INTEGRATION_TESTS=true mvn -Dtest=ChatTidbIntegrationTest test
 pnpm --dir web test:e2e
 ```
 
@@ -1076,10 +1298,13 @@ pnpm --dir web test:e2e
 | RustFsStorageIntegrationTest | 真实 S3，可能留下少量验证对象 |
 | RealSkillBuilderSmokeTest | 名称/开关保留 DeepSeek，实际使用统一模型工厂；真实推理调用，DB业务记录回滚 |
 | HumanReviewTidbMcpIntegrationTest | 真实 Java HTTP/TiDB/三个 stdio MCP、前端依赖、Chrome、5174 端口；创建临时会话再清理；捕获调度入口而不调用真实模型 |
+| ChatTidbIntegrationTest | 真实随机端口 Java HTTP/TiDB；需当前 DDL 定义的聊天表、有效模型目录和已配置 active 主控 Agent；mock ChatModel、协调器及启动恢复，不调用真实模型/MCP；验证历史/幂等/关联报告、首段落库及断连后保存；创建临时聊天/任务后清理 |
 | BusinessMcpPythonParityIntegrationTest | 可选旧 Python 项目和 venv；缺失时跳过，不是本 Java交付运行前置条件 |
 | 普通 pnpm E2E | API模拟，不证明真实 Java/MCP/模型链路；需要可用 Chrome |
 
 人审浏览器测试强制中止可能绕过清理，临时任务标题为 `human-review-tidb-mcp-` 前缀。先确认用途再清理，不按前缀误删生产数据。
+
+ChatTidbIntegrationTest 在测试进程中设 FULL 且关闭 readiness 强制，仅为了测试创建链；不能将这一配置带入生产。测试任务输入有 `chat-integration-test:` 标识，清理顺序为自己创建的 Conversation（级联消息），再其关联 Session。强制中止可能留下临时数据，应按实际记录 ID 核对后清理。测试人工写入完成报告，不证明真实 Agent 能完成该分析。
 
 ### 12.3 内网验收用例和通过标准
 
@@ -1089,6 +1314,11 @@ pnpm --dir web test:e2e
 | 健康检查 | DB连通；模型 configured 字段与实际配置一致；健康成功不代替后续测试 |
 | 配置读取 | SKILL/Agent/MCP/Session列表与预期配置一致，无真实密钥正文 |
 | 模型清单 | 默认模型与候选清单正确；非法任务模型 422，合法选模固定在新任务 |
+| 聊天结构及普通问答 | 两张 jng_chat 表、索引及外键与当前 DDL 一致；无 Agent 时可多轮对话，刷新 URL 后历史一致，模型切换按每轮生效 |
+| 聊天幂等与恢复 | 同 UUID 同请求只生成一次；改请求 409；同对话并发新轮 409；失败最后一轮原 UUID 可重试，旧轮已有后续消息则 409 |
+| 流式代理与部分失败 | 首段在模型结束前显示并可从 GET 读到；complete 中 failed 正确呈现；断连后 GET 能读到已保存/最终回复，旧轮不覆盖新轮 |
+| 聊天 @ 与报告追问 | 普通正文/邮箱不启动任务；显式 @ 只建一任务并沿用门禁；卡片审核/retry 生效，成功报告回填，下一轮普通对话能引用报告 |
+| 长历史与任务迟到 | 超预算触发摘要且完整历史保留；迟到报告失效已覆盖摘要；目标模型实际窗口、延迟、代理超时满足验收要求 |
 | 三个MCP | 每个连接测试返回预期工具；业务无匹配、路径、日期/币种口径可核验 |
 | 完整SKILL资产 | 五能力+主控包齐全、资源checksum正确、版本与依赖完整 |
 | 附件往返 | 上传文本/二进制，下载字节校验一致；ZIP导入/导出资源完整 |
@@ -1134,6 +1364,21 @@ ORDER BY sequence_no;
 
 不要直接 UPDATE state_json/runtime/status 修复任务。先区分配置、资源、模型、工具、workflow 或检查点问题，然后采用现有 retry/respond、新任务或经评审的数据修复方案。
 
+聊天故障先用 conversation_id 和 request_id 定位，GET `/conversations/{id}` 会回填/修复状态；确需只读观察时查询以下 SQL（替换占位符），@ 任务再沿 task_session_id 使用上面的工作流查询：
+
+```sql
+SELECT id, title, model_name, summary_through,
+       active_request_id, active_since, updated_at
+FROM jng_chat_conversation WHERE id = 'CONVERSATION_UUID';
+
+SELECT id, sequence_no, role, request_id, agent_id, task_session_id,
+       model_name, status, error_message, CHAR_LENGTH(content) AS content_chars
+FROM jng_chat_message WHERE conversation_id = 'CONVERSATION_UUID'
+ORDER BY sequence_no;
+```
+
+日志 `Chat generation failed for conversation ...` 仅记录对话 ID 和异常类，用户收到通用错误；定位网关失败需关联模型服务日志，不能期待消息 error_message 包含供应商原始异常。上述 SQL 避免展开客户正文，确需读正文/摘要时按受控环境流程处理。
+
 ### 13.2 常见问题定位表
 
 | 现象 | 检查入口 | 处理方向 |
@@ -1142,6 +1387,12 @@ ORDER BY sequence_no;
 | 健康 503 | DB服务、连接参数、权限、日志 | 健康成功后仍检查表结构/模型/MCP |
 | LLM key 未配置 / 401 | PlatformProperties有效配置、启动目录、环境优先级 | 新网关必须配新key；改后重启 |
 | 选模 422 | /models、LLM_MODELS | 清单应为网关真实模型标识；旧任务不自动换模 |
+| 聊天接口 503 / 表不存在 | jng_chat 两表、当前 DDL、DB权限 | 比对结构并手工升级；健康 UP 不证明聊天表已存在 |
+| 普通回复失败/超时 | 消息 status/error_message、conversation 日志、chat-runtime 队列、网关 | 核对 90/100/180 秒各层限制；摘要也会消耗时间；先 GET，再原 UUID 重试最后失败轮 |
+| 聊天 409 / 一直生成中 | active_request_id/active_since、request_id payload、新消息顺序 | 同 UUID 不改正文/Agent/模型；五分钟过期由详情读取触发；不能直接清 active 字段冒充取消 |
+| SSE 200 但无逐段文本 | 响应类型、delta、代理缓冲、网关 streaming、模型适配器 | 关闭中间代理缓冲；摘要阶段暂时无 delta；默认 ChatModel.stream 是单段输出，需覆盖实时实现 |
+| SSE complete 但回复失败/任务未结束 | messages.status/error_message、task.status | complete 是协议完成；failed 消息重试与工作流卡片 retry/respond 分别处理 |
+| @ 任务报告不回填/追问内容旧 | task_session_id、任务状态、report_generation/output_text、summary_through | 先刷新详情；核对报告编码和摘要失效；生成中的答复不会因报告迟到自动重写 |
 | MCP 缺环境变量 | test API错误中变量名、env_refs | 变量值非空；引用值是变量名，不是密钥 |
 | MCP无法启动或stdio超时 | JDK/JAR/root、子进程stderr、启动cwd | 同一JARmode正确；旧占位符去除；不污染stdout |
 | 工具在Server有但模型看不到 | 服务/Agent白名单、Session快照 | 修订配置并新建Session；空名单语义需核对 |
@@ -1166,11 +1417,11 @@ ORDER BY sequence_no;
 
 至少备份一致性数据库、bucket、目标配置、运行数据和对应 JAR/静态产物，密钥单独管理。对象存储引用、不可变版本和运行快照必须同时可恢复。
 
-升级前记录当前提交、配置和绑定，评估未完成 Session/SDK checkpoint；必要时排空新建入口。升级包后先验 health/readiness、MCP和资源，再用新Session验业务。修改 SDK 或工具语义时，要专门验证旧 checkpoint 与旧快照恢复。
+升级前记录当前提交、配置和绑定，评估未完成 Session/SDK checkpoint 及 chat active 生成；必要时排空对应入口。工作流 cutover 不阻断普通聊天。升级包后先验 health/readiness、数据库结构、聊天、MCP和资源，再用新Session验业务。修改 SDK 或工具语义时，要专门验证旧 checkpoint 与旧快照恢复。
 
 配置回退通过将新任务绑定指回旧已发布版本实现；已有任务仍属于它创建时的运行快照。ROLLBACK只冻结新JavaSession；已经创建的Java任务仍由Java维护。数据库有不可逆DDL时，代码回退不等于数据可回退，必须使用预先准备的恢复方案。
 
-运行目录和事件表会增长，当前无自动保留期/GC/归档机制。接手方需定义容量监控、日志脱敏、保留期限与可恢复历史窗口；不能单独删资源表/对象而破坏旧Session。
+运行目录、事件和聊天消息表会增长，当前无自动保留期/GC/归档机制。备份包含 jng_chat_conversation/jng_chat_message 的完整正文、摘要、状态及任务关联；摘要不是历史备份的替代品。恢复后 active 超过五分钟需通过详情读取修复，不会自动重发推理。接手方需定义容量监控、日志脱敏、保留期限与可恢复历史窗口；不能单独删资源表/对象而破坏旧Session，也不能忽略聊天任务外键直接清任务。
 
 <a id="handover"></a>
 ## 14. 交接清单与待完善事项
@@ -1178,11 +1429,11 @@ ORDER BY sequence_no;
 ### 14.1 团队接手顺序
 
 1. 核对交付提交和源码目录，完成目标环境离线构建。
-2. 用本地/测试库跑通列表、SKILL ZIP、三MCP、模型和一个最小workflow。
+2. 用本地/测试库跑通列表、普通聊天/SSE/原UUID重试、SKILL ZIP、三MCP、模型和一个最小workflow；核对聊天与分析任务两条链路。
 3. 走完真实人审422/409/续跑失败恢复和普通retry，理解检查点链。
 4. 导出并核对银行主控和五能力完整包、Agent绑定、MCP变量引用。
 5. 完成目标认证、管理授权、stdio执行限制/环境隔离与备份恢复，再依据证据开启新任务。
-6. 按第10章完成一个“小SKILL版本扩展”和一个“小MCP查询扩展”，验证接手方能够沿原范式维护。
+6. 按第10章完成一个“小SKILL版本扩展”和一个“小MCP查询扩展”，并从聊天 @ 调用再追问报告，验证接手方能够沿原范式维护。
 
 ### 14.2 交付记录模板
 
@@ -1196,6 +1447,7 @@ ORDER BY sequence_no;
 | JDK / Maven / Node / pnpm / OS / CPU | 待填写 |
 | 内部Maven/npm镜像或缓存位置 | 待填写 |
 | DB实例 / 结构基线 / 已执行迁移 | 待填写，不记录密码 |
+| 聊天表结构 / 流式网关 / 幂等与断连恢复验收 | 待填写，记录两表结构及目标环境验证证据 |
 | S3 endpoint / bucket / 对象迁移校验 | 待填写，不记录密钥 |
 | 主控 / 五能力完整包与版本UUID | 待填写 |
 | Agent / MCP配置与白名单清单 | 待填写 |
@@ -1211,7 +1463,7 @@ ORDER BY sequence_no;
 
 | 工作项 | 当前状态 | 接手开发应复用/补充 |
 | --- | --- | --- |
-| 内网身份与管理员权限 | 未实现 | 在现有HTTP/API边界接入统一身份和授权，覆盖MCP管理、发布、删除、任务读写 |
+| 内网身份与管理员权限 | 未实现；聊天没有用户归属，列表/ID读取不按用户隔离 | 在现有HTTP/API边界接入统一身份和授权，覆盖聊天/任务读写、MCP管理、发布、删除；补所属用户数据与迁移 |
 | stdio可执行限制与环境隔离 | 未完整实现 | 扩展McpClientFactory/部署控制，验证子进程不可继承无关模型/存储密钥 |
 | 新人工交互类型 | 目前单一客户关系v1 | 复用external-tool检查点链，增加版本化契约和前端分派 |
 | 绑定版本发布状态校验 | 写入层目前仅排除deleted，运行读取要求published | 补齐PlatformCommandService/Repository校验与测试，沿原绑定事务处理 |
@@ -1219,12 +1471,14 @@ ORDER BY sequence_no;
 | 高并发/多实例调度 | 有DB认领/心跳，有限本地线程池 | 增加可靠调度与跨实例验收；不能认定目前是完整HA任务系统 |
 | 持续恢复/监控告警 | 启动时扫描，无持续调度扫描 | 增加基于状态/租约的监控与受控恢复，保留旧worker保护 |
 | 大量任务/事件浏览 | 最近100 Session、最新Run事件、轮询 | 新分页/事件增量查询时保持API兼容和前端取消逻辑 |
-| 审计与用户归属 | runtime user固定platform | 身份和多用户权限需跨Session/Run/interaction梳理，不能只改前端 |
+| 大量聊天/流式恢复 | 最近100 Conversation、详情全量消息/逐条任务查询；无 SSE event ID/续传 | 复用 ChatRepository、requestEvents、UUID 幂等；分页/断点续传需新增契约，不能把摘要当查询分页 |
+| 聊天审计与摘要精度 | 当前有完整正文及最新摘要，无摘要版本/逐请求推理审计；字符预算 | 增加可追溯记录与模型实际 token 窗口验收；保持迟到报告失效规则 |
+| 审计与用户归属 | runtime user固定platform，chat 表无所属用户 | 身份和多用户权限需跨Conversation/Session/Run/interaction梳理，不能只改前端 |
 | 资源GC/保留期 | 未实现自动清理 | 扫全部历史引用，定义恢复窗口与对象保留策略 |
 | 真实银行数据接入 | 当前含模拟服务说明/样本 | 统一更新数据源、口径、来源与模拟标识，不改运行基础链 |
 
 ### 14.4 后续文档维护
 
-变更接口时同步本手册路由/DTO说明与契约测试；变更工作流/工具时同步复用地图、SKILL示例和门禁语义；变更数据库时同步全量DDL、迁移和表结构文档；变更运行配置时同步 `.env.example` 与部署指南。每次交付重新写基线提交、目标验收结果与明确未实现项。
+变更接口时同步本手册路由/DTO说明与契约测试；变更聊天时同步摘要/幂等/超时/SSE/任务回填和前端恢复规则；变更工作流/工具时同步复用地图、SKILL示例和门禁语义；变更数据库时同步全量DDL、迁移和表结构文档；变更运行配置时同步 `.env.example` 与部署指南。正文保持当前实现说明，提交号和目标验收结果记录在交付清单中，不把开发过程流水写入功能说明。
 
 开发规范、内网迁入、MCP 注册、附件与 Python 接入统一维护在本手册第 2、6、8、10、11 章。独立专项资料：[`TiDB结构`](TIDB_SCHEMA.md)、[`切换手册`](PHASE5_CUTOVER_RUNBOOK.md)、[`银行口径`](BANK_PUBLIC_OPINION_SCREENING.md)、[`前端维护`](../web/README.md)。

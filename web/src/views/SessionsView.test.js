@@ -1,5 +1,6 @@
-import { mount, flushPromises } from '@vue/test-utils'
+import { mount, flushPromises, RouterLinkStub } from '@vue/test-utils'
 import { createPinia } from 'pinia'
+import { reactive } from 'vue'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import SessionsView from './SessionsView.vue'
 import { agentsApi } from '../api/modules/agents'
@@ -12,11 +13,14 @@ vi.mock('../api/modules/agents', () => ({ agentsApi: { list: vi.fn() } }))
 vi.mock('../api/modules/sessions', () => ({ sessionsApi: { list: vi.fn(), create: vi.fn(), respond: vi.fn() } }))
 vi.mock('../api/modules/models', () => ({ modelsApi: { list: vi.fn() } }))
 vi.mock('../composables/useSessionPolling', () => ({ useSessionPolling: () => ({ pollingError: '' }) }))
+const { testRoute } = vi.hoisted(() => ({ testRoute: { value: null } }))
+vi.mock('vue-router', async (importOriginal) => ({ ...(await importOriginal()), useRoute: () => testRoute.value }))
 const mountView = () => mount(SessionsView, { global: {
-  plugins: [createPinia()], stubs: { AppShell: { template: '<div><slot /></div>' } },
+  plugins: [createPinia()], stubs: { RouterLink: RouterLinkStub, AppShell: { template: '<div><slot /></div>' } },
 } })
 beforeEach(() => {
   vi.clearAllMocks()
+  testRoute.value = reactive({ query: {} })
   agentsApi.list.mockResolvedValue([{ id: 'agent', name: '助手', model_name: 'model-a' }])
   sessionsApi.list.mockResolvedValue([])
   modelsApi.list.mockResolvedValue({ default_model: 'model-a', models: ['model-a', 'model-b'] })
@@ -27,6 +31,7 @@ describe('task model choice', () => {
       input_text: 'news', messages: [], stage_results: [], events: [] })
     const wrapper = mountView()
     await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '任务详情').trigger('click')
     const selectors = wrapper.findAll('select')
     expect(selectors[1].findAll('option').map(item => item.text())).toContain('model-b')
     await selectors[1].setValue('model-b')
@@ -50,6 +55,24 @@ describe('task model choice', () => {
     expect(failed.text()).toContain('模型列表不可用')
     failed.unmount()
   })
+})
+
+it('starts in history, opens selected task details and responds to history navigation', async () => {
+  sessionsApi.list.mockResolvedValue([{ id: 's1', title: '历史分析', status: 'succeeded', current_stage: null, input_text: 'news', output_text: '分析结果' }])
+  const wrapper = mountView()
+  await flushPromises()
+  const historyTab = () => wrapper.findAll('button').find(button => button.text().startsWith('历史记录'))
+  expect(historyTab().attributes('aria-pressed')).toBe('true')
+  expect(wrapper.find('.history-row').text()).toContain('历史分析')
+  expect(wrapper.find('.run-layout').isVisible()).toBe(false)
+  await wrapper.find('.history-row').trigger('click')
+  expect(wrapper.findAll('button').find(button => button.text() === '任务详情').attributes('aria-pressed')).toBe('true')
+  expect(wrapper.find('.final-output').text()).toContain('分析结果')
+  testRoute.value.query = { view: 'history', conversation: 'c1' }
+  await flushPromises()
+  expect(historyTab().attributes('aria-pressed')).toBe('true')
+  expect(wrapper.findComponent(RouterLinkStub).props('to')).toEqual({ path: '/runs', query: { conversation: 'c1' } })
+  wrapper.unmount()
 })
 
 afterEach(() => vi.restoreAllMocks())

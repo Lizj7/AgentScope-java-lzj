@@ -19,18 +19,23 @@ test.beforeEach(async ({ page }) => {
       return route.fulfill(json([]))
     if (path.endsWith('/agents'))
       return route.fulfill(json([]))
+    if (path.endsWith('/models'))
+      return route.fulfill(json({ default_model: 'model', models: ['model'] }))
+    if (path.endsWith('/conversations'))
+      return route.fulfill(json([]))
     if (path.endsWith('/sessions'))
       return route.fulfill(json([]))
     return route.fulfill(json({}))
   })
 })
 for (const [path, heading] of [
-  ['/', '智能体任务'],
+  ['/', '对话'],
   ['/skills', 'SKILL 工作台'],
   ['/mcps', 'MCP 管理'],
   ['/agents', '智能体编排'],
-  ['/runs', '智能体任务'],
-  ['/relations', '智能体任务'],
+  ['/runs', '对话'],
+  ['/tasks', '智能体任务'],
+  ['/relations', '对话'],
 ]) {
   test(`${path} renders ${heading}`, async ({ page }) => {
     await page.goto(path)

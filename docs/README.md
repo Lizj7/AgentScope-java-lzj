@@ -1,7 +1,6 @@
 # 文档索引与内网携带范围
 
-核对日期：2026-10-06。依据仓库代码、配置及 SQL 整理，未连接内网验证。
-开发环境的“已执行”“已发布”“已绑定”、行数和测试结果，不能证明目标内网已完成对应操作。
+本目录说明当前实现、维护方式和交付范围。目标环境的配置与验收结果记录在交付清单中。
 
 ## 交付与维护入口
 
@@ -11,6 +10,8 @@
 | --- | --- |
 | 项目范式、代码地图、Java 规范 | [第 1–2 章](PROJECT_HANDOVER.md#architecture) |
 | Agent 通用组件、执行、人工交互与工作流 | [第 3–5 章](PROJECT_HANDOVER.md#reuse) |
+| 普通多轮聊天、@ 智能体、摘要、幂等与故障恢复 | [第 4.6–4.8 节](PROJECT_HANDOVER.md#chat) |
+| 聊天请求字段、POST SSE 事件与客户端约定 | [第 7.6 节](PROJECT_HANDOVER.md#chat-api) |
 | MCP 工具、注册、环境引用与扩展 | [第 6 章](PROJECT_HANDOVER.md#mcp) |
 | 完整 HTTP 接口与参数 | [第 7 章](PROJECT_HANDOVER.md#api) |
 | 数据库、版本、快照、附件与 ZIP | [第 8 章](PROJECT_HANDOVER.md#data) |
@@ -18,14 +19,14 @@
 | 内网迁入、配置、构建、部署和演练导入 | [第 11 章](PROJECT_HANDOVER.md#deployment) |
 | 测试、验收、故障排查与交接清单 | [第 12–14 章](PROJECT_HANDOVER.md#verification) |
 
-开发规范、内网迁入、双关系 MCP、附件存储与 Python 四份旧说明已合并到手册，独有内容随章保留，避免维护多份重复说明。
 仅复制 docs/ 无法启动平台；交付源码、运行包、依赖、配置、完整 SKILL 资产和数据的范围见手册第 11 章。
 
 ## 独立专项资料
 
 | 文档 | 保留原因 |
 | --- | --- |
-| [TiDB 表结构](TIDB_SCHEMA.md) | 当前 23 表、增量迁移和退役表依据；与全量 DDL 配套，本地执行记录单独标识 |
+| [开发约定](../AGENTS.md) | 从原 Python `AGENT.md` 适配的 Java 开发规则，包含表名前缀、数据迁移、智能体架构和验证要求 |
+| [TiDB 表结构](TIDB_SCHEMA.md) | 当前 25 张表、关系与约束、初始化及结构核验；与全量 DDL 配套 |
 | [切换运行手册](PHASE5_CUTOVER_RUNBOOK.md) | 详细备份、影子验证、legacy 会话路由、灰度及回切操作 |
 | [银行舆情排查口径](BANK_PUBLIC_OPINION_SCREENING.md) | 客户身份、授信快照、金额和证据的具体业务语义 |
 | [项目说明](../README.md)、[前端维护](../web/README.md) | 仓库启动入口与前端工程使用说明 |

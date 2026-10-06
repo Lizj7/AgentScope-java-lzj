@@ -24,6 +24,23 @@ pnpm build     # 生产构建，输出 dist/
 真实 Java API / TiDB 人工审核集成测试由仓库根目录的 Maven 测试启动，使用
 `playwright.live.config.js`，具体运行条件见根目录 README。
 
+## 聊天入口
+
+`/runs` 为默认聊天入口。未选择智能体时直接进行多轮 LLM 对话；输入 `@` 并从候选列表选择
+智能体，或点击 `@ 智能体`，仅当前消息发送 `agent_id`。发送完成后清除本轮选择。
+聊天 ID 保存在 `?conversation=...`，刷新会恢复历史；左侧可以选择历史或新建对话。
+分析任务卡片复用阶段进度和人工审核组件，后台轮询完成后将最终报告显示在聊天中。
+`/tasks` 默认打开历史记录，选中任务后进入“任务详情”，API `/sessions` 保持兼容。
+
+普通聊天只依赖模型目录，不依赖存在智能体。模型失败保留失败消息并提供重试；
+网络异常保留输入及幂等请求 ID。普通聊天使用 POST SSE 逐段显示，首段到达前显示等待状态；收到 `accepted` 后清空输入框。
+流式消息接口总超时 210 秒，其他接口保留原超时。任务页顶部“返回对话”通过 query 和
+sessionStorage 保存的聊天 ID 恢复原对话。
+后端依赖当前 DDL 中的 `jng_chat_conversation`、`jng_chat_message`，数据库准备见 [交付手册](../docs/PROJECT_HANDOVER.md#deployment)。消息 API 与聊天表独立于工作流表。
+
+主要文件：`src/views/ChatView.vue`、`src/api/modules/conversations.js`、
+`src/components/sessions/AgentTaskCard.vue` 和 `src/styles/chat.css`。
+
 ## 代码位置
 
 | 目录或文件 | 用途 |
