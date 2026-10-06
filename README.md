@@ -3,7 +3,7 @@
 本仓库用于将现有 AgentScope Python 平台重构为 Java 17、Spring Boot 3.x 和
 AgentScope Java 2.0.3。
 
-文档与内网携带范围见 [文档索引](docs/README.md)，部署准备见 [内网迁入指南](docs/INTRANET_DEPLOYMENT.md)。
+文档与内网携带范围见 [文档索引](docs/README.md)，部署准备见 [内网迁入指南](docs/PROJECT_HANDOVER.md#deployment)。
 下文已执行迁移、发布绑定及演示数量为开发环境记录，不代表内网状态。
 
 ## 当前阶段
@@ -161,12 +161,12 @@ RUN_DEEPSEEK_INTEGRATION_TESTS=true mvn -Dtest=RealSkillBuilderSmokeTest test
 ## 演示关系数据与内网拆分
 
 旧 `scripts/sql/seed_multisector_demo_relations.sql` 依赖已退役混合表，不应在当前结构上重跑。
-当前模拟演练使用杭州银行种子和跨行业种子，顺序见 [内网迁入指南](docs/INTRANET_DEPLOYMENT.md)。
+当前模拟演练使用杭州银行种子和跨行业种子，顺序见 [内网迁入指南](docs/PROJECT_HANDOVER.md#deployment)。
 
 关系能力已经拆为两个 MCP、两张关系表：`customer-relations` 读取
 `bsg_corporate_relation`，负责工商、股权和控制关系；`business-fund-relations` 读取
 `bsg_business_fund_relation`，负责尽调上下游和资金往来。现有 `risk-exposures` MCP 继续独立
-保留。建模原则和内网迁移说明见 `docs/DUAL_RELATION_MCP_DESIGN.md`，依赖已有工商 MCP 注册和绑定的注册同步脚本
+保留。建模原则和内网迁移说明见 [交付手册 MCP 章节](docs/PROJECT_HANDOVER.md#mcp)，依赖已有工商 MCP 注册和绑定的注册同步脚本
 位于 `scripts/sql/split_relation_mcps.sql`。
 
 ## Vue 3 前端
@@ -194,8 +194,9 @@ pnpm test:e2e
 浏览器入口为 <http://127.0.0.1:5173>。生产环境应将 `web/dist/` 作为静态站点部署，并将
 `/api/` 同源反向代理到 Java 服务；Vue Router history 路由需回退到 `index.html`。
 
-SKILL 附件现在上传至 RustFS，配置、数据库迁移及 Python 脚本执行接入方案见
-[SKILL_STORAGE_AND_PYTHON.md](docs/SKILL_STORAGE_AND_PYTHON.md)。
+SKILL 附件现在上传至 RustFS，配置及数据库迁移见
+[交付手册附件与存储章节](docs/PROJECT_HANDOVER.md#data)；尚未实现的 Python runner 接入方案见
+[增量开发章节](docs/PROJECT_HANDOVER.md#extension) 第 10.7 节。
 
 ## 杭州银行舆情风险排查
 
@@ -226,4 +227,4 @@ SKILL 附件现在上传至 RustFS，配置、数据库迁移及 Python 脚本�
 `LLM_MODEL` 为单个默认模型；`LLM_MODELS` 是逗号分隔的可选列表。智能体任务页可直接选择分析模型，
 选择仅用于当前新任务并固定在快照中，不修改 Agent 默认配置。人工续跑和重试沿用选定模型。
 SKILL 创建器使用环境默认模型。现有 `DEEPSEEK_*` 配置继续兼容，协议统一为 OpenAI Chat Completions，无需 `LLM_FORMAT`。
-详细配置、重启及内网验收步骤见 [内网部署指南](docs/INTRANET_DEPLOYMENT.md)。
+详细配置、重启及内网验收步骤见 [内网部署指南](docs/PROJECT_HANDOVER.md#deployment)。

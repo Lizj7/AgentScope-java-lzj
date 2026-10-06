@@ -1,7 +1,7 @@
 # TiDB 当前表结构与开发环境迁移记录
 
 > 表结构为 2026-10-04 开发环境基线。下文已执行迁移、备份路径、行数及测试结果均为本地记录，
-> 不代表内网现状；迁入操作见 [内网指南](INTRANET_DEPLOYMENT.md)。
+> 不代表内网现状；迁入操作见 [内网指南](PROJECT_HANDOVER.md#deployment)。
 
 全量建表 SQL：[`scripts/sql/tidb_schema.sql`](../scripts/sql/tidb_schema.sql)。
 其中列出了所有保留表的字段、表注释、字段注释、主键、唯一键、索引和外键。

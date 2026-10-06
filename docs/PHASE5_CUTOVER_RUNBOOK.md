@@ -83,7 +83,7 @@ TiDB 版本兼容的逻辑备份工具和一致性快照选项。备份完成后
 
 附件已使用 RustFS 对象存储，必须同步备份 bucket 中被数据库引用的对象及其 SHA-256。
 数据库、对象存储和运行目录应形成同一可恢复备份集；本地缓存不能替代 bucket。
-详见 [附件存储](SKILL_STORAGE_AND_PYTHON.md)。
+详见 [附件存储](PROJECT_HANDOVER.md#data)。
 
 只有恢复演练成功后，才能设置：
 
