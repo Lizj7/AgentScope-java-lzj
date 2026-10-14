@@ -4,12 +4,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.agentscope.platform.PlatformApplication;
+import com.agentscope.platform.mcp.BusinessDataApiTestApplication;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+
 import io.agentscope.core.tool.mcp.McpClientBuilder;
 import io.agentscope.core.tool.mcp.McpClientWrapper;
 import io.modelcontextprotocol.spec.McpSchema;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
+
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,14 +26,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 @EnabledIfEnvironmentVariable(named = "RUN_TIDB_INTEGRATION_TESTS", matches = "true")
 class BusinessMcpPythonParityIntegrationTest {
 
-    private final ObjectMapper objectMapper = new ObjectMapper()
-            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+    private final ObjectMapper objectMapper =
+            new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
 
     @Test
     void shouldMatchEveryPythonBusinessToolFieldForExistingTidbData() throws Exception {
@@ -34,16 +40,31 @@ class BusinessMcpPythonParityIntegrationTest {
         assumeTrue(Files.isExecutable(python), "Legacy Python environment is unavailable");
         Map<String, String> databaseEnvironment = databaseEnvironment();
 
-        try (McpClientWrapper pythonCustomer = pythonClient(
-                        "python-customer", python, projectRoot,
-                        "agent_platform.mcp.customer_relations", databaseEnvironment);
-                McpClientWrapper javaCustomer = javaClient(
-                        "java-customer", "customer-relations", databaseEnvironment);
-                McpClientWrapper pythonExposure = pythonClient(
-                        "python-exposure", python, projectRoot,
-                        "agent_platform.mcp.risk_exposures", databaseEnvironment);
-                McpClientWrapper javaExposure = javaClient(
-                        "java-exposure", "risk-exposures", databaseEnvironment)) {
+        try (var dataApi =
+                        (ServletWebServerApplicationContext)
+                                new SpringApplication(BusinessDataApiTestApplication.class)
+                                        .run(
+                                                "--server.port=0",
+                                                "--platform.data-api.token=parity-data-test-token");
+                McpClientWrapper pythonCustomer =
+                        pythonClient(
+                                "python-customer",
+                                python,
+                                projectRoot,
+                                "agent_platform.mcp.customer_relations",
+                                databaseEnvironment);
+                McpClientWrapper javaCustomer =
+                        javaClient(
+                                "java-customer", "customer-relations", dataEnvironment(dataApi));
+                McpClientWrapper pythonExposure =
+                        pythonClient(
+                                "python-exposure",
+                                python,
+                                projectRoot,
+                                "agent_platform.mcp.risk_exposures",
+                                databaseEnvironment);
+                McpClientWrapper javaExposure =
+                        javaClient("java-exposure", "risk-exposures", dataEnvironment(dataApi))) {
             initialize(pythonCustomer, javaCustomer, pythonExposure, javaExposure);
 
             assertToolParity(
@@ -77,6 +98,14 @@ class BusinessMcpPythonParityIntegrationTest {
         }
     }
 
+    private Map<String, String> dataEnvironment(ServletWebServerApplicationContext dataApi) {
+        return Map.of(
+                "MCP_PLATFORM_BASE_URL",
+                "http://127.0.0.1:" + dataApi.getWebServer().getPort(),
+                "MCP_PLATFORM_DATA_TOKEN",
+                "parity-data-test-token");
+    }
+
     private McpClientWrapper pythonClient(
             String name,
             Path python,
@@ -89,26 +118,22 @@ class BusinessMcpPythonParityIntegrationTest {
     }
 
     private McpClientWrapper javaClient(
-            String name,
-            String mode,
-            Map<String, String> databaseEnvironment) {
+            String name, String mode, Map<String, String> dataEnvironment) {
         String javaExecutable = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        String classpath = System.getProperty(
-                "surefire.test.class.path",
-                System.getProperty("java.class.path"));
-        List<String> arguments = List.of(
-                "-cp",
-                classpath,
-                PlatformApplication.class.getName(),
-                "--platform.mcp-server=" + mode);
-        return client(name, javaExecutable, arguments, databaseEnvironment);
+        String classpath =
+                System.getProperty(
+                        "surefire.test.class.path", System.getProperty("java.class.path"));
+        List<String> arguments =
+                List.of(
+                        "-cp",
+                        classpath,
+                        PlatformApplication.class.getName(),
+                        "--platform.mcp-server=" + mode);
+        return client(name, javaExecutable, arguments, dataEnvironment);
     }
 
     private McpClientWrapper client(
-            String name,
-            String command,
-            List<String> arguments,
-            Map<String, String> environment) {
+            String name, String command, List<String> arguments, Map<String, String> environment) {
         return McpClientBuilder.create(name)
                 .stdioTransport(command, arguments, environment)
                 .timeout(Duration.ofSeconds(30))
@@ -127,7 +152,8 @@ class BusinessMcpPythonParityIntegrationTest {
             McpClientWrapper python,
             McpClientWrapper java,
             String tool,
-            Map<String, Object> arguments) throws Exception {
+            Map<String, Object> arguments)
+            throws Exception {
         McpSchema.CallToolResult pythonResult = python.callTool(tool, arguments).block();
         McpSchema.CallToolResult javaResult = java.callTool(tool, arguments).block();
         assertThat(pythonResult).isNotNull();
@@ -148,8 +174,8 @@ class BusinessMcpPythonParityIntegrationTest {
             properties.load(input);
         }
         Map<String, String> environment = new LinkedHashMap<>();
-        for (String name : List.of(
-                "TIDB_HOST", "TIDB_PORT", "TIDB_DATABASE", "TIDB_USER", "TIDB_PASSWORD")) {
+        for (String name :
+                List.of("TIDB_HOST", "TIDB_PORT", "TIDB_DATABASE", "TIDB_USER", "TIDB_PASSWORD")) {
             environment.put(name, properties.getProperty(name, ""));
         }
         return Map.copyOf(environment);

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentscope.platform.persistence.mapper.BankCreditValidationMapper">
+    <select id="hasInvalidSnapshot" resultType="java.lang.Integer">
+        SELECT
+            (SELECT COUNT(*) FROM bsg_bank_customer
+             WHERE bank_code = #{bank} AND customer_status = 'active'
+               AND valid_to IS NOT NULL AND valid_to &lt;= valid_from)
+            +
+            (SELECT COUNT(*) FROM bsg_bank_credit_facility_snapshot f
+             JOIN bsg_bank_credit_snapshot_batch b ON b.id = f.batch_id
+             LEFT JOIN bsg_bank_customer c ON c.id = f.customer_id
+             WHERE b.bank_code = #{bank} AND b.as_of_date = #{date} AND b.batch_status = 'completed'
+               AND (c.id IS NULL OR c.bank_code &lt;&gt; b.bank_code OR c.customer_status &lt;&gt; 'active'
+                    OR c.valid_from &gt; b.as_of_date OR c.valid_to &lt;= b.as_of_date
+                    OR f.granted_limit &lt; 0 OR f.drawn_balance &lt; 0
+                    OR f.undrawn_amount &lt; 0 OR f.off_balance_amount &lt; 0
+                    OR TRIM(f.currency) = '' OR TRIM(f.facility_id) = ''))
+    </select>
+
+</mapper>

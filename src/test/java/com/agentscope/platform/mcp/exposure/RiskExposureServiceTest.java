@@ -5,12 +5,15 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.agentscope.platform.mcp.exposure.RiskExposureModels.RiskExposure;
+import com.agentscope.platform.persistence.repository.RiskExposureRepository;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
 
 class RiskExposureServiceTest {
 
@@ -25,12 +28,12 @@ class RiskExposureServiceTest {
 
     @Test
     void shouldFilterByOwnerCounterpartyAndExposureType() {
-        Map<String, Object> owners = service.getCustomerExposures(
-                "恒大", "owner", List.of("loan"));
-        Map<String, Object> counterparties = service.getCustomerExposures(
-                "EVERGRANDE", "counterparty", List.of());
+        Map<String, Object> owners = service.getCustomerExposures("恒大", "owner", List.of("loan"));
+        Map<String, Object> counterparties =
+                service.getCustomerExposures("EVERGRANDE", "counterparty", List.of());
 
-        assertThat(owners).containsEntry("role", "owner")
+        assertThat(owners)
+                .containsEntry("role", "owner")
                 .containsEntry("record_count", 1)
                 .containsEntry("amount_unit", "currency units; see each record.currency")
                 .containsEntry("evidence_notice", RiskExposureService.RECORDS_NOTICE);
@@ -44,19 +47,18 @@ class RiskExposureServiceTest {
 
     @Test
     void shouldFallBackToEitherForUnknownRole() {
-        Map<String, Object> result = service.getCustomerExposures(
-                "EVERGRANDE", "unknown", List.of());
+        Map<String, Object> result =
+                service.getCustomerExposures("EVERGRANDE", "unknown", List.of());
 
-        assertThat(result).containsEntry("role", "either")
-                .containsEntry("record_count", 2);
+        assertThat(result).containsEntry("role", "either").containsEntry("record_count", 2);
     }
 
     @Test
     void shouldAggregateWithBigDecimalPrecisionAndDeduplicateRecords() {
-        Map<String, Object> result = service.aggregateRiskExposure(
-                List.of("EVERGRANDE", "恒大供应"));
+        Map<String, Object> result = service.aggregateRiskExposure(List.of("EVERGRANDE", "恒大供应"));
 
-        assertThat(result).containsEntry("record_count", 2)
+        assertThat(result)
+                .containsEntry("record_count", 2)
                 .containsEntry("currency", "CNY")
                 .containsEntry("amount_unit", "currency units")
                 .containsEntry("evidence_notice", RiskExposureService.AGGREGATE_NOTICE);
@@ -72,8 +74,7 @@ class RiskExposureServiceTest {
 
     @Test
     void shouldClampNegativeRecordUnsecuredAmountToZero() {
-        Map<String, Object> result = service.getCustomerExposures(
-                "SUPPLIER", "owner", List.of());
+        Map<String, Object> result = service.getCustomerExposures("SUPPLIER", "owner", List.of());
 
         assertThat(records(result).get(0))
                 .containsEntry("unsecured_amount", BigDecimal.ZERO)
@@ -96,16 +97,40 @@ class RiskExposureServiceTest {
     void shouldNeverSumCurrenciesOrRepeatedSnapshotDates() {
         RiskExposure base = exposures().get(0);
         RiskExposureRepository repository = mock(RiskExposureRepository.class);
-        List<RiskExposure> rows = java.util.stream.IntStream.range(0, 3).mapToObj(i -> new RiskExposure(
-                "mixed-" + i, base.ownerCustomerCode(), base.ownerCustomerName(), base.counterpartyCustomerCode(),
-                base.counterpartyCustomerName(), base.exposureType(), base.instrumentType(), i == 1 ? "USD" : "CNY",
-                base.exposureAmount(), base.utilizedAmount(), base.securedAmount(), base.overdueAmount(),
-                base.provisionAmount(), 0, base.maturityDate(), base.riskClassification(), base.collateralType(),
-                base.confidence(), base.evidenceSource(), base.evidenceRef(), base.asOfDate().plusDays(i == 2 ? 1 : 0),
-                true)).toList();
+        List<RiskExposure> rows =
+                java.util.stream.IntStream.range(0, 3)
+                        .mapToObj(
+                                i ->
+                                        new RiskExposure(
+                                                "mixed-" + i,
+                                                base.ownerCustomerCode(),
+                                                base.ownerCustomerName(),
+                                                base.counterpartyCustomerCode(),
+                                                base.counterpartyCustomerName(),
+                                                base.exposureType(),
+                                                base.instrumentType(),
+                                                i == 1 ? "USD" : "CNY",
+                                                base.exposureAmount(),
+                                                base.utilizedAmount(),
+                                                base.securedAmount(),
+                                                base.overdueAmount(),
+                                                base.provisionAmount(),
+                                                0,
+                                                base.maturityDate(),
+                                                base.riskClassification(),
+                                                base.collateralType(),
+                                                base.confidence(),
+                                                base.evidenceSource(),
+                                                base.evidenceRef(),
+                                                base.asOfDate().plusDays(i == 2 ? 1 : 0),
+                                                true))
+                        .toList();
         when(repository.findAllActive()).thenReturn(rows);
-        Map<String, Object> result = new RiskExposureService(repository).aggregateRiskExposure(List.of("EVERGRANDE"));
-        assertThat(result).containsEntry("totals", null).containsEntry("currency", null)
+        Map<String, Object> result =
+                new RiskExposureService(repository).aggregateRiskExposure(List.of("EVERGRANDE"));
+        assertThat(result)
+                .containsEntry("totals", null)
+                .containsEntry("currency", null)
                 .containsEntry("aggregation_status", "multiple_snapshots");
         assertThat((List<?>) result.get("amounts_by_date_and_currency")).hasSize(3);
     }
@@ -113,12 +138,32 @@ class RiskExposureServiceTest {
     private List<RiskExposure> exposures() {
         return List.of(
                 exposure(
-                        "1", "EVERGRANDE", "中国恒大集团", "BANK", "示例银行",
-                        "loan", "0.50", "0.30", "0.10", "0.02", "0.01", "watch",
+                        "1",
+                        "EVERGRANDE",
+                        "中国恒大集团",
+                        "BANK",
+                        "示例银行",
+                        "loan",
+                        "0.50",
+                        "0.30",
+                        "0.10",
+                        "0.02",
+                        "0.01",
+                        "watch",
                         LocalDate.of(2027, 1, 1)),
                 exposure(
-                        "2", "SUPPLIER", "恒大供应链公司", "EVERGRANDE", "中国恒大集团",
-                        "guarantee", "0.10", "0.10", "0.20", "0.00", "0.00", "normal",
+                        "2",
+                        "SUPPLIER",
+                        "恒大供应链公司",
+                        "EVERGRANDE",
+                        "中国恒大集团",
+                        "guarantee",
+                        "0.10",
+                        "0.10",
+                        "0.20",
+                        "0.00",
+                        "0.00",
+                        "normal",
                         null));
     }
 
@@ -137,10 +182,28 @@ class RiskExposureServiceTest {
             String risk,
             LocalDate maturity) {
         return new RiskExposure(
-                id, ownerCode, ownerName, counterpartyCode, counterpartyName, type, "instrument", "CNY",
-                new BigDecimal(exposure), new BigDecimal(utilized), new BigDecimal(secured),
-                new BigDecimal(overdue), new BigDecimal(provision), 0, maturity, risk, "collateral",
-                0.6, "simulation", "模拟数据", LocalDate.of(2026, 9, 26), true);
+                id,
+                ownerCode,
+                ownerName,
+                counterpartyCode,
+                counterpartyName,
+                type,
+                "instrument",
+                "CNY",
+                new BigDecimal(exposure),
+                new BigDecimal(utilized),
+                new BigDecimal(secured),
+                new BigDecimal(overdue),
+                new BigDecimal(provision),
+                0,
+                maturity,
+                risk,
+                "collateral",
+                0.6,
+                "simulation",
+                "模拟数据",
+                LocalDate.of(2026, 9, 26),
+                true);
     }
 
     @SuppressWarnings("unchecked")
@@ -155,9 +218,7 @@ class RiskExposureServiceTest {
 
     @SuppressWarnings("unchecked")
     private Map<String, BigDecimal> bucket(
-            Map<String, Object> result,
-            String grouping,
-            String name) {
+            Map<String, Object> result, String grouping, String name) {
         Map<String, Map<String, BigDecimal>> groups =
                 (Map<String, Map<String, BigDecimal>>) result.get(grouping);
         return groups.get(name);

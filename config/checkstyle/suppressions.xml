@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<!DOCTYPE suppressions PUBLIC "-//Checkstyle//DTD SuppressionFilter Configuration 1.2//EN"
+        "https://checkstyle.org/dtds/suppressions_1_2.dtd">
+<suppressions>
+    <!-- 测试可使用 JDBC 构建数据夹具；生产代码始终走 XML Mapper。 -->
+    <suppress files="src[/\\]test[/\\]java" checks="MissingJavadoc(Type|Method)"/>
+    <suppress files="src[/\\]test[/\\]java" id="database-access"/>
+</suppressions>

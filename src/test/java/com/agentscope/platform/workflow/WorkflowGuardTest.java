@@ -8,12 +8,14 @@ import io.agentscope.core.message.TextBlock;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.message.ToolResultState;
 import io.agentscope.core.state.AgentState;
+
+import org.junit.jupiter.api.Test;
+
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import org.junit.jupiter.api.Test;
 
 class WorkflowGuardTest {
 
@@ -32,8 +34,7 @@ class WorkflowGuardTest {
         guard.recordHumanInteraction("review");
         guard.recordStageOutput("collect");
 
-        assertThat(guard.transition("completed", completedState))
-                .containsEntry("accepted", true);
+        assertThat(guard.transition("completed", completedState)).containsEntry("accepted", true);
         assertThat(guard.canFinish()).isTrue();
     }
 
@@ -50,9 +51,11 @@ class WorkflowGuardTest {
 
     @Test
     void shouldEnforceBankScreeningBeforeLeavingScopeReviewInPublishedTemplate() throws Exception {
-        String markdown = Files.readString(Path.of("docs/skills/hangzhou-bank-public-opinion-screening.md"));
-        WorkflowGuard guard = new WorkflowGuard(
-                new WorkflowManifestValidator().parse(markdown), new WorkflowState());
+        String markdown =
+                Files.readString(Path.of("docs/skills/hangzhou-bank-public-opinion-screening.md"));
+        WorkflowGuard guard =
+                new WorkflowGuard(
+                        new WorkflowManifestValidator().parse(markdown), new WorkflowState());
         AgentState empty = stateWithoutTools();
         assertThat(guard.transition("event_intake", empty)).containsEntry("accepted", true);
         guard.recordStageOutput("event_intake");
@@ -65,44 +68,50 @@ class WorkflowGuardTest {
         assertThat(guard.transition("risk_analysis", screened)).containsEntry("accepted", true);
         guard.recordStageOutput("risk_analysis");
         assertThat(guard.transition("report", screened)).containsEntry("accepted", false);
-        AgentState screenedAgain = AgentState.builder().userId("platform").sessionId("session")
-                .addMessage(screened.getContext().get(0))
-                .addMessage(stateWithTool("mcp__risk_exposures__screen_bank_credit_customers").getContext().get(0))
-                .build();
+        AgentState screenedAgain =
+                AgentState.builder()
+                        .userId("platform")
+                        .sessionId("session")
+                        .addMessage(screened.getContext().get(0))
+                        .addMessage(
+                                stateWithTool("mcp__risk_exposures__screen_bank_credit_customers")
+                                        .getContext()
+                                        .get(0))
+                        .build();
         assertThat(guard.transition("report", screenedAgain)).containsEntry("accepted", true);
     }
 
     private WorkflowManifestValidator.WorkflowSpec spec() {
         Map<String, WorkflowManifestValidator.WorkflowStage> stages = new LinkedHashMap<>();
-        stages.put("collect", new WorkflowManifestValidator.WorkflowStage(
-                List.of("completed"),
-                false,
-                new WorkflowManifestValidator.WorkflowExitRequirements(
-                        List.of("search_customers"),
-                        List.of("review"),
-                        true)));
-        stages.put("completed", new WorkflowManifestValidator.WorkflowStage(
-                List.of(),
-                true,
-                new WorkflowManifestValidator.WorkflowExitRequirements(
-                        List.of(), List.of(), false)));
+        stages.put(
+                "collect",
+                new WorkflowManifestValidator.WorkflowStage(
+                        List.of("completed"),
+                        false,
+                        new WorkflowManifestValidator.WorkflowExitRequirements(
+                                List.of("search_customers"), List.of("review"), true)));
+        stages.put(
+                "completed",
+                new WorkflowManifestValidator.WorkflowStage(
+                        List.of(),
+                        true,
+                        new WorkflowManifestValidator.WorkflowExitRequirements(
+                                List.of(), List.of(), false)));
         return new WorkflowManifestValidator.WorkflowSpec(1, "collect", Map.copyOf(stages));
     }
 
     private AgentState stateWithoutTools() {
-        return AgentState.builder()
-                .userId("platform")
-                .sessionId("session")
-                .build();
+        return AgentState.builder().userId("platform").sessionId("session").build();
     }
 
     private AgentState stateWithTool(String name) {
-        ToolResultBlock result = ToolResultBlock.builder()
-                .id("call-1")
-                .name(name)
-                .output(TextBlock.builder().text("ok").build())
-                .state(ToolResultState.SUCCESS)
-                .build();
+        ToolResultBlock result =
+                ToolResultBlock.builder()
+                        .id("call-1")
+                        .name(name)
+                        .output(TextBlock.builder().text("ok").build())
+                        .state(ToolResultState.SUCCESS)
+                        .build();
         Msg message = Msg.builder().role(MsgRole.TOOL).content(result).build();
         return AgentState.builder()
                 .userId("platform")

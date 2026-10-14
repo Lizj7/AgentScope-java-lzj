@@ -7,16 +7,17 @@ import com.agentscope.platform.config.PlatformProperties;
 import com.agentscope.platform.runtime.RuntimeModels.SkillAsset;
 import com.agentscope.platform.runtime.RuntimeModels.SkillPackage;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.List;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+
 class SkillPackageMaterializerTest {
 
-    @TempDir
-    Path temporaryDirectory;
+    @TempDir Path temporaryDirectory;
 
     @Test
     void shouldHashResourcePathAndContentAndCreateImmutableSnapshot() throws Exception {
@@ -30,10 +31,9 @@ class SkillPackageMaterializerTest {
         List<Path> paths = materializer.materializeRun("session-1", "run-1", List.of(first));
         assertThat(Files.readString(paths.get(0).resolve("SKILL.md"))).isEqualTo(first.markdown());
 
-        assertThatThrownBy(() -> materializer.materializeRun(
-                "session-1", "run-1", List.of(second)))
+        assertThatThrownBy(() -> materializer.materializeRun("session-1", "run-1", List.of(second)))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("immutable");
+                .hasMessageContaining("不可修改");
     }
 
     @Test
@@ -44,24 +44,36 @@ class SkillPackageMaterializerTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> materializer.ensureCache(skill("SKILL.md", "override")))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("reserved");
+                .hasMessageContaining("保留路径");
     }
 
     @Test
     void shouldPreserveBinaryBytesAndDetectCacheCorruption() throws Exception {
         byte[] bytes = {0, (byte) 255, (byte) 128, 10};
         SkillPackage source = skill("assets/logo.png", "unused");
-        SkillPackage binary = new SkillPackage(source.skillId(), source.versionId(), source.versionNo(),
-                source.name(), source.description(), source.role(), source.markdown(), source.versionChecksum(),
-                List.of(new SkillAsset("assets/logo.png", bytes, "checksum", "image/png")));
+        SkillPackage binary =
+                new SkillPackage(
+                        source.skillId(),
+                        source.versionId(),
+                        source.versionNo(),
+                        source.name(),
+                        source.description(),
+                        source.role(),
+                        source.markdown(),
+                        source.versionChecksum(),
+                        List.of(new SkillAsset("assets/logo.png", bytes, "checksum", "image/png")));
         SkillPackageMaterializer materializer = materializer();
-        Path path = materializer.materializeRun("session-binary", "run-binary", List.of(binary)).get(0);
+        Path path =
+                materializer.materializeRun("session-binary", "run-binary", List.of(binary)).get(0);
         assertThat(Files.readAllBytes(path.resolve("assets/logo.png"))).isEqualTo(bytes);
-        assertThat(binary.assets().get(0).content()).contains("File resource").doesNotContain("unused");
+        assertThat(binary.assets().get(0).content())
+                .contains("File resource")
+                .doesNotContain("unused");
         Path cache = materializer.ensureCache(binary);
         Files.write(cache.resolve("assets/logo.png"), new byte[] {1, 2});
         assertThatThrownBy(() -> materializer.ensureCache(binary))
-                .isInstanceOf(IllegalStateException.class).hasMessageContaining("resource mismatch");
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("资源不匹配");
     }
 
     @Test
@@ -72,7 +84,8 @@ class SkillPackageMaterializerTest {
         Files.writeString(run.resolve("references/a.txt"), "modified by prior execution");
 
         assertThatThrownBy(() -> materializer.materializeRun("session-1", "run-1", List.of(source)))
-                .isInstanceOf(IllegalStateException.class).hasMessageContaining("resource mismatch");
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("资源不匹配");
         assertThat(Files.readString(materializer.ensureCache(source).resolve("references/a.txt")))
                 .isEqualTo("alpha");
     }
@@ -85,7 +98,8 @@ class SkillPackageMaterializerTest {
         Files.delete(run.resolve("SKILL.md"));
 
         assertThatThrownBy(() -> materializer.materializeRun("session-1", "run-1", List.of(source)))
-                .isInstanceOf(IllegalStateException.class).hasMessageContaining("Incomplete");
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("不完整");
     }
 
     private SkillPackageMaterializer materializer() {

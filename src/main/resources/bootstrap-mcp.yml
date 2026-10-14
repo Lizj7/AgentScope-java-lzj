@@ -1,0 +1,4 @@
+# 独立 MCP 服务基础配置，保持无数据库依赖。
+spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 30s

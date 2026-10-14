@@ -1,0 +1,6 @@
+# Spring Boot 通过 spring.config.import 显式加载，不引入 Spring Cloud 启动上下文。
+spring:
+  main:
+    allow-bean-definition-overriding: false
+  lifecycle:
+    timeout-per-shutdown-phase: 30s

@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentscope.platform.persistence.mapper.JngChatMessageMapper">
+    <resultMap id="listMessagesResult" type="com.agentscope.platform.persistence.entity.JngChatMessageEntity" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="conversation_id" property="conversationId"/>
+        <result column="sequence_no" property="sequenceNo"/>
+        <result column="role" property="role"/>
+        <result column="request_id" property="requestId"/>
+        <result column="agent_id" property="agentId"/>
+        <result column="task_session_id" property="taskSessionId"/>
+        <result column="model_name" property="modelName"/>
+        <result column="status" property="status"/>
+        <result column="error_message" property="errorMessage"/>
+        <result column="created_at" property="createdAt"/>
+        <result column="content" property="content"/>
+    </resultMap>
+
+    <select id="listMessages" resultMap="listMessagesResult">
+        SELECT * FROM jng_chat_message WHERE conversation_id = #{id} ORDER BY sequence_no
+    </select>
+
+    <update id="retryUserMessage">
+        UPDATE jng_chat_message SET status = 'pending', error_message = NULL
+        WHERE conversation_id = #{id} AND request_id = #{request} AND role = 'user'
+    </update>
+
+    <update id="retryAssistantMessage">
+        UPDATE jng_chat_message SET status = 'pending', content = '', error_message = NULL
+        WHERE conversation_id = #{id} AND request_id = #{request} AND role = 'assistant'
+    </update>
+
+    <update id="finishAssistantMessage">
+        UPDATE jng_chat_message SET content = #{output}, status = 'succeeded', error_message = NULL
+        WHERE conversation_id = #{id} AND request_id = #{request} AND role = 'assistant'
+    </update>
+
+    <update id="finishUserMessage">
+        UPDATE jng_chat_message SET status = 'succeeded', error_message = NULL
+        WHERE conversation_id = #{id} AND request_id = #{request} AND role = 'user'
+    </update>
+
+    <update id="failMessages">
+        UPDATE jng_chat_message SET status = 'failed', error_message = #{error}
+        WHERE conversation_id = #{id} AND request_id = #{request}
+    </update>
+
+    <update id="savePartialMessage">
+        UPDATE jng_chat_message SET content = #{output}
+        WHERE conversation_id = #{id} AND request_id = #{request} AND role = 'assistant' AND status = 'pending'
+    </update>
+
+    <update id="updateTaskMessage">
+        UPDATE jng_chat_message SET content = #{output} WHERE id = #{id}
+    </update>
+
+    <insert id="insertMessage">
+        INSERT INTO jng_chat_message (id, conversation_id, sequence_no, role, content, request_id,
+            agent_id, task_session_id, model_name, status)
+        VALUES (#{id}, #{conversation}, #{sequence}, #{role}, #{content}, #{request}, #{agent}, #{task}, #{model}, #{status})
+    </insert>
+
+</mapper>

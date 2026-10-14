@@ -5,11 +5,14 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.agentscope.platform.mcp.customer.CustomerRelationModels.CustomerRelation;
+import com.agentscope.platform.persistence.repository.CustomerRelationRepository;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
 
 class CustomerRelationServiceTest {
 
@@ -26,7 +29,8 @@ class CustomerRelationServiceTest {
     void shouldMatchPythonSearchOrderingAndLimitClamping() {
         Map<String, Object> result = service.searchCustomers("恒大", 0);
 
-        assertThat(result).containsEntry("query", "恒大")
+        assertThat(result)
+                .containsEntry("query", "恒大")
                 .containsEntry("evidence_notice", CustomerRelationService.SEARCH_NOTICE);
         assertThat(candidates(result))
                 .extracting(item -> item.get("customer_code"))
@@ -38,11 +42,14 @@ class CustomerRelationServiceTest {
     void shouldTraverseBothDirectionsAndPreserveOriginalEdgeDirection() {
         Map<String, Object> result = service.getRelatedCompanies("中国恒大集团", 1, List.of());
 
-        assertThat(result).containsEntry("max_depth", 1)
+        assertThat(result)
+                .containsEntry("max_depth", 1)
                 .containsEntry("evidence_notice", CustomerRelationService.RELATIONS_NOTICE);
-        assertThat(relations(result)).extracting(item -> item.get("to_customer_code"))
+        assertThat(relations(result))
+                .extracting(item -> item.get("to_customer_code"))
                 .containsExactly("PROPERTY", "SUPPLIER");
-        assertThat(edge(relations(result).get(0))).containsEntry("traversed_reverse", false)
+        assertThat(edge(relations(result).get(0)))
+                .containsEntry("traversed_reverse", false)
                 .containsEntry("ownership_pct", new BigDecimal("60.0000"))
                 .containsEntry("evidence_source", "simulation")
                 .containsEntry("is_simulated", true);
@@ -51,8 +58,8 @@ class CustomerRelationServiceTest {
 
     @Test
     void shouldFilterRelationTypesAndClampDepth() {
-        Map<String, Object> result = service.getRelatedCompanies(
-                "EVERGRANDE", 99, List.of("ownership"));
+        Map<String, Object> result =
+                service.getRelatedCompanies("EVERGRANDE", 99, List.of("ownership"));
 
         assertThat(result).containsEntry("max_depth", 3);
         assertThat(relations(result)).hasSize(1);
@@ -63,9 +70,11 @@ class CustomerRelationServiceTest {
     void shouldFindShortestPathWithReverseAndForwardEdges() {
         Map<String, Object> result = service.getRelationPath("供应链", "BANK", 4);
 
-        assertThat(path(result)).extracting(item -> item.get("customer_code"))
+        assertThat(path(result))
+                .extracting(item -> item.get("customer_code"))
                 .containsExactly("SUPPLIER", "EVERGRANDE", "PROPERTY", "BANK");
-        assertThat(edges(result)).extracting(item -> item.get("traversed_reverse"))
+        assertThat(edges(result))
+                .extracting(item -> item.get("traversed_reverse"))
                 .containsExactly(false, false, false);
         assertThat(result).containsEntry("evidence_notice", CustomerRelationService.PATH_NOTICE);
     }
@@ -84,14 +93,15 @@ class CustomerRelationServiceTest {
     private List<CustomerRelation> relations() {
         return List.of(
                 relation(
-                        "1", "EVERGRANDE", "中国恒大集团", "PROPERTY", "恒大地产集团",
-                        "ownership", new BigDecimal("60.0000")),
-                relation(
-                        "2", "SUPPLIER", "恒大供应链公司", "EVERGRANDE", "中国恒大集团",
-                        "supplier", null),
-                relation(
-                        "3", "PROPERTY", "恒大地产集团", "BANK", "示例银行",
-                        "financing", null));
+                        "1",
+                        "EVERGRANDE",
+                        "中国恒大集团",
+                        "PROPERTY",
+                        "恒大地产集团",
+                        "ownership",
+                        new BigDecimal("60.0000")),
+                relation("2", "SUPPLIER", "恒大供应链公司", "EVERGRANDE", "中国恒大集团", "supplier", null),
+                relation("3", "PROPERTY", "恒大地产集团", "BANK", "示例银行", "financing", null));
     }
 
     private CustomerRelation relation(
@@ -103,8 +113,20 @@ class CustomerRelationServiceTest {
             String type,
             BigDecimal ownership) {
         return new CustomerRelation(
-                id, sourceCode, sourceName, targetCode, targetName, type, "directed",
-                ownership, 0.8, 0.9, 0.6, "simulation", "模拟数据", true);
+                id,
+                sourceCode,
+                sourceName,
+                targetCode,
+                targetName,
+                type,
+                "directed",
+                ownership,
+                0.8,
+                0.9,
+                0.6,
+                "simulation",
+                "模拟数据",
+                true);
     }
 
     @SuppressWarnings("unchecked")

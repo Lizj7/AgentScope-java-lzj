@@ -1,0 +1,15 @@
+# prd-st 环境独立 MCP 应用配置。
+spring:
+  config:
+    import:
+      - classpath:bootstrap-mcp-prd-st.yml
+
+server:
+  address: ${MCP_HTTP_HOST:0.0.0.0}
+
+mcp:
+  platform-data:
+    base-url: ${MCP_PLATFORM_BASE_URL}
+    token: ${MCP_PLATFORM_DATA_TOKEN}
+  http:
+    token: ${MCP_HTTP_TOKEN}

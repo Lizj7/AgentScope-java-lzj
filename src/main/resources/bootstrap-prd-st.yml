@@ -1,0 +1,11 @@
+# prd-st 环境基础配置，由对应 application 配置显式导入。
+spring:
+  datasource:
+    hikari:
+      maximum-pool-size: ${TIDB_POOL_SIZE:20}
+      minimum-idle: ${TIDB_POOL_MIN_IDLE:1}
+
+logging:
+  level:
+    root: ${LOG_LEVEL:INFO}
+    com.agentscope: ${PLATFORM_LOG_LEVEL:INFO}

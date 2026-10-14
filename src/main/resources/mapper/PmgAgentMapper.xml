@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentscope.platform.persistence.mapper.PmgAgentMapper">
+    <resultMap id="lockAgentResult" type="com.agentscope.platform.persistence.entity.PmgAgentEntity" autoMapping="false">
+        <result column="id" property="id"/>
+    </resultMap>
+
+    <resultMap id="findAllResult" type="com.agentscope.platform.persistence.entity.PmgAgentEntity" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="name" property="name"/>
+        <result column="description" property="description"/>
+        <result column="system_prompt" property="systemPrompt"/>
+        <result column="model_provider" property="modelProvider"/>
+        <result column="model_name" property="modelName"/>
+        <result column="temperature" property="temperature"/>
+        <result column="max_iterations" property="maxIterations"/>
+        <result column="status" property="status"/>
+        <result column="created_at" property="createdAt"/>
+        <result column="updated_at" property="updatedAt"/>
+    </resultMap>
+
+    <resultMap id="findByIdResult" type="com.agentscope.platform.persistence.entity.PmgAgentEntity" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="name" property="name"/>
+        <result column="description" property="description"/>
+        <result column="system_prompt" property="systemPrompt"/>
+        <result column="model_provider" property="modelProvider"/>
+        <result column="model_name" property="modelName"/>
+        <result column="temperature" property="temperature"/>
+        <result column="max_iterations" property="maxIterations"/>
+        <result column="status" property="status"/>
+        <result column="created_at" property="createdAt"/>
+        <result column="updated_at" property="updatedAt"/>
+    </resultMap>
+
+    <resultMap id="findCurrentAgentResult" type="com.agentscope.platform.persistence.entity.PmgAgentEntity" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="name" property="name"/>
+        <result column="system_prompt" property="systemPrompt"/>
+        <result column="model_name" property="modelName"/>
+        <result column="temperature" property="temperature"/>
+        <result column="max_iterations" property="maxIterations"/>
+        <result column="status" property="status"/>
+    </resultMap>
+
+    <resultMap id="loadLegacyPinnedAgentResult" type="com.agentscope.platform.persistence.entity.PmgAgentEntity" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="name" property="name"/>
+        <result column="system_prompt" property="systemPrompt"/>
+        <result column="model_name" property="modelName"/>
+        <result column="temperature" property="temperature"/>
+        <result column="max_iterations" property="maxIterations"/>
+        <result column="status" property="status"/>
+    </resultMap>
+
+    <select id="lockAgent" resultMap="lockAgentResult">
+        SELECT id FROM pmg_agent WHERE id = #{id} FOR UPDATE
+    </select>
+
+    <insert id="insertAgent">
+        INSERT INTO pmg_agent (
+            id, name, description, system_prompt, model_provider, model_name,
+            temperature, max_iterations, status
+        ) VALUES (
+            #{id}, #{name}, #{description}, #{systemPrompt}, #{modelProvider}, #{modelName},
+            #{temperature}, #{maxIterations}, 'active'
+        )
+    </insert>
+
+    <update id="updateAgent">
+        UPDATE pmg_agent
+        SET name = #{name},
+            description = #{description},
+            system_prompt = #{systemPrompt},
+            model_name = #{modelName},
+            model_provider = #{modelProvider},
+            temperature = #{temperature},
+            max_iterations = #{maxIterations},
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = #{id}
+    </update>
+
+    <select id="findAll" resultMap="findAllResult">
+        SELECT id, name, description, system_prompt, model_provider, model_name,
+               temperature, max_iterations, status, created_at, updated_at
+        FROM pmg_agent
+        ORDER BY updated_at DESC
+    </select>
+
+    <select id="findById" resultMap="findByIdResult">
+        SELECT id, name, description, system_prompt, model_provider, model_name,
+               temperature, max_iterations, status, created_at, updated_at
+        FROM pmg_agent
+        WHERE id = #{id}
+    </select>
+
+    <select id="findCurrentAgent" resultMap="findCurrentAgentResult">
+        SELECT id, name, system_prompt, model_name, temperature, max_iterations, status
+        FROM pmg_agent
+        WHERE id = #{id}
+    </select>
+
+    <select id="loadLegacyPinnedAgent" resultMap="loadLegacyPinnedAgentResult">
+        SELECT id, name, system_prompt, model_name, temperature, max_iterations, status
+        FROM pmg_agent
+        WHERE id = #{id}
+    </select>
+
+</mapper>

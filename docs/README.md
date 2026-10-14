@@ -29,6 +29,7 @@
 | [TiDB 表结构](TIDB_SCHEMA.md) | 当前 25 张表、关系与约束、初始化及结构核验；与全量 DDL 配套 |
 | [切换运行手册](PHASE5_CUTOVER_RUNBOOK.md) | 详细备份、影子验证、legacy 会话路由、灰度及回切操作 |
 | [银行舆情排查口径](BANK_PUBLIC_OPINION_SCREENING.md) | 客户身份、授信快照、金额和证据的具体业务语义 |
+| [后端分层与环境配置](BACKEND_ARCHITECTURE.md) | MyBatis-Plus/XML、类型化查询、异常与常量、构造器注入及五套环境配置 |
 | [项目说明](../README.md)、[前端维护](../web/README.md) | 仓库启动入口与前端工程使用说明 |
 
 ## SKILL 模板与测试资产

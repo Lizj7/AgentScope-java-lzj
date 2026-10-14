@@ -1,13 +1,11 @@
 package com.agentscope.platform.runtime;
 
+import com.agentscope.platform.common.constant.RuntimeLimits;
 import com.agentscope.platform.config.PlatformProperties;
-import com.agentscope.platform.persistence.RuntimeJournalService;
 import com.agentscope.platform.runtime.RuntimeModels.RuntimeCheckpoint;
 import com.agentscope.platform.runtime.RuntimeModels.RuntimeResult;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ScheduledFuture;
-import java.time.Duration;
+import com.agentscope.platform.service.RuntimeJournalService;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -15,37 +13,45 @@ import org.springframework.core.task.TaskExecutor;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ScheduledFuture;
+
+/** SessionExecutionCoordinator 类型，封装当前模块的数据与行为。 */
 @Component
+@lombok.RequiredArgsConstructor
 public class SessionExecutionCoordinator {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(SessionExecutionCoordinator.class);
 
+    @Qualifier("agentRuntimeExecutor")
     private final TaskExecutor executor;
+
+    @Qualifier("agentRuntimeHeartbeatScheduler")
+    private final TaskScheduler heartbeatScheduler;
 
     private final AgentScopeRuntime runtime;
 
     private final RuntimeJournalService journalService;
 
-    private final TaskScheduler heartbeatScheduler;
-
-    private final Duration heartbeatInterval;
+    private final PlatformProperties properties;
 
     private final Set<String> activeSessions = ConcurrentHashMap.newKeySet();
 
-    public SessionExecutionCoordinator(
-            @Qualifier("agentRuntimeExecutor") TaskExecutor executor,
-            @Qualifier("agentRuntimeHeartbeatScheduler") TaskScheduler heartbeatScheduler,
-            AgentScopeRuntime runtime,
-            RuntimeJournalService journalService,
-            PlatformProperties properties) {
-        this.executor = executor;
-        this.heartbeatScheduler = heartbeatScheduler;
-        this.runtime = runtime;
-        this.journalService = journalService;
-        int intervalSeconds = Math.max(1, Math.min(30, properties.getRuntimeLeaseSeconds() / 3));
-        this.heartbeatInterval = Duration.ofSeconds(intervalSeconds);
+    /** 处理 heartbeatInterval 对应的业务逻辑。 */
+    private Duration heartbeatInterval() {
+        int seconds =
+                Math.max(
+                        1,
+                        Math.min(
+                                RuntimeLimits.MAX_HEARTBEAT_INTERVAL_SECONDS,
+                                properties.getRuntimeLeaseSeconds()
+                                        / RuntimeLimits.HEARTBEAT_LEASE_DIVISOR));
+        return Duration.ofSeconds(seconds);
     }
 
+    /** 处理 submit 对应的业务逻辑。 */
     public void submit(RuntimeCheckpoint checkpoint) {
         if (!journalService.claimExecution(checkpoint)) {
             LOGGER.warn(
@@ -67,15 +73,18 @@ public class SessionExecutionCoordinator {
         }
     }
 
+    /** 判断当前对象是否满足指定业务条件。 */
     public boolean isActive(String sessionId) {
         return activeSessions.contains(sessionId);
     }
 
+    /** 处理 execute 对应的业务逻辑。 */
     private void execute(RuntimeCheckpoint checkpoint) {
         ScheduledFuture<?> heartbeat = null;
         try {
-            heartbeat = heartbeatScheduler.scheduleAtFixedRate(
-                    () -> heartbeat(checkpoint), heartbeatInterval);
+            heartbeat =
+                    heartbeatScheduler.scheduleAtFixedRate(
+                            () -> heartbeat(checkpoint), heartbeatInterval());
             RuntimeResult result = runtime.execute(checkpoint);
             journalService.finish(checkpoint, result);
         } catch (RuntimeException exception) {
@@ -93,6 +102,7 @@ public class SessionExecutionCoordinator {
         }
     }
 
+    /** 处理 heartbeat 对应的业务逻辑。 */
     private void heartbeat(RuntimeCheckpoint checkpoint) {
         try {
             if (!journalService.heartbeat(checkpoint)) {

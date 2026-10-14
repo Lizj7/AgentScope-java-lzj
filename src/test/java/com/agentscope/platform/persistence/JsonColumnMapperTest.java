@@ -3,13 +3,16 @@ package com.agentscope.platform.persistence;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.agentscope.platform.persistence.support.JsonColumnMapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import java.nio.charset.StandardCharsets;
-import java.util.List;
-import java.util.Map;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataRetrievalFailureException;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
 
 class JsonColumnMapperTest {
 
@@ -41,6 +44,6 @@ class JsonColumnMapperTest {
     void shouldRejectAnUnexpectedJsonShape() {
         assertThatThrownBy(() -> mapper.objectNode("[]"))
                 .isInstanceOf(DataRetrievalFailureException.class)
-                .hasMessage("Expected a JSON object column");
+                .hasMessage("数据库字段应为 JSON 对象");
     }
 }

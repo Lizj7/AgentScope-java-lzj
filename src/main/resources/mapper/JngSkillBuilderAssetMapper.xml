@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentscope.platform.persistence.mapper.JngSkillBuilderAssetMapper">
+    <resultMap id="loadPublishAssetsResult" type="com.agentscope.platform.persistence.entity.JngSkillBuilderAssetEntity" autoMapping="false">
+        <result column="resource_type" property="resourceType"/>
+        <result column="relative_path" property="relativePath"/>
+        <result column="content" property="content"/>
+        <result column="media_type" property="mediaType"/>
+        <result column="size_bytes" property="sizeBytes"/>
+        <result column="checksum" property="checksum"/>
+        <result column="object_key" property="objectKey"/>
+    </resultMap>
+
+    <resultMap id="loadContextAssetsResult" type="com.agentscope.platform.persistence.entity.JngSkillBuilderAssetEntity" autoMapping="false">
+        <result column="resource_type" property="resourceType"/>
+        <result column="relative_path" property="relativePath"/>
+        <result column="content" property="content"/>
+        <result column="size_bytes" property="sizeBytes"/>
+        <result column="checksum" property="checksum"/>
+        <result column="object_key" property="objectKey"/>
+        <result column="media_type" property="mediaType"/>
+    </resultMap>
+
+    <resultMap id="loadAssetsResult" type="com.agentscope.platform.persistence.entity.JngSkillBuilderAssetEntity" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="session_id" property="sessionId"/>
+        <result column="resource_type" property="resourceType"/>
+        <result column="relative_path" property="relativePath"/>
+        <result column="media_type" property="mediaType"/>
+        <result column="size_bytes" property="sizeBytes"/>
+        <result column="checksum" property="checksum"/>
+        <result column="created_at" property="createdAt"/>
+    </resultMap>
+
+    <insert id="insertBinaryAsset">
+        INSERT INTO jng_skill_builder_asset (
+            id, session_id, resource_type, relative_path, content,
+            media_type, size_bytes, checksum, object_key
+        ) VALUES (
+            #{id}, #{sessionId}, #{resourceType}, #{relativePath}, #{content},
+            #{mediaType}, #{sizeBytes}, #{checksum}, #{objectKey}
+        )
+    </insert>
+
+    <delete id="deleteAllAssets">
+        DELETE FROM jng_skill_builder_asset WHERE session_id = #{id}
+    </delete>
+
+    <delete id="deleteAsset">
+        DELETE FROM jng_skill_builder_asset WHERE id = #{id} AND session_id = #{sessionId}
+    </delete>
+
+    <select id="loadPublishAssets" resultMap="loadPublishAssetsResult">
+        SELECT resource_type, relative_path, content, media_type,
+               size_bytes, checksum, object_key
+        FROM jng_skill_builder_asset
+        WHERE session_id = #{sessionId}
+        ORDER BY relative_path
+    </select>
+
+    <select id="loadContextAssets" resultMap="loadContextAssetsResult">
+        SELECT resource_type, relative_path, content, size_bytes, checksum, object_key, media_type
+        FROM jng_skill_builder_asset
+        WHERE session_id = #{sessionId}
+        ORDER BY relative_path
+    </select>
+
+    <select id="loadAssets" resultMap="loadAssetsResult">
+        SELECT id, session_id, resource_type, relative_path, media_type,
+               size_bytes, checksum, created_at
+        FROM jng_skill_builder_asset
+        WHERE session_id IN <foreach collection="sessionIds" item="item" open="(" separator="," close=")">#{item}</foreach>
+        ORDER BY session_id, relative_path
+    </select>
+
+</mapper>

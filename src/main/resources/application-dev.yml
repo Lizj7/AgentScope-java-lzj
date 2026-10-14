@@ -1,0 +1,7 @@
+# dev 环境应用配置；凭据全部由环境变量注入。
+spring:
+  config:
+    import:
+      - classpath:bootstrap-dev.yml
+      - optional:file:.env[.properties]
+      - optional:file:.env.local[.properties]

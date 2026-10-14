@@ -1,23 +1,27 @@
 # AgentScope Platform Java
 
-本项目使用 Java 17、Spring Boot 3.5.6 和 AgentScope Java 2.0.3，提供普通多轮聊天、
+本项目使用 Java 17、Spring Boot 3.5.6、AgentScope Java 2.0.3 和 MyBatis-Plus 3.5.12，提供普通多轮聊天、
 SKILL 驱动的智能体工作流、人工审核及配置管理。
 
 文档与内网携带范围见 [文档索引](docs/README.md)，部署准备见 [内网迁入指南](docs/PROJECT_HANDOVER.md#deployment)。
+后端重构与五环境配置见 [后端分层与环境配置](docs/BACKEND_ARCHITECTURE.md)。
 开发约定见 [AGENTS.md](AGENTS.md)，包含表名前缀、迁移及智能体架构规则。
 目标环境的配置、数据及验收结果以交付记录为准。
 
 ## 当前能力
 
 当前代码包含工作流切换门禁，默认配置为 fail-closed 的 `DRAIN`；目标环境状态以 readiness API 为准。
-工商关系、业务资金关系和风险敞口三个业务 MCP 已由 Java 实现。工程继续复用现有 TiDB 数据库：
+工商关系、业务资金关系和风险敞口三个业务 MCP 已由 Java 实现。后端部署为平台进程和一个常驻 MCP 进程，
+通过 Streamable HTTP 交互，三个 MCP 使用独立 endpoint。MCP 通过平台内部 HTTP 数据 API 获取结果，
+数据库查询和业务计算统一留在平台；常驻 MCP 不配置数据库。旧 stdio 入口同样使用 HTTP 数据适配。
+工程继续复用现有 TiDB 数据库：
 
 - 不创建数据库；
 - 不包含 Flyway 或 Liquibase；
 - 不启用 Hibernate/JPA DDL；
 - `spring.sql.init.mode=never`；
 - 启动不自动执行 DDL 或数据迁移，手工升级按目标库结构选择 SQL；
-- 配置写入使用 Spring JDBC 显式 SQL 和 Spring 事务。
+- 配置写入使用 MyBatis-Plus XML Mapper 和 Spring 事务。
 
 已实现的兼容只读接口：
 
@@ -155,10 +159,13 @@ RUN_CHAT_TIDB_INTEGRATION_TESTS=true mvn -Dtest=ChatTidbIntegrationTest test
 这是一个单 Maven 模块、单 Spring Boot 服务。所有后端代码统一位于
 `src/main/java/com/agentscope/platform`，通过 package 保持职责边界：
 
-- `api`：HTTP API、DTO 和统一异常响应。
+- `api`：HTTP API；`dto`：请求和响应；`common.exception`：统一异常。
+- `service`：业务校验、事务、聊天和运行日志协调。
+- `common.constant`：中文错误文案、状态和边界常量。
 - `config`：Spring Boot 配置映射。
 - `domain`：纯 Java 领域模型和端口。
-- `persistence`：TiDB/MySQL 数据访问适配器。
+- `persistence.repository/dao/entity/data/support`：聚合适配、XML Mapper 接口、表实体、查询投影和转换。
+- `src/main/resources/mapper`：集中维护 SQL 和结果映射。
 - `workflow`：声明式工作流 frontmatter 解析和图校验。
 - `runtime`：AgentScope Java、MCP、SKILL 快照、工作流工具和运行事件适配。
 - `skillbuilder`：对话式 SKILL 创建器、模型响应校验和资源路径规则。
@@ -180,8 +187,11 @@ JDK 17，避免触发 Maven Enforcer 的 Java 版本校验：
 ```bash
 cd /Users/lizj/Desktop/Code/AgentScope_java
 
-JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home \
-mvn spring-boot:run
+export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
+mvn verify
+# 两个终端分别启动（先准备 .env.local/.env.mcp.local，设置匹配的内部数据 API token）
+bash scripts/start_platform.sh
+bash scripts/start_mcp.sh
 ```
 
 启动成功后，服务监听 `http://127.0.0.1:8000`，可通过下列地址检查后端和数据库连接：
@@ -219,7 +229,9 @@ RUN_DEEPSEEK_INTEGRATION_TESTS=true mvn -Dtest=RealSkillBuilderSmokeTest test
 ```
 
 也可以执行 `mvn package` 后运行
-`java -jar target/agentscope-platform-java-0.1.0-SNAPSHOT.jar`。
+`bash scripts/start_platform.sh` 和 `bash scripts/start_mcp.sh`（默认端口 8000 / 8001）。
+MCP 配置模板为 [`deploy/mcp.env.example`](deploy/mcp.env.example)，
+已有注册切换、凭据、回退与并发会话说明见 [`双服务部署`](docs/MCP_HTTP_DEPLOYMENT.md)。
 
 健康检查地址：<http://127.0.0.1:8000/api/v1/health>。
 

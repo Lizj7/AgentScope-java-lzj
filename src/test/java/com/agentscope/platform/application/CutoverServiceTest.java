@@ -6,24 +6,26 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.agentscope.platform.api.ApiRequestException;
+import com.agentscope.platform.common.exception.ApiRequestException;
 import com.agentscope.platform.config.PlatformProperties;
 import com.agentscope.platform.domain.CutoverMode;
-import com.agentscope.platform.persistence.CutoverReadinessRepository;
-import com.agentscope.platform.persistence.CutoverReadinessRepository.IncompleteSession;
-import java.time.LocalDateTime;
-import java.util.List;
+import com.agentscope.platform.persistence.repository.CutoverReadinessRepository;
+import com.agentscope.platform.persistence.repository.CutoverReadinessRepository.IncompleteSession;
+import com.agentscope.platform.service.CutoverService;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
+import java.time.LocalDateTime;
+import java.util.List;
+
 class CutoverServiceTest {
 
     private final PlatformProperties properties = new PlatformProperties();
 
-    @Mock
-    private CutoverReadinessRepository repository;
+    @Mock private CutoverReadinessRepository repository;
 
     private CutoverService service;
 
@@ -37,9 +39,11 @@ class CutoverServiceTest {
     void shouldFailClosedInDrainModeWithoutReadingSessionState() {
         assertThatThrownBy(service::requireSessionCreationAllowed)
                 .isInstanceOf(ApiRequestException.class)
-                .satisfies(exception -> assertThat(((ApiRequestException) exception).getDetail())
-                        .asString()
-                        .contains("cutover_mode_blocks_creation", "DRAIN"));
+                .satisfies(
+                        exception ->
+                                assertThat(((ApiRequestException) exception).getDetail())
+                                        .asString()
+                                        .contains("cutover_mode_blocks_creation", "DRAIN"));
 
         verify(repository, never()).findIncompleteSessions();
     }
@@ -58,8 +62,8 @@ class CutoverServiceTest {
     void shouldAllowCanaryWithRuntimeSafeLegacyWorker() {
         verified(CutoverMode.CANARY);
         properties.setLegacyWorkerEnabled(true);
-        when(repository.findIncompleteSessions()).thenReturn(List.of(
-                session("legacy-1", false, "waiting_human", true, 1)));
+        when(repository.findIncompleteSessions())
+                .thenReturn(List.of(session("legacy-1", false, "waiting_human", true, 1)));
 
         service.requireSessionCreationAllowed();
 
@@ -71,12 +75,14 @@ class CutoverServiceTest {
     void shouldBlockFullModeWhileAnyRecoverableLegacySessionRemains() {
         verified(CutoverMode.FULL);
         properties.setLegacyWorkerEnabled(true);
-        when(repository.findIncompleteSessions()).thenReturn(List.of(
-                session("legacy-running", false, "running", true, 0),
-                session("legacy-waiting", false, "waiting_human", true, 1),
-                session("legacy-failed", false, "failed", true, 0),
-                session("java-waiting", true, "waiting_human", true, 1),
-                session("unrecoverable", false, "failed", false, 0)));
+        when(repository.findIncompleteSessions())
+                .thenReturn(
+                        List.of(
+                                session("legacy-running", false, "running", true, 0),
+                                session("legacy-waiting", false, "waiting_human", true, 1),
+                                session("legacy-failed", false, "failed", true, 0),
+                                session("java-waiting", true, "waiting_human", true, 1),
+                                session("unrecoverable", false, "failed", false, 0)));
 
         assertThatThrownBy(service::requireSessionCreationAllowed)
                 .isInstanceOf(ApiRequestException.class)

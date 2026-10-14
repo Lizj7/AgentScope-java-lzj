@@ -3,8 +3,9 @@ spring:
     name: agentscope-platform-java
   config:
     import:
-      - optional:file:.env[.properties]
-      - optional:file:.env.local[.properties]
+      - classpath:bootstrap.yml
+  profiles:
+    default: dev
   datasource:
     url: jdbc:mysql://${TIDB_HOST:127.0.0.1}:${TIDB_PORT:4000}/${TIDB_DATABASE:agentscope_platform}?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&useSSL=false&allowPublicKeyRetrieval=true
     username: ${TIDB_USER:agentscope_app}
@@ -49,6 +50,8 @@ skill-storage:
   bucket: ${RUSTFS_BUCKET:agentscope-skills}
 
 platform:
+  data-api:
+    token: ${PLATFORM_DATA_API_TOKEN:}
   database-name: ${TIDB_DATABASE:agentscope_platform}
   llm-api-key: ${LLM_API_KEY:}
   llm-base-url: ${LLM_BASE_URL:}
@@ -72,3 +75,13 @@ platform:
   cutover-legacy-routing-verified: ${PLATFORM_CUTOVER_LEGACY_ROUTING_VERIFIED:false}
   cutover-security-verified: ${PLATFORM_CUTOVER_SECURITY_VERIFIED:false}
   legacy-worker-enabled: ${PLATFORM_LEGACY_WORKER_ENABLED:false}
+
+mybatis-plus:
+  mapper-locations: classpath*:/mapper/**/*.xml
+  configuration:
+    map-underscore-to-camel-case: false
+    log-impl: org.apache.ibatis.logging.slf4j.Slf4jImpl
+  global-config:
+    banner: false
+    db-config:
+      id-type: input

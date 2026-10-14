@@ -7,17 +7,19 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.agentscope.platform.config.PlatformProperties;
-import com.agentscope.platform.persistence.RuntimeJournalService;
 import com.agentscope.platform.runtime.RuntimeModels.RuntimeCheckpoint;
 import com.agentscope.platform.runtime.RuntimeModels.RuntimeResult;
+import com.agentscope.platform.service.RuntimeJournalService;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import java.time.Duration;
-import java.util.List;
-import java.util.concurrent.ScheduledFuture;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.scheduling.TaskScheduler;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.ScheduledFuture;
 
 class SessionExecutionCoordinatorTest {
 
@@ -37,23 +39,25 @@ class SessionExecutionCoordinatorTest {
         properties.setRuntimeLeaseSeconds(90);
         when(scheduler.scheduleAtFixedRate(any(Runnable.class), any(Duration.class)))
                 .thenReturn(mock(ScheduledFuture.class));
-        coordinator = new SessionExecutionCoordinator(
-                executor, scheduler, runtime, journalService, properties);
+        coordinator =
+                new SessionExecutionCoordinator(
+                        executor, scheduler, runtime, journalService, properties);
     }
 
     @Test
     void shouldExecuteOnlyAfterDatabaseClaimSucceeds() {
         RuntimeCheckpoint checkpoint = checkpoint();
         var objectMapper = new ObjectMapper();
-        RuntimeResult result = new RuntimeResult(
-                "succeeded",
-                "done",
-                objectMapper.createObjectNode(),
-                objectMapper.createObjectNode(),
-                "complete",
-                null,
-                null,
-                List.of());
+        RuntimeResult result =
+                new RuntimeResult(
+                        "succeeded",
+                        "done",
+                        objectMapper.createObjectNode(),
+                        objectMapper.createObjectNode(),
+                        "complete",
+                        null,
+                        null,
+                        List.of());
         when(journalService.claimExecution(checkpoint)).thenReturn(true);
         when(runtime.execute(checkpoint)).thenReturn(result);
 

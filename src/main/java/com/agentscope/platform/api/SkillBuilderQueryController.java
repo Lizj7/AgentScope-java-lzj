@@ -1,43 +1,45 @@
 package com.agentscope.platform.api;
 
-import com.agentscope.platform.api.dto.SkillBuilderRequests.SkillBuilderAssetRequest;
-import com.agentscope.platform.api.dto.SkillBuilderRequests.SkillBuilderCreateRequest;
-import com.agentscope.platform.api.dto.SkillBuilderRequests.SkillBuilderDraftRequest;
-import com.agentscope.platform.api.dto.SkillBuilderRequests.SkillBuilderMessageRequest;
-import com.agentscope.platform.api.dto.SkillBuilderRequests.SkillBuilderPublishRequest;
-import com.agentscope.platform.api.dto.SkillBuilderViews.SkillBuilderAssetView;
-import com.agentscope.platform.api.dto.SkillBuilderViews.SkillBuilderSessionView;
-import com.agentscope.platform.api.dto.SkillViews.SkillView;
-import com.agentscope.platform.application.PlatformQueryService;
-import com.agentscope.platform.application.SkillBuilderCommandService;
+
+
+
+import com.agentscope.platform.dto.SkillBuilderRequests.SkillBuilderAssetRequest;
+import com.agentscope.platform.dto.SkillBuilderRequests.SkillBuilderCreateRequest;
+import com.agentscope.platform.dto.SkillBuilderRequests.SkillBuilderDraftRequest;
+import com.agentscope.platform.dto.SkillBuilderRequests.SkillBuilderMessageRequest;
+import com.agentscope.platform.dto.SkillBuilderRequests.SkillBuilderPublishRequest;
+import com.agentscope.platform.dto.SkillBuilderViews.SkillBuilderAssetView;
+import com.agentscope.platform.dto.SkillBuilderViews.SkillBuilderSessionView;
+import com.agentscope.platform.dto.SkillViews.SkillView;
+import com.agentscope.platform.service.PlatformQueryService;
+import com.agentscope.platform.service.SkillBuilderCommandService;
+
 import jakarta.validation.Valid;
-import java.util.List;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
-import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
+
+/** SkillBuilderQueryController 接口控制器，接收请求并委托业务服务。 */
 @RestController
 @RequestMapping("/api/v1/skill-builder/sessions")
+@lombok.RequiredArgsConstructor
 public class SkillBuilderQueryController {
 
     private final PlatformQueryService queryService;
 
     private final SkillBuilderCommandService commandService;
 
-    public SkillBuilderQueryController(
-            PlatformQueryService queryService,
-            SkillBuilderCommandService commandService) {
-        this.queryService = queryService;
-        this.commandService = commandService;
-    }
-
+    /** 创建业务对象并返回处理结果。 */
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public SkillBuilderSessionView createSession(
@@ -45,16 +47,19 @@ public class SkillBuilderQueryController {
         return commandService.createSession(request);
     }
 
+    /** 处理 listSessions 对应的业务逻辑。 */
     @GetMapping
     public List<SkillBuilderSessionView> listSessions() {
         return queryService.listSkillBuilderSessions();
     }
 
+    /** 读取当前对象的配置或业务属性。 */
     @GetMapping("/{sessionId}")
     public SkillBuilderSessionView getSession(@PathVariable String sessionId) {
         return queryService.getSkillBuilderSession(sessionId);
     }
 
+    /** 处理 sendMessage 对应的业务逻辑。 */
     @PostMapping("/{sessionId}/messages")
     public SkillBuilderSessionView sendMessage(
             @PathVariable String sessionId,
@@ -62,29 +67,29 @@ public class SkillBuilderQueryController {
         return commandService.sendMessage(sessionId, request);
     }
 
+    /** 更新目标记录的业务状态。 */
     @PutMapping("/{sessionId}/draft")
     public SkillBuilderSessionView updateDraft(
-            @PathVariable String sessionId,
-            @Valid @RequestBody SkillBuilderDraftRequest request) {
+            @PathVariable String sessionId, @Valid @RequestBody SkillBuilderDraftRequest request) {
         return commandService.updateDraft(sessionId, request);
     }
 
+    /** 处理 addAsset 对应的业务逻辑。 */
     @PostMapping(value = "/{sessionId}/assets", consumes = "application/json")
     @ResponseStatus(HttpStatus.CREATED)
     public SkillBuilderAssetView addAsset(
-            @PathVariable String sessionId,
-            @Valid @RequestBody SkillBuilderAssetRequest request) {
+            @PathVariable String sessionId, @Valid @RequestBody SkillBuilderAssetRequest request) {
         return commandService.addAsset(sessionId, request);
     }
 
+    /** 按业务约束删除目标资源。 */
     @DeleteMapping("/{sessionId}/assets/{assetId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void deleteAsset(
-            @PathVariable String sessionId,
-            @PathVariable String assetId) {
+    public void deleteAsset(@PathVariable String sessionId, @PathVariable String assetId) {
         commandService.deleteAsset(sessionId, assetId);
     }
 
+    /** 处理 publish 对应的业务逻辑。 */
     @PostMapping("/{sessionId}/publish")
     public SkillView publish(
             @PathVariable String sessionId,

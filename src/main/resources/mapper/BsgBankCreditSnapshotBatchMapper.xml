@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentscope.platform.persistence.mapper.BsgBankCreditSnapshotBatchMapper">
+    <resultMap id="findBatchesResult" type="com.agentscope.platform.persistence.entity.BsgBankCreditSnapshotBatchEntity" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="bank_code" property="bankCode"/>
+        <result column="as_of_date" property="asOfDate"/>
+        <result column="batch_status" property="batchStatus"/>
+        <result column="customer_data_complete" property="customerDataComplete"/>
+        <result column="credit_data_complete" property="creditDataComplete"/>
+        <result column="source_system" property="sourceSystem"/>
+        <result column="source_ref" property="sourceRef"/>
+        <result column="synced_at" property="syncedAt"/>
+        <result column="simulated" property="simulated"/>
+    </resultMap>
+
+    <select id="findBatches" resultMap="findBatchesResult">
+        SELECT id, bank_code, as_of_date, batch_status, customer_data_complete, credit_data_complete,
+               source_system, source_ref, synced_at, simulated
+        FROM bsg_bank_credit_snapshot_batch WHERE bank_code = #{bank} AND as_of_date = #{date}
+    </select>
+
+</mapper>

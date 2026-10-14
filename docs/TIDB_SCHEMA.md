@@ -2,7 +2,7 @@
 
 当前数据库使用 25 张表，表名按 `bsg_`（业务事实）、`pmg_`（配置）、`jng_`（运行流水）分组。
 完整字段、类型、默认值、中文注释、索引和外键以 [tidb_schema.sql](../scripts/sql/tidb_schema.sql) 为准。
-数据库为独立 TiDB 数据库 `agentscope_platform`，应用通过 Spring JDBC 显式 SQL 和事务读写。
+数据库为独立 TiDB 数据库 `agentscope_platform`，应用通过 MyBatis-Plus XML Mapper 和 Spring 事务读写。
 
 ## 当前表清单
 
@@ -40,6 +40,10 @@
 
 - SKILL 正文和附件按不可变版本保存；Agent 绑定版本 UUID，已有任务保存固定配置和资源快照。
 - `pmg_skill_mcp_requirement` 为 SKILL 身份级依赖；运行任务的 MCP 权限来自固定绑定与工具白名单。
+- MCP 双服务部署复用现有 `pmg_mcp_server` 的 transport/url/header 变量引用字段，配置切换无 DDL。
+  数据库访问由平台内部数据 API 统一提供，MCP 服务无数据库连接；Agent/SKILL 绑定继续引用原 MCP UUID，
+  完整历史任务连接快照保留；切换和回退见
+  [双服务部署](MCP_HTTP_DEPLOYMENT.md)。
 - 一个 `jng_agent_session` 可对应多次 `jng_agent_run`；消息、阶段结果及人工交互按任务关联，事件按 Run 排序。
 - `jng_chat_message.conversation_id` 引用 `jng_chat_conversation`，删除级联；`task_session_id` 可空，引用 `jng_agent_session`，删除限制；`agent_id` 当前没有数据库外键。
 - 聊天消息在会话内保证 sequence_no 唯一，以及 request_id/role 组合唯一；user/assistant 各最多保存一条同请求消息。

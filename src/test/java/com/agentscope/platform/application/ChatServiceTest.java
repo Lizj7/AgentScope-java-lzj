@@ -7,17 +7,32 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-import com.agentscope.platform.api.ApiRequestException;
-import com.agentscope.platform.api.dto.ChatDtos.ChatMessageRequest;
-import com.agentscope.platform.api.dto.ChatDtos.ConversationView;
-import com.agentscope.platform.api.dto.SessionViews.AgentSessionView;
-import com.agentscope.platform.api.dto.SessionViews.AgentStageResultView;
 import com.agentscope.platform.chat.ChatContextAssembler;
 import com.agentscope.platform.chat.ChatModel;
+import com.agentscope.platform.common.exception.ApiRequestException;
 import com.agentscope.platform.config.PlatformProperties;
-import com.agentscope.platform.persistence.ChatRepository;
-import com.agentscope.platform.persistence.SessionQueryRepository;
+import com.agentscope.platform.dto.ChatDtos.ChatMessageRequest;
+import com.agentscope.platform.dto.ChatDtos.ConversationView;
+import com.agentscope.platform.dto.SessionViews.AgentSessionView;
+import com.agentscope.platform.dto.SessionViews.AgentStageResultView;
+import com.agentscope.platform.persistence.mapper.JngChatConversationMapper;
+import com.agentscope.platform.persistence.mapper.JngChatMessageMapper;
+import com.agentscope.platform.persistence.repository.ChatRepository;
+import com.agentscope.platform.persistence.repository.SessionQueryRepository;
+import com.agentscope.platform.service.ChatService;
+import com.agentscope.platform.service.ModelCatalogService;
+import com.agentscope.platform.service.RuntimeCommandService;
+import com.agentscope.platform.support.MybatisTestSupport;
+
 import io.agentscope.core.message.Msg;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -26,13 +41,6 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
-import org.springframework.jdbc.datasource.DataSourceTransactionManager;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 class ChatServiceTest {
 
@@ -46,16 +54,21 @@ class ChatServiceTest {
 
     @BeforeEach
     void setup() {
-        DriverManagerDataSource dataSource = new DriverManagerDataSource(
-                "jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", "");
+        DriverManagerDataSource dataSource =
+                new DriverManagerDataSource(
+                        "jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1",
+                        "sa",
+                        "");
         jdbc = new JdbcTemplate(dataSource);
-        jdbc.execute("""
+        jdbc.execute(
+                """
                 CREATE TABLE jng_chat_conversation (
                     id VARCHAR(36) PRIMARY KEY, title VARCHAR(300), model_name VARCHAR(128), summary_text CLOB,
                     summary_through INT DEFAULT 0, active_request_id VARCHAR(36), active_since TIMESTAMP,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)
                 """);
-        jdbc.execute("""
+        jdbc.execute(
+                """
                 CREATE TABLE jng_chat_message (
                     id VARCHAR(36) PRIMARY KEY, conversation_id VARCHAR(36), sequence_no INT, role VARCHAR(20),
                     content CLOB, request_id VARCHAR(36), agent_id VARCHAR(36), task_session_id VARCHAR(36),
@@ -64,21 +77,34 @@ class ChatServiceTest {
                     UNIQUE(conversation_id, sequence_no), UNIQUE(conversation_id, request_id, role),
                     FOREIGN KEY(conversation_id) REFERENCES jng_chat_conversation(id))
                 """);
-        repository = new ChatRepository(new NamedParameterJdbcTemplate(dataSource));
+        repository =
+                new ChatRepository(
+                        MybatisTestSupport.mapper(JngChatConversationMapper.class, dataSource),
+                        MybatisTestSupport.mapper(JngChatMessageMapper.class, dataSource));
         runtime = mock(RuntimeCommandService.class);
         sessions = mock(SessionQueryRepository.class);
         properties = new PlatformProperties();
         properties.setLlmModel("test-model");
         calls = new ArrayList<>();
-        service = service((name, history) -> {
-            calls.add(history);
-            return "记住了：" + history.get(history.size() - 1).getTextContent();
-        });
+        service =
+                service(
+                        (name, history) -> {
+                            calls.add(history);
+                            return "记住了：" + history.get(history.size() - 1).getTextContent();
+                        });
     }
 
     private ChatService service(ChatModel model) {
-        return new ChatService(repository, sessions, runtime, new ModelCatalogService(properties), model,
-                new ChatContextAssembler(model), new DataSourceTransactionManager(jdbc.getDataSource()), Runnable::run);
+        return new ChatService(
+                repository,
+                sessions,
+                runtime,
+                new ModelCatalogService(properties),
+                model,
+                new ChatContextAssembler(model),
+                new org.springframework.transaction.support.TransactionTemplate(
+                        new DataSourceTransactionManager(jdbc.getDataSource())),
+                Runnable::run);
     }
 
     @Test
@@ -86,10 +112,13 @@ class ChatServiceTest {
         String id = service.create(null).id();
         ChatMessageRequest first = request("我叫小李", null);
         service.send(id, first);
-        ChatService reopened = service((name, history) -> {
-            assertThat(history.stream().map(Msg::getTextContent)).contains("我叫小李", "记住了：我叫小李", "我叫什么？");
-            return "小李";
-        });
+        ChatService reopened =
+                service(
+                        (name, history) -> {
+                            assertThat(history.stream().map(Msg::getTextContent))
+                                    .contains("我叫小李", "记住了：我叫小李", "我叫什么？");
+                            return "小李";
+                        });
         ConversationView response = reopened.send(id, request("我叫什么？", null));
         assertThat(response.messages()).hasSize(4);
         assertThat(response.messages().get(3).content()).isEqualTo("小李");
@@ -104,8 +133,12 @@ class ChatServiceTest {
         service.send(id, request);
         assertThat(service.send(id, request).messages()).hasSize(2);
         assertThat(calls).hasSize(1);
-        assertThatThrownBy(() -> service.send(id,
-                new ChatMessageRequest(request.requestId(), "different", null, null)))
+        assertThatThrownBy(
+                        () ->
+                                service.send(
+                                        id,
+                                        new ChatMessageRequest(
+                                                request.requestId(), "different", null, null)))
                 .isInstanceOf(ApiRequestException.class);
     }
 
@@ -113,7 +146,11 @@ class ChatServiceTest {
     void failedGenerationCanRetryWithoutDuplicatingTheUserMessage() {
         String id = service.create(null).id();
         ChatMessageRequest request = request("hello", null);
-        ChatService failing = service((name, history) -> { throw new IllegalStateException("provider unavailable"); });
+        ChatService failing =
+                service(
+                        (name, history) -> {
+                            throw new IllegalStateException("provider unavailable");
+                        });
         assertThat(failing.send(id, request).messages().get(0).status()).isEqualTo("failed");
         assertThat(service.send(id, request).messages()).hasSize(2);
         assertThat(service.get(id).status()).isEqualTo("idle");
@@ -123,10 +160,18 @@ class ChatServiceTest {
     @Test
     void modelValidationAndAgentCreationFailureDoNotLeavePartialTurns() {
         String id = service.create(null).id();
-        assertThatThrownBy(() -> service.send(id,
-                new ChatMessageRequest(UUID.randomUUID().toString(), "hello", null, "unavailable")))
+        assertThatThrownBy(
+                        () ->
+                                service.send(
+                                        id,
+                                        new ChatMessageRequest(
+                                                UUID.randomUUID().toString(),
+                                                "hello",
+                                                null,
+                                                "unavailable")))
                 .isInstanceOf(ApiRequestException.class);
-        when(runtime.createSession(any())).thenThrow(new ApiRequestException(HttpStatus.CONFLICT, "cutover blocked"));
+        when(runtime.createSession(any()))
+                .thenThrow(new ApiRequestException(HttpStatus.CONFLICT, "cutover blocked"));
         assertThatThrownBy(() -> service.send(id, request("analyze", "agent")))
                 .isInstanceOf(ApiRequestException.class);
         assertThat(service.get(id).messages()).isEmpty();
@@ -154,17 +199,19 @@ class ChatServiceTest {
         String id = service.create(null).id();
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        ChatService slow = service((name, history) -> {
-            entered.countDown();
-            try {
-                if (!release.await(5, TimeUnit.SECONDS)) {
-                    throw new IllegalStateException("timeout");
-                }
-            } catch (InterruptedException exception) {
-                throw new IllegalStateException(exception);
-            }
-            return "done";
-        });
+        ChatService slow =
+                service(
+                        (name, history) -> {
+                            entered.countDown();
+                            try {
+                                if (!release.await(5, TimeUnit.SECONDS)) {
+                                    throw new IllegalStateException("timeout");
+                                }
+                            } catch (InterruptedException exception) {
+                                throw new IllegalStateException(exception);
+                            }
+                            return "done";
+                        });
         var executor = Executors.newSingleThreadExecutor();
         ChatMessageRequest first = request("first", null);
         try {
@@ -185,15 +232,28 @@ class ChatServiceTest {
     void expiredTurnBecomesRetryableAndCannotOverwriteANewerTurn() {
         String id = service.create(null).id();
         ChatMessageRequest old = request("old", null);
-        var transaction = new org.springframework.transaction.support.TransactionTemplate(
-                new DataSourceTransactionManager(jdbc.getDataSource()));
+        var transaction =
+                new org.springframework.transaction.support.TransactionTemplate(
+                        new DataSourceTransactionManager(jdbc.getDataSource()));
         transaction.executeWithoutResult(status -> repository.begin(id, old, "test-model", false));
-        jdbc.update("UPDATE jng_chat_conversation SET active_since = ? WHERE id = ?",
-                LocalDateTime.now(java.time.ZoneOffset.UTC).minusMinutes(6), id);
+        jdbc.update(
+                "UPDATE jng_chat_conversation SET active_since = ? WHERE id = ?",
+                LocalDateTime.now(java.time.ZoneOffset.UTC).minusMinutes(6),
+                id);
         assertThat(service.get(id).messages().get(0).status()).isEqualTo("failed");
         service.send(id, request("new", null));
-        assertThatThrownBy(() -> transaction.executeWithoutResult(status ->
-                repository.finish(id, old, "test-model", "stale", "", 0, null)))
+        assertThatThrownBy(
+                        () ->
+                                transaction.executeWithoutResult(
+                                        status ->
+                                                repository.finish(
+                                                        id,
+                                                        old,
+                                                        "test-model",
+                                                        "stale",
+                                                        "",
+                                                        0,
+                                                        null)))
                 .isInstanceOf(ApiRequestException.class);
         assertThat(service.get(id).messages()).hasSize(3);
     }
@@ -202,22 +262,28 @@ class ChatServiceTest {
     void streamingPersistsPartialBeforeCompletionAndRetainsItAfterProviderFailure() {
         String id = service.create(null).id();
         ChatMessageRequest request = request("流式问题", null);
-        ChatService streaming = service(new ChatModel() {
-            @Override
-            public String generate(String name, List<Msg> history) {
-                return "unused";
-            }
+        ChatService streaming =
+                service(
+                        new ChatModel() {
+                            @Override
+                            public String generate(String name, List<Msg> history) {
+                                return "unused";
+                            }
 
-            @Override
-            public String stream(String name, List<Msg> history, java.util.function.Consumer<String> delta) {
-                delta.accept("已经生成的部分回复");
-                ConversationView saved = service.get(id);
-                assertThat(saved.status()).isEqualTo("running");
-                assertThat(saved.messages().get(1).content()).isEqualTo("已经生成的部分回复");
-                assertThat(saved.messages().get(1).status()).isEqualTo("pending");
-                throw new IllegalStateException("provider disconnected");
-            }
-        });
+                            @Override
+                            public String stream(
+                                    String name,
+                                    List<Msg> history,
+                                    java.util.function.Consumer<String> delta) {
+                                delta.accept("已经生成的部分回复");
+                                ConversationView saved = service.get(id);
+                                assertThat(saved.status()).isEqualTo("running");
+                                assertThat(saved.messages().get(1).content())
+                                        .isEqualTo("已经生成的部分回复");
+                                assertThat(saved.messages().get(1).status()).isEqualTo("pending");
+                                throw new IllegalStateException("provider disconnected");
+                            }
+                        });
         List<String> deltas = new ArrayList<>();
         ConversationView failed = streaming.complete(streaming.prepare(id, request), deltas::add);
         assertThat(deltas).containsExactly("已经生成的部分回复");
@@ -235,9 +301,35 @@ class ChatServiceTest {
     }
 
     private AgentSessionView task(String status) {
-        var report = new AgentStageResultView("report", "run", 1, "report_generation", "报告", "succeeded",
-                "summary", "完整报告：风险较低", null, null);
-        return new AgentSessionView("task", "agent", "分析", status, null, "news", "简短完成回复",
-                null, null, null, null, null, null, List.of(), List.of(report), List.of(), "test-model");
+        var report =
+                new AgentStageResultView(
+                        "report",
+                        "run",
+                        1,
+                        "report_generation",
+                        "报告",
+                        "succeeded",
+                        "summary",
+                        "完整报告：风险较低",
+                        null,
+                        null);
+        return new AgentSessionView(
+                "task",
+                "agent",
+                "分析",
+                status,
+                null,
+                "news",
+                "简短完成回复",
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                List.of(),
+                List.of(report),
+                List.of(),
+                "test-model");
     }
 }

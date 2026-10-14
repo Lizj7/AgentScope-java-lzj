@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentscope.platform.persistence.mapper.BsgBankCustomerMapper">
+    <resultMap id="findCustomersResult" type="com.agentscope.platform.persistence.entity.BsgBankCustomerEntity" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="bank_customer_id" property="bankCustomerId"/>
+        <result column="entity_code" property="entityCode"/>
+        <result column="customer_name" property="customerName"/>
+        <result column="source_system" property="sourceSystem"/>
+        <result column="source_ref" property="sourceRef"/>
+        <result column="simulated" property="simulated"/>
+        <result column="industry_code" property="industryCode"/>
+        <result column="industry_name" property="industryName"/>
+        <result column="region_name" property="regionName"/>
+        <result column="customer_size" property="customerSize"/>
+        <result column="credit_rating" property="creditRating"/>
+    </resultMap>
+
+    <select id="findCustomers" resultMap="findCustomersResult">
+        SELECT id, bank_customer_id, entity_code, customer_name, source_system, source_ref, simulated,
+               industry_code, industry_name, region_name, customer_size, credit_rating
+        FROM bsg_bank_customer
+        WHERE bank_code = #{bank} AND entity_code IN <foreach collection="entities" item="item" open="(" separator="," close=")">#{item}</foreach> AND customer_status = 'active'
+          AND valid_from &lt;= #{date} AND (valid_to IS NULL OR valid_to &gt; #{date})
+        ORDER BY entity_code, bank_customer_id, id
+    </select>
+
+</mapper>

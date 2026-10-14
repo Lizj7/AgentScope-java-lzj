@@ -7,8 +7,15 @@
 
 - 后端：Java 17、Spring Boot 3.5.6、AgentScope Java 2.0.3；源码在 `src/main/java`，测试在 `src/test/java`。
 - 前端：Vue 3、JavaScript、Vite、Pinia；源码在 `web/src`，浏览器测试在 `web/e2e`。
-- 数据库：复用现有独立 TiDB 数据库 `agentscope_platform`，使用 Spring JDBC 显式 SQL 和事务。
+- 数据库：复用现有独立 TiDB 数据库 `agentscope_platform`，使用 MyBatis-Plus XML Mapper 和 Spring 事务。
 - 不添加启动时自动建库、建表或迁移；不启用 Hibernate/JPA DDL、Flyway 或 Liquibase。
+
+## 后端分层与可维护性
+
+- SQL 和结果映射集中在 `src/main/resources/mapper`，禁止 Java 内 SQL 与 JDBC ResultSet 映射。
+- DTO、Service、Repository、Mapper、Entity 和查询投影按包隔离；统一异常和中文消息分别在 `common.exception`、`common.constant`。
+- 生产类和方法维护注释，关键逻辑添加代码注释；日志使用 SLF4J，依赖通过 `@RequiredArgsConstructor` 注入。
+- 平台与独立 MCP 均提供 dev、sit、uat、prd-st、prd-lp 配置，bootstrap 通过 application 显式导入。
 
 ## 数据库表名与迁移
 

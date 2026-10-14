@@ -3,11 +3,13 @@ package com.agentscope.platform.mcp.exposure;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 
+/** RiskExposureModels 类型，封装当前模块的数据与行为。 */
 public final class RiskExposureModels {
 
-    private RiskExposureModels() {
-    }
+    /** 创建业务对象并返回处理结果。 */
+    private RiskExposureModels() {}
 
+    /** RiskExposure 类型，封装当前模块的数据与行为。 */
     public record RiskExposure(
             String id,
             String ownerCustomerCode,
@@ -30,6 +32,5 @@ public final class RiskExposureModels {
             String evidenceSource,
             String evidenceRef,
             LocalDate asOfDate,
-            boolean simulated) {
-    }
+            boolean simulated) {}
 }

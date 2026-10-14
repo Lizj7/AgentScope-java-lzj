@@ -1,0 +1,196 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentscope.platform.persistence.mapper.JngAgentSessionMapper">
+    <resultMap id="findIncompleteSessionsResult" type="com.agentscope.platform.persistence.projection.IncompleteSessionProjection" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="status" property="status"/>
+        <result column="current_stage" property="currentStage"/>
+        <result column="updated_at" property="updatedAt"/>
+        <result column="runtime_name" property="runtimeName"/>
+        <result column="checkpoint_available" property="checkpointAvailable"/>
+        <result column="pending_interactions" property="pendingInteractions"/>
+    </resultMap>
+
+    <resultMap id="findPinnedSkillsResult" type="com.agentscope.platform.persistence.entity.JngAgentSessionEntity" autoMapping="false">
+        <result column="agent_id" property="agentId"/>
+        <result column="binding_snapshot_json" property="bindingSnapshotJson"/>
+    </resultMap>
+
+    <resultMap id="lockSessionResult" type="com.agentscope.platform.persistence.entity.JngAgentSessionEntity" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="agent_id" property="agentId"/>
+        <result column="status" property="status"/>
+        <result column="current_stage" property="currentStage"/>
+        <result column="input_text" property="inputText"/>
+        <result column="state_json" property="stateJson"/>
+        <result column="workflow_spec_json" property="workflowSpecJson"/>
+        <result column="workflow_state_json" property="workflowStateJson"/>
+        <result column="binding_snapshot_json" property="bindingSnapshotJson"/>
+    </resultMap>
+
+    <resultMap id="findRecentResult" type="com.agentscope.platform.persistence.projection.AgentSessionSummaryProjection" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="agent_id" property="agentId"/>
+        <result column="title" property="title"/>
+        <result column="status" property="status"/>
+        <result column="current_stage" property="currentStage"/>
+        <result column="input_text" property="inputText"/>
+        <result column="output_text" property="outputText"/>
+        <result column="started_at" property="startedAt"/>
+        <result column="finished_at" property="finishedAt"/>
+        <result column="created_at" property="createdAt"/>
+        <result column="updated_at" property="updatedAt"/>
+        <result column="model_name" property="modelName"/>
+    </resultMap>
+
+    <resultMap id="findByIdResult" type="com.agentscope.platform.persistence.projection.AgentSessionSummaryProjection" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="agent_id" property="agentId"/>
+        <result column="title" property="title"/>
+        <result column="status" property="status"/>
+        <result column="current_stage" property="currentStage"/>
+        <result column="input_text" property="inputText"/>
+        <result column="output_text" property="outputText"/>
+        <result column="started_at" property="startedAt"/>
+        <result column="finished_at" property="finishedAt"/>
+        <result column="created_at" property="createdAt"/>
+        <result column="updated_at" property="updatedAt"/>
+        <result column="model_name" property="modelName"/>
+    </resultMap>
+
+    <select id="findIncompleteSessions" resultMap="findIncompleteSessionsResult">
+        SELECT session.id, session.status, session.current_stage, session.updated_at,
+               JSON_UNQUOTE(JSON_EXTRACT(session.state_json, '$.runtime')) AS runtime_name,
+               CASE WHEN session.state_json IS NOT NULL
+                          AND session.workflow_spec_json IS NOT NULL
+                          AND session.workflow_state_json IS NOT NULL
+                    THEN 1 ELSE 0 END AS checkpoint_available,
+               (SELECT COUNT(*)
+                FROM jng_human_interaction interaction
+                WHERE interaction.session_id = session.id
+                  AND interaction.status = 'pending') AS pending_interactions
+        FROM jng_agent_session session
+        WHERE session.status IN ('running', 'waiting_human', 'failed')
+        ORDER BY session.created_at, session.id
+    </select>
+
+    <select id="findPinnedSkills" resultMap="findPinnedSkillsResult">
+        SELECT agent_id, binding_snapshot_json
+        FROM jng_agent_session
+        WHERE id = #{id}
+    </select>
+
+    <update id="renewSessionLease">
+        UPDATE jng_agent_session
+        SET updated_at = CURRENT_TIMESTAMP
+        WHERE id = #{sessionId} AND status = 'running'
+    </update>
+
+    <update id="updateStage">
+        UPDATE jng_agent_session
+        SET current_stage = #{currentStage}, state_json = #{stateJson},
+            workflow_state_json = #{workflowState}, updated_at = CURRENT_TIMESTAMP
+        WHERE id = #{id}
+    </update>
+
+    <update id="markInteractionApplied">
+        UPDATE jng_agent_session
+        SET current_stage = #{currentStage}, state_json = #{stateJson},
+            workflow_state_json = #{workflowState}, updated_at = CURRENT_TIMESTAMP
+        WHERE id = #{id}
+    </update>
+
+    <update id="finishSession">
+        UPDATE jng_agent_session
+        SET status = #{status}, current_stage = #{currentStage}, output_text = #{output},
+            state_json = #{stateJson}, workflow_state_json = #{workflowState},
+            finished_at = #{finishedAt}, updated_at = CURRENT_TIMESTAMP
+        WHERE id = #{id}
+    </update>
+
+    <update id="failSession">
+        UPDATE jng_agent_session
+        SET status = 'failed', finished_at = #{finishedAt},
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = #{id}
+    </update>
+
+    <update id="saveHumanState">
+        UPDATE jng_agent_session
+        SET status = 'waiting_human', state_json = #{stateJson},
+            workflow_state_json = #{workflowState}, finished_at = NULL,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = #{id}
+    </update>
+
+    <update id="saveHumanSession">
+        UPDATE jng_agent_session
+        SET current_stage = #{currentStage}
+        WHERE id = #{id}
+    </update>
+
+    <select id="lockSessionId" resultType="java.lang.String">
+        SELECT id FROM jng_agent_session WHERE id = #{id} FOR UPDATE
+    </select>
+
+    <update id="failExpiredSessions">
+        UPDATE jng_agent_session
+        SET status = 'failed', finished_at = CURRENT_TIMESTAMP,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE status = 'running'
+          AND JSON_UNQUOTE(JSON_EXTRACT(state_json, '$.runtime')) = 'agentscope-java'
+          AND updated_at &lt; TIMESTAMPADD(SECOND, -#{leaseSeconds}, CURRENT_TIMESTAMP)
+    </update>
+
+    <insert id="insertSession">
+        INSERT INTO jng_agent_session (
+            id, agent_id, title, status, input_text, state_json,
+            workflow_spec_json, workflow_state_json, binding_snapshot_json, started_at
+        ) VALUES (
+            #{id}, #{agentId}, #{title}, 'running', #{inputText}, #{stateJson},
+            #{workflowSpec}, #{workflowState}, #{bindingSnapshot}, #{startedAt}
+        )
+    </insert>
+
+    <select id="lockSession" resultMap="lockSessionResult">
+        SELECT id, agent_id, status, current_stage, input_text, state_json,
+               workflow_spec_json, workflow_state_json, binding_snapshot_json
+        FROM jng_agent_session
+        WHERE id = #{id}
+        FOR UPDATE
+    </select>
+
+    <update id="markSessionRunning">
+        UPDATE jng_agent_session
+        SET status = 'running', finished_at = NULL, updated_at = CURRENT_TIMESTAMP
+        WHERE id = #{id}
+    </update>
+
+    <update id="resumeRun">
+        UPDATE jng_agent_session
+        SET status = 'running', workflow_state_json = #{workflowState},
+            finished_at = NULL, updated_at = CURRENT_TIMESTAMP
+        WHERE id = #{id}
+    </update>
+
+    <select id="findRecent" resultMap="findRecentResult">
+        SELECT id, agent_id, title, status, current_stage, input_text, output_text,
+               started_at, finished_at, created_at, updated_at,
+               (SELECT r.model_name FROM jng_agent_run r WHERE r.session_id = jng_agent_session.id
+                ORDER BY r.created_at DESC, r.id DESC LIMIT 1) AS model_name
+        FROM jng_agent_session
+        ORDER BY created_at DESC
+        LIMIT 100
+    </select>
+
+    <select id="findById" resultMap="findByIdResult">
+        SELECT id, agent_id, title, status, current_stage, input_text, output_text,
+               started_at, finished_at, created_at, updated_at,
+               (SELECT r.model_name FROM jng_agent_run r WHERE r.session_id = jng_agent_session.id
+                ORDER BY r.created_at DESC, r.id DESC LIMIT 1) AS model_name
+        FROM jng_agent_session
+        WHERE id = #{id}
+    </select>
+
+</mapper>

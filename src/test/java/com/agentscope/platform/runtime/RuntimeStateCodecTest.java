@@ -3,9 +3,11 @@ package com.agentscope.platform.runtime;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.agentscope.platform.domain.CutoverMode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import io.agentscope.core.state.AgentState;
+
 import org.junit.jupiter.api.Test;
 
 class RuntimeStateCodecTest {
@@ -16,11 +18,12 @@ class RuntimeStateCodecTest {
 
     @Test
     void shouldRoundTripJavaAgentState() {
-        AgentState state = AgentState.builder()
-                .userId("platform")
-                .sessionId("session-1")
-                .summary("checkpoint")
-                .build();
+        AgentState state =
+                AgentState.builder()
+                        .userId("platform")
+                        .sessionId("session-1")
+                        .summary("checkpoint")
+                        .build();
 
         AgentState restored = codec.decode(codec.encode(state));
 
@@ -32,28 +35,22 @@ class RuntimeStateCodecTest {
     void shouldRejectLegacyPythonCheckpoint() throws Exception {
         assertThatThrownBy(() -> codec.decode(objectMapper.readTree("{\"context\":[]}")))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("cannot be resumed");
+                .hasMessageContaining("无法恢复");
     }
 
     @Test
     void shouldRejectCheckpointFromAnotherSession() {
-        AgentState state = AgentState.builder()
-                .userId("platform")
-                .sessionId("session-1")
-                .build();
+        AgentState state = AgentState.builder().userId("platform").sessionId("session-1").build();
 
         assertThatThrownBy(() -> codec.decode(codec.encode(state), "session-2"))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("session identity");
+                .hasMessageContaining("会话标识");
     }
 
     @Test
     void shouldPreserveCutoverCohortWhenEncodingRuntimeState() {
         var envelope = codec.emptyEnvelope(CutoverMode.CANARY);
-        AgentState state = AgentState.builder()
-                .userId("platform")
-                .sessionId("session-1")
-                .build();
+        AgentState state = AgentState.builder().userId("platform").sessionId("session-1").build();
 
         var encoded = codec.encode(state, envelope);
 

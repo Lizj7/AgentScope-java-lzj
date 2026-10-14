@@ -32,19 +32,19 @@
 
 本项目提供通用多轮聊天和以 SKILL 为中心的 Agent 工作流。默认入口是聊天；用户显式选择 @ 智能体后，当前消息创建一个完整分析任务，任务报告随后回填聊天，下一轮默认继续普通对话。后端负责配置管理、模型执行、业务工具调用、阶段结果保存、人工确认和故障恢复；前端提供聊天、任务历史及 SKILL、MCP、Agent 配置界面。当前示例业务为银行舆情风险排查，包含企业主体定位、工商关系、业务/资金关系、授信范围筛查和风险报告。
 
-当前开发范式可以概括为：**单体分层服务 + 命令/查询分离 + SKILL 声明流程 + Java 工具和 MCP 提供能力 + 数据库检查点驱动恢复**。
+当前开发范式可以概括为：**分层平台服务 + 独立 MCP HTTP 适配服务 + 命令/查询分离 + SKILL 声明流程 + Java 工具和 MCP 提供能力 + 数据库检查点驱动恢复**。
 
 | 维度 | 当前实现 | 对接手开发的影响 |
 | --- | --- | --- |
 | 工程形态 | 单 Maven 模块、单 Spring Boot HTTP 服务 | 新业务先沿现有 package 扩展；无需先拆微服务或多模块 |
-| 业务入口 | HTTP Controller → application Service → Repository / runtime | Controller 保持轻量；业务校验与事务放在应用服务 |
+| 业务入口 | HTTP Controller → Service → Repository → Mapper/XML / runtime | Controller 保持轻量；业务校验与事务放在应用服务 |
 | 命令/查询 | `*CommandRepository`、`*QueryRepository`，部分查询直接映射 API View | 类似 CQRS 的职责拆分，共用同一数据库；没有独立读库或消息总线 |
 | 通用聊天 | `ChatService → ChatContextAssembler → ChatModel`，历史和摘要存 TiDB | 无需配置 Agent/SKILL/MCP；普通聊天不使用 Harness 或工作流工具 |
 | Agent 编排 | `HarnessAgent` 运行一个主控 SKILL，并按需加载能力 SKILL | 能力 SKILL 是提示词/资源包，并不自动创建子 Agent |
 | 阶段控制 | workflow YAML + `WorkflowGuard` + `UpdateStage` | 改提示词不能绕过 Java 阶段门禁 |
 | 执行模式 | 普通聊天同步/POST SSE；工作流 Session 异步；Run 同步调试 | 聊天完成、任务创建、任务完成是不同事件，必须分别读取状态 |
 | 人工交互 | 外部工具事件 → 检查点 → HTTP respond → 工具结果续跑 | 复用现有人工交互恢复链，避免另做一套暂停逻辑 |
-| 数据访问 | Spring JDBC 显式 SQL、Spring 事务 | 没有 JPA、MyBatis、自动 DDL 或自动迁移框架 |
+| 数据访问 | MyBatis-Plus XML Mapper、Spring 事务 | 没有 JPA、自动 DDL 或自动迁移框架 |
 | 前端 | Vue 3 Composition API、JavaScript、Pinia、Vue Router | 复用 API 客户端、SSE 解析和任务轮询；项目无 TypeScript 编译流程 |
 
 该工程不是严格的六边形架构：`persistence` 会引用 runtime 模型和 API View，`workflow/WorkflowGuard` 会读取 SDK `AgentState`，`workflow` 校验器有 Spring 注解。`domain` 目前仅有少量领域类型和端口。开发规范表达的是职责约束，不能据此假定仓库已经实现全面的领域隔离或自动架构检查。
@@ -66,7 +66,7 @@
 
 ### 1.3 已实现与待实现
 
-已实现：普通多轮聊天及持久化历史/摘要、POST SSE/部分回复保存、request_id 幂等与失败重试、聊天显式 @ 智能体/任务卡片/报告回填，SKILL 不可变版本、附件与 ZIP 导入导出、软删除、Agent/MCP 管理、模型列表和单任务选模、异步工作流、人工审核、失败重试、运行事件与阶段结果、Java 检查点隔离、启动时过期任务扫描、切换 readiness 门禁、三个 Java 业务 stdio MCP。
+已实现：普通多轮聊天及持久化历史/摘要、POST SSE/部分回复保存、request_id 幂等与失败重试、聊天显式 @ 智能体/任务卡片/报告回填，SKILL 不可变版本、附件与 ZIP 导入导出、软删除、Agent/MCP 管理、模型列表和单任务选模、异步工作流、人工审核、失败重试、运行事件与阶段结果、Java 检查点隔离、启动时过期任务扫描、切换 readiness 门禁、独立常驻进程中的三个 Java Streamable HTTP MCP（保留 stdio 兼容入口）。
 
 以下不应作为已有平台能力交付：
 
@@ -89,12 +89,12 @@
 | 位置 | 主要职责 | 首先阅读的文件 |
 | --- | --- | --- |
 | 根目录 | HTTP / stdio MCP 两种启动模式分流 | [`PlatformApplication`](../src/main/java/com/agentscope/platform/PlatformApplication.java) |
-| `api/`、`api/dto/` | 路由、参数校验、请求/响应契约、统一异常 | `SessionQueryController`、`RuntimeRequests`、`SessionViews`、`ApiExceptionHandler` |
-| `application/` | 配置校验、业务事务、运行命令、聊天、Builder、切换门禁 | `PlatformCommandService`、`RuntimeCommandService`、`ChatService`、`SkillBuilderCommandService` |
+| `api/`、`dto/`、`common/exception/` | 路由、参数校验、请求/响应契约、统一异常 | `SessionQueryController`、`RuntimeRequests`、`SessionViews`、`ApiExceptionHandler` |
+| `service/` | 配置校验、业务事务、运行命令、聊天、Builder、切换门禁 | `PlatformCommandService`、`RuntimeCommandService`、`ChatService`、`SkillBuilderCommandService` |
 | `chat/` | 通用对话模型端口、历史/摘要组装、无工具模型适配 | `ChatModel`、`ChatContextAssembler`、`GeneralChatModel` |
 | `config/` | 配置绑定、模型工厂、有限线程池、MVC 异步响应 | `PlatformProperties`、`OpenAIModelFactory`、`RuntimeExecutorConfiguration`、`ChatWebConfiguration` |
 | `domain/` | 少量纯 Java 领域类型和端口 | `CutoverMode`、`port/DatabaseHealthPort` |
-| `persistence/` | 显式 SQL、行锁、JSON 转换、快照读取、运行日志与聊天历史 | `RuntimeConfigurationRepository`、`SessionCommandRepository`、`RuntimeJournalService`、`ChatRepository` |
+| `persistence/`、`resources/mapper/` | 分离 Repository、Mapper、实体、投影与 XML SQL；JSON 转换、行锁与快照 | `RuntimeConfigurationRepository`、`SessionCommandRepository`、`RuntimeJournalService`、`ChatRepository` |
 | `runtime/` | SDK 边界、执行协调、平台工具、人工契约、检查点 | `AgentScopeRuntime`、`SessionExecutionCoordinator`、`HumanInteractionContractService` |
 | `workflow/` | YAML 解析、工作流图校验、阶段推进规则 | `WorkflowManifestValidator`、`WorkflowGuard`、`WorkflowState` |
 | `skillbuilder/` | 模型生成草稿、Markdown 归一化、资源路径、ZIP | `SkillBuilderGenerator`、`AgentScopeSkillBuilderGenerator`、`SkillArchiveCodec` |
@@ -124,7 +124,7 @@
 
 ### 2.3 修改代码时的职责划分
 
-HTTP 层只解析输入、做 Bean Validation 并调用 Service。`application` 负责组合规则、明确事务边界、处理资源状态与冲突。Repository 负责 SQL 和数据库映射。`runtime` 负责 SDK 对象、模型、MCP、状态和平台工具的适配。业务 MCP 按协议工具 → 业务 Service → 业务 Repository 分层。
+HTTP 层只解析输入、做 Bean Validation 并调用 Service。`service` 负责组合规则、明确事务边界、处理资源状态与冲突。Repository 组合类型化查询结果，Mapper/XML 负责 SQL 和数据库映射。`runtime` 负责 SDK 对象、模型、MCP、状态和平台工具的适配。业务 MCP 按协议工具 → HTTP 数据适配器 → 平台内部数据 API → 业务 Service/Repository 分层，数据库访问集中在平台。
 
 Controller 名称中的 `Query` 是历史命名，例如 `AgentQueryController` 也包含 POST/PUT；不要因名称漏读写接口。新功能应按职责放置，避免复制 Controller 中的 SQL、模型调用或恢复逻辑。
 
@@ -154,17 +154,17 @@ DDL 和种子导入按目标环境确认执行范围；历史开发库执行记�
 | 需求 | 复用组件 / 入口 | 已提供什么 | 使用边界 |
 | --- | --- | --- | --- |
 | 创建 OpenAI 兼容模型 | [`OpenAIModelFactory.create(properties, modelName, temperature, stream)`](../src/main/java/com/agentscope/platform/config/OpenAIModelFactory.java) | 网关、密钥、formatter、模型、温度、stream 统一配置 | 不另写供应商 HTTP 客户端；任务、聊天和 Builder 共用它 |
-| 普通对话生命周期 | [`ChatService.create / get / send / prepare / complete`](../src/main/java/com/agentscope/platform/application/ChatService.java) + [`ChatRepository`](../src/main/java/com/agentscope/platform/persistence/ChatRepository.java) | 选模、幂等、行锁、部分回复、失败恢复、关联任务回填 | 不复制消息表和恢复逻辑；get 会进行状态修复和报告回填 |
+| 普通对话生命周期 | [`ChatService.create / get / send / prepare / complete`](../src/main/java/com/agentscope/platform/service/ChatService.java) + [`ChatRepository`](../src/main/java/com/agentscope/platform/persistence/repository/ChatRepository.java) | 选模、幂等、行锁、部分回复、失败恢复、关联任务回填 | 不复制消息表和恢复逻辑；get 会进行状态修复和报告回填 |
 | 多轮上下文与摘要 | [`ChatContextAssembler.assemble`](../src/main/java/com/agentscope/platform/chat/ChatContextAssembler.java) | 成功历史筛选、分块摘要、上下文组装 | 当前会话范围；字符预算不等于 token 预算 |
 | 通用模型调用/流式扩展 | [`ChatModel`](../src/main/java/com/agentscope/platform/chat/ChatModel.java) + [`GeneralChatModel`](../src/main/java/com/agentscope/platform/chat/GeneralChatModel.java) | generate/stream 统一端口，复用模型工厂 | 不提供工具；默认 stream 仅把完整 generate 结果作为一个片段发出，实时流需实现覆盖 |
-| 单任务选择模型 | [`ModelCatalogService.catalog / forTask`](../src/main/java/com/agentscope/platform/application/ModelCatalogService.java) | 配置模型清单、选择校验、复制到任务快照 | 不修改 Agent 默认模型 |
-| 启动完整业务任务 | [`RuntimeCommandService.createSession`](../src/main/java/com/agentscope/platform/application/RuntimeCommandService.java) | 切换门禁、选模、workflow、快照、事务后调度 | 对外通过 Session API；不要在新 Controller 直接实例化 Harness |
+| 单任务选择模型 | [`ModelCatalogService.catalog / forTask`](../src/main/java/com/agentscope/platform/service/ModelCatalogService.java) | 配置模型清单、选择校验、复制到任务快照 | 不修改 Agent 默认模型 |
+| 启动完整业务任务 | [`RuntimeCommandService.createSession`](../src/main/java/com/agentscope/platform/service/RuntimeCommandService.java) | 切换门禁、选模、workflow、快照、事务后调度 | 对外通过 Session API；不要在新 Controller 直接实例化 Harness |
 | 失败重试/人工恢复 | 同类 `retrySession / respond` | 行锁、Java 检查点校验、创建恢复 Run、提交后调度 | 不自行更新 Session 状态后重跑模型 |
 | 执行模型与工具 | [`AgentScopeRuntime.execute`](../src/main/java/com/agentscope/platform/runtime/AgentScopeRuntime.java) | 固定配置、RuntimeContext、受限 Toolkit、事件转换、结束门禁 | 应由执行协调器调用 |
 | 执行认领与线程池 | [`SessionExecutionCoordinator.submit`](../src/main/java/com/agentscope/platform/runtime/SessionExecutionCoordinator.java) | 数据库认领、本机 Session 防重入、心跳、收尾 | 内存锁不能替代数据库认领 |
 | 状态序列化 | [`RuntimeStateCodec.emptyEnvelope / encode / decode`](../src/main/java/com/agentscope/platform/runtime/RuntimeStateCodec.java) | runtime/version 标记、SDK 状态、Session/user 身份验证 | 不直接把 SDK JSON 当平台检查点 |
-| 事件/阶段/完成落库 | [`RuntimeJournalService`](../src/main/java/com/agentscope/platform/persistence/RuntimeJournalService.java) | `persistEvents`、`persistStageUpdate`、`persistStageResult`、`finish`、`fail` | 保留行锁、执行有效性校验和事务传播 |
-| 固定配置读取 | [`RuntimeConfigurationRepository`](../src/main/java/com/agentscope/platform/persistence/RuntimeConfigurationRepository.java) | 当前 Agent、bindingSnapshot、findPinnedAgent、findPinnedSkills | 续跑读固定快照；不得悄悄换成最新绑定 |
+| 事件/阶段/完成落库 | [`RuntimeJournalService`](../src/main/java/com/agentscope/platform/service/RuntimeJournalService.java) | `persistEvents`、`persistStageUpdate`、`persistStageResult`、`finish`、`fail` | 保留行锁、执行有效性校验和事务传播 |
+| 固定配置读取 | [`RuntimeConfigurationRepository`](../src/main/java/com/agentscope/platform/persistence/repository/RuntimeConfigurationRepository.java) | 当前 Agent、bindingSnapshot、findPinnedAgent、findPinnedSkills | 续跑读固定快照；不得悄悄换成最新绑定 |
 | 只读加载 SKILL | [`SessionPinnedSkillRepository`](../src/main/java/com/agentscope/platform/runtime/SessionPinnedSkillRepository.java) + [`LoadPinnedSkillTool`](../src/main/java/com/agentscope/platform/runtime/LoadPinnedSkillTool.java) | 只读的 Session 固定资源，拒绝越界路径 | SDK 无上下文的读/写仓库方法不提供通用存储能力 |
 | 生成本地资源包 | [`SkillPackageMaterializer`](../src/main/java/com/agentscope/platform/runtime/SkillPackageMaterializer.java) | 包 checksum、缓存校验、运行目录、原子落盘 | 不自写 ZIP 解压到任意路径；不把缓存当权威源 |
 | workflow 校验/推进 | [`WorkflowManifestValidator`](../src/main/java/com/agentscope/platform/workflow/WorkflowManifestValidator.java) + [`WorkflowGuard`](../src/main/java/com/agentscope/platform/workflow/WorkflowGuard.java) | frontmatter、图、工具/人工/阶段输出退出条件 | 新工作流复用声明；新规则才改 Java |
@@ -173,14 +173,14 @@ DDL 和种子导入按目标环境确认执行范围；历史开发库执行记�
 | MCP 连接与测试 | [`McpClientFactory.connect / testConnection`](../src/main/java/com/agentscope/platform/runtime/McpClientFactory.java) | stdio / Streamable HTTP、引用变量、工具筛选、关闭 | 保留 AutoCloseable 生命周期，连接失败也要清理 |
 | MCP 参数解析 | [`McpArguments`](../src/main/java/com/agentscope/platform/mcp/McpArguments.java) | 字符串、整数、字符串数组类型验证 | 业务范围校验仍由 Service 实现 |
 | MCP Schema 与成功结果 | [`McpToolSchemas`](../src/main/java/com/agentscope/platform/mcp/McpToolSchemas.java) + [`McpToolResultFactory.success`](../src/main/java/com/agentscope/platform/mcp/McpToolResultFactory.java) | 只读工具定义，结构化结果 + JSON 文本 | 工具定义默认为只读，不能直接用于写操作而不改注解/契约 |
-| 数据库 JSON | [`JsonColumnMapper`](../src/main/java/com/agentscope/platform/persistence/JsonColumnMapper.java) | JDBC 字节/字符串转 JSON、数组/对象类型校验、序列化 | JSON 扩展内容用 JsonNode 保留，不能通用地映射为窄 DTO |
+| 数据库 JSON | [`JsonColumnMapper`](../src/main/java/com/agentscope/platform/persistence/support/JsonColumnMapper.java) | JSON 字符串转 JSON、数组/对象类型校验、序列化 | JSON 扩展内容用 JsonNode 保留，不能通用地映射为窄 DTO |
 | SKILL Markdown | [`SkillMarkdownSupport`](../src/main/java/com/agentscope/platform/skillbuilder/SkillMarkdownSupport.java) | frontmatter 规范化、SHA-256、旧文本资源路径规则 | 规范化保留 workflow 等其他元数据 |
 | 附件路径与限额 | [`SkillResourceSupport`](../src/main/java/com/agentscope/platform/skillbuilder/SkillResourceSupport.java) | 安全路径、类型识别、UTF-8、文本/二进制预览 | 新二进制接口复用这一套；旧 JSON 文本规则单独保留 |
 | ZIP 导入/导出 | [`SkillArchiveCodec`](../src/main/java/com/agentscope/platform/skillbuilder/SkillArchiveCodec.java) | 两种包布局、条目校验、解包/组包 | 导入处理结构，不直接信任 ZIP 路径 |
 | 附件存储 | [`SkillObjectStorage.storeBytes / readBytes`](../src/main/java/com/agentscope/platform/storage/SkillObjectStorage.java) | 内容寻址、bucket、旧 content 兼容、SHA-256 校验 | 不自行生成另一套对象 key 或存明文密钥 |
-| 包下载 | [`SkillPackageTransferService`](../src/main/java/com/agentscope/platform/application/SkillPackageTransferService.java) | 草稿/版本包与附件下载 | HTTP 响应交给 `SkillPackageController` |
-| 配置/发布/绑定校验 | [`PlatformCommandService`](../src/main/java/com/agentscope/platform/application/PlatformCommandService.java) | workflow、角色、依赖、工具清单、环境引用和冲突 | 新入口也应走相同校验 |
-| SKILL 软删除 | [`SkillDeletionService`](../src/main/java/com/agentscope/platform/application/SkillDeletionService.java) | 绑定检查、删除状态、历史保留 | 不直接 DELETE 版本/对象 |
+| 包下载 | [`SkillPackageTransferService`](../src/main/java/com/agentscope/platform/service/SkillPackageTransferService.java) | 草稿/版本包与附件下载 | HTTP 响应交给 `SkillPackageController` |
+| 配置/发布/绑定校验 | [`PlatformCommandService`](../src/main/java/com/agentscope/platform/service/PlatformCommandService.java) | workflow、角色、依赖、工具清单、环境引用和冲突 | 新入口也应走相同校验 |
+| SKILL 软删除 | [`SkillDeletionService`](../src/main/java/com/agentscope/platform/service/SkillDeletionService.java) | 绑定检查、删除状态、历史保留 | 不直接 DELETE 版本/对象 |
 
 ### 3.2 平台内置的 Agent 工具
 
@@ -199,7 +199,7 @@ DDL 和种子导入按目标环境确认执行范围；历史开发库执行记�
 
 ### 3.3 复用优先级
 
-先判断需求能否通过新 SKILL/版本和现有 MCP 满足；能满足时，不改运行时。需要新增业务数据能力时，扩展现有 MCP 的 Service/Repository 或注册新的外部 MCP。只有涉及平台控制能力，例如新人工交互类型、执行状态或工具生命周期，才扩展 runtime/application。
+先判断需求能否通过新 SKILL/版本和现有 MCP 满足；能满足时，不改运行时。需要新增业务数据能力时，扩展现有 MCP 的 Service/Repository 或注册新的外部 MCP。只有涉及平台控制能力，例如新人工交互类型、执行状态或工具生命周期，才扩展 runtime/service。
 
 统一网关、聊天上下文/摘要、幂等、检查点、恢复、日志、ZIP、路径校验、前端请求、SSE 解析与轮询均已有入口；新功能不应重新实现这些基础机制。需要工具/审核的任务走 RuntimeCommandService，普通问答走 ChatService；不要把工作流工具直接塞入无工具的聊天模型端口。
 
@@ -460,7 +460,10 @@ workflow:
 
 ### 6.1 当前三个内置服务与十项业务工具
 
-三个服务均为只读 Java stdio MCP，使用同一 JAR 的不同启动参数。HTTP `/customer-relations` 是前端列表接口，不等同于 MCP 的工具协议入口。
+三个服务均为只读 Java MCP，默认由一个常驻 MCP 进程通过三个独立 Streamable HTTP endpoint 提供。
+平台和 MCP 分别使用平台 JAR 与 `-mcp.jar`；旧平台 JAR 的 stdio mode 保留用于历史任务快照。
+HTTP `/customer-relations` 是前端列表接口，不等同于 MCP 的工具协议入口。
+构建、启动、已有注册切换和回退见 [`双服务部署`](MCP_HTTP_DEPLOYMENT.md)。
 
 | 服务 | 工具 | 必填参数 | 可选参数/约束 |
 | --- | --- | --- | --- |
@@ -479,13 +482,27 @@ workflow:
 
 工商查询读 `bsg_corporate_relation`；业务/资金查询读 `bsg_business_fund_relation`；普通敞口读 `bsg_customer_exposure`；授信筛查读银行客户、批次和 facility 三张表。不能用工商股权路径代替上下游/资金业务关系，也不能用是否存在到银行的股权路径判定我行客户。
 
-业务 Service 包含范围、关系遍历、方向和结果口径；Repository 包含数据查询；MCP Server 只负责 Schema 与服务调用。授信身份、批次和金额细节见 [`授信筛查口径`](BANK_PUBLIC_OPINION_SCREENING.md)。
+平台业务 Service 包含范围、关系遍历、方向和结果口径，SQL 在 XML Mapper 中维护，Repository 组合类型化查询结果；MCP Server 只负责 Schema、参数解析和 HTTP 数据适配。
+平台 `/internal/v1/data/*` 提供十项只读查询及 health，始终要求独立服务凭据。
+MCP 上下文不加载 DataSource/Repository/业务 Service，常驻运行包排除 MyBatis-Plus/MyBatis/JDBC/连接池/MySQL driver。
+工具名称、输入输出和模拟提示保持一致；上游失败返回 `isError=true`，不伪装为业务空结果。授信身份、批次和金额细节见 [`授信筛查口径`](BANK_PUBLIC_OPINION_SCREENING.md)。
 
 两个关系域通过稳定主体编码连接。名称搜索只寻找候选，不能据此自动确认银行客户；上游/下游随查询主体变化，结果应保留商品/服务方向、资金方向、来源日期和证据。同业关系不能证明交易、股权或传导，模拟关系在人工确认后仍是模拟。前端 `GET /api/v1/customer-relations` 的展示来源是两张现用关系表，旧混合表 `bsg_customer_relation` 已退役。
 
 历史注册约定使用 `customer_relations`、`business_fund_relations`、`risk_exposures` 作为 name；同步 SQL 明确创建 `business_fund_relations`，其他已有记录以目标查询结果为准。启动 mode 使用连字符。注册 name 会影响 SDK 完整工具名；第 6.2 节的连字符名称是新注册示例，迁移已有配置时应保留原 name/ID，避免重复注册或改变工具命名空间。
 
-### 6.2 stdio 注册示例
+### 6.2 HTTP 注册与历史 stdio 示例
+
+新部署先配置匹配的 `PLATFORM_DATA_API_TOKEN` / `MCP_PLATFORM_DATA_TOKEN`，
+再启动 `bash scripts/start_platform.sh`（默认 8000）和 `bash scripts/start_mcp.sh`（默认 8001）。
+三个 MCP URL 为 `/mcp/customer-relations`、`/mcp/business-fund-relations`、`/mcp/risk-exposures`。
+已有注册使用 `python3 scripts/configure_http_mcps.py` 预览，`--apply` 应用并测试；保持原 UUID、name、
+工具白名单及 Agent/SKILL 绑定，不覆盖历史快照。MCP 使用独立 `.env.mcp.local` 平台地址和服务凭据配置，不配置数据库。
+远端服务配置 Bearer 凭据时用 `--authorization-env INTRANET_MCP_AUTHORIZATION` 保存 header 变量引用。
+详情及回退见 [双服务部署](MCP_HTTP_DEPLOYMENT.md)。
+
+下面是保留的 stdio 兼容命令格式；已登记的历史 TIDB 变量引用由内置工厂忽略，
+新 stdio 注册无需数据库变量引用，内置工厂自动注入 HTTP 地址和服务凭据：
 
 以下请求可通过 `POST /api/v1/mcp-servers` 注册工商服务；值是模板，按内网部署路径与密钥变量名调整。
 
@@ -498,13 +515,7 @@ workflow:
   "command": "{java}",
   "args_json": ["-jar", "{application_jar}", "--platform.mcp-server=customer-relations"],
   "cwd": "{application_root}",
-  "env_refs_json": {
-    "TIDB_HOST": "TIDB_HOST",
-    "TIDB_PORT": "TIDB_PORT",
-    "TIDB_DATABASE": "TIDB_DATABASE",
-    "TIDB_USER": "TIDB_USER",
-    "TIDB_PASSWORD": "TIDB_PASSWORD"
-  },
+  "env_refs_json": {},
   "header_env_refs_json": {},
   "tool_allowlist_json": ["search_customers", "get_related_companies", "get_relation_path"],
   "execution_timeout": 30,
@@ -519,10 +530,12 @@ workflow:
 ### 6.3 连接边界和容易误解的细节
 
 - 客户端支持 `stdio` 和 `http`；`http` 使用 Streamable HTTP，不能假定旧 SSE MCP URL 自动兼容。
-- 本仓库内置三个业务 Server 只有 stdio 启动入口；客户端能接 HTTP 不意味着平台已经提供业务 MCP HTTP 服务端。
+- 内置三个业务 Server 的 HTTP 入口只在独立 `McpApplication` 中加载；平台 API 端口不提供 MCP 协议。
+- 每次执行创建独立 Client，共享常驻 MCP 进程；人工等待后关闭 Client，恢复时新建协议会话。
+- HTTP 使用 SDK 有状态会话，当前部署单实例；扩成多副本前必须设计会话路由或共享协议状态。
 - `{java}` 使用当前 JVM 的 `java.home/bin/java`；`{application_jar}` 基于配置 root 解析；`{application_root}` 替换为绝对路径。
 - `{python}` 会显式拒绝；`{project_root}` 没有替换实现。旧注册记录必须核对，不能原样导入。
-- **`cwd` 虽可保存和进入快照，当前 `McpClientFactory.build` 没有把它设置给 stdio 子进程。** 从部署配置所在工作目录启动 Java，并显式提供数据库环境引用；只改 root 不能保证子进程找到 `.env`。
+- **`cwd` 虽可保存和进入快照，当前 `McpClientFactory.build` 没有把它设置给 stdio 子进程。** 从部署配置所在工作目录启动 Java；内置 mode 的工厂会注入平台数据 API 配置。只改 root 不能保证直接启动时找到 `.env.mcp.local`。
 - 工具实际暴露由服务白名单和 Agent 绑定清单构成，当前配置读取按其交集/回退规则计算。白名单为空时工厂不会调用 `enableTools`，连接测试也会返回全部工具；不要把空列表理解为禁止所有工具。
 - 新 Session 会固定命令、地址、参数、工具清单、超时和变量**引用名**；真实变量值仍在每次连接时解析。密钥可以轮换，模型 base URL 也来自当前进程配置，并非完整业务执行环境都被冻结。
 - 修改/停用当前 MCP 注册不等于撤销历史 Session 的完整 MCP 快照。旧快照可能继续调用原连接；撤销需结合凭据、服务访问控制和 Session 管理方案。
@@ -532,9 +545,10 @@ workflow:
 
 ### 6.4 新增工具的最小改动范围
 
-同一数据域的新工具：在对应 Service 新增业务方法、Repository 新增参数化查询、MCP Server 的 `tools()` 添加 specification，复用 `McpToolSchemas`、`McpArguments`、`McpToolResultFactory`。再更新服务白名单、SKILL 依赖、Agent 绑定，并创建新 Session 验证。
+同一数据域的新工具：在平台 Service 新增业务方法、Repository 新增参数化查询，增加内部数据接口和查询接口契约，
+在 `PlatformDataClient` 增加 HTTP 适配、MCP Server 的 `tools()` 添加 specification，复用 `McpToolSchemas`、`McpArguments`、`McpToolResultFactory`。再更新服务白名单、SKILL 依赖、Agent 绑定，并创建新 Session 验证。
 
-独立新 stdio 服务：另建 `mcp/<业务域>/`，在 `McpBusinessConfiguration` 导入 bean，在 `McpServerLauncher` 增加 mode 校验与启动分支；用同一 JAR 注册。仅新增 `@Component` 类并不会自动成为 stdio 服务。
+独立新服务：HTTP 在 `com.agentscope.mcp.McpHttpConfiguration` 注册独立 endpoint；兼容 stdio 时另建 `mcp/<业务域>/`，在 `McpBusinessConfiguration` 导入 bean，在 `McpServerLauncher` 增加 mode 校验与启动分支；用同一 JAR 注册。仅新增 `@Component` 类并不会自动成为 stdio 服务。
 
 已有内网远程 MCP：直接注册 HTTP 连接与 header 引用，再绑定 SKILL/Agent；不必新增一套 HTTP MCP 客户端。验证工具 Schema、授权和超时兼容性。
 
@@ -547,7 +561,7 @@ workflow:
 
 - API 前缀 `/api/v1`；普通请求/响应 `application/json`，聊天 stream 请求仍为 JSON，响应为 `text/event-stream`。
 - 全局 Jackson `SNAKE_CASE`；API 返回保留 nullable 字段；列表通常为直接数组，无统一 `{data,code}` envelope。
-- Controller 请求定义在 `api/dto/`，响应以 View record 为准。禁止前端和新增客户端自行把字段改为 camelCase。
+- Controller 请求定义在 `dto/`，响应以 View record 为准。禁止前端和新增客户端自行把字段改为 camelCase。
 - 资源 ID 通常是 UUID；路由参数中的 `versionId` 是版本 UUID，不是整数版本号。
 - 更新 Agent/MCP 采用 PUT 全量配置，不是 PATCH；省略数组字段会按 DTO 默认空列表解释，可能移除绑定。编辑页面应先读完整数据再提交。
 - 当前列表 API 没有通用分页协议；不能传 `page/size` 就期待分页。Session、Conversation 列表分别只返回最近 100 个。
@@ -621,6 +635,11 @@ workflow:
 | GET | `/skills/{skillId}/versions/{versionId}/assets/{assetId}/download` | 无 | 200 指定版本附件 |
 
 当前没有 `/mcp-servers/{id}` GET、Agent/MCP DELETE、Run 单项 GET、Session DELETE/CANCEL、Conversation 修改/删除/取消、单独的事件或聊天消息分页 API。调用方应以本表和 Controller 为准。前端页面 `/runs` 是聊天页面，HTTP `/api/v1/runs` 仍是调试 Run，两者不能按名称类推。
+
+平台内部数据 API 单独位于 `/internal/v1/data/*`，不使用 `/api/v1` 前缀。十项 POST 查询映射和
+GET health 详见 [双服务部署的数据接口表](MCP_HTTP_DEPLOYMENT.md)。请求沿用工具 snake_case 字段，
+响应为业务 JSON；token 未配置503，未授权401，带 Origin403，参数错误422，数据库故障503。
+MCP HTTP 数据客户端保留 BigDecimal 金额，禁用重定向和自动重试，不返回原始上游错误正文。
 
 ### 7.3 配置请求字段
 
@@ -739,7 +758,7 @@ Session 列表不含事件内容；详情事件只来自最新一次 Run，不�
 <a id="chat-api"></a>
 ### 7.6 聊天请求及 SSE 契约
 
-请求定义：[`ChatDtos`](../src/main/java/com/agentscope/platform/api/dto/ChatDtos.java)。创建对话传 `{}` 使用环境默认模型，或 `{"model_name":"内网候选模型"}`；model_name 最多 128 字符。消息字段如下：
+请求定义：[`ChatDtos`](../src/main/java/com/agentscope/platform/dto/ChatDtos.java)。创建对话传 `{}` 使用环境默认模型，或 `{"model_name":"内网候选模型"}`；model_name 最多 128 字符。消息字段如下：
 
 | 字段 | 必填/约束 | 语义 |
 | --- | --- | --- |
@@ -1020,7 +1039,7 @@ ZIP 可为根 `SKILL.md` 或单一顶层目录内 `SKILL.md`；拒绝路径穿�
 3. 结果保留原 `tool_call_id` 和工具 name；输出采用 ToolResultBlock，业务拒绝与技术异常分别处理。
 4. 在 `AgentScopeRuntime.toolkit()` 显式注册；仅 Spring `@Component` 不会自动向 Agent 暴露工具。
 5. 若调试模式也需要，单独修改 debug toolkit；正常与 debug 当前工具集合不同。
-6. 有状态写入走 journal/application，保持当前执行校验；不直接从工具异步 UPDATE 状态表。
+6. 有状态写入走 journal/service，保持当前执行校验；不直接从工具异步 UPDATE 状态表。
 7. 增加 Schema、无上下文、权限、并发/幂等与结果测试；更新主控、退出工具要求和文档。
 
 runtime 最后会移除未批准的 Harness 默认工具。不要靠 SDK 自动附带工具完成平台功能，也不要通过开启 Shell 达到一个有限查询工具能够完成的需求。
@@ -1092,7 +1111,8 @@ Python 和 pandas/openpyxl/python-docx 等依赖预装在固定 runner 镜像，
 
 | 交付物 | 内容 | 说明 |
 | --- | --- | --- |
-| 后端运行包 | 可执行 `agentscope-platform-java-0.1.0-SNAPSHOT.jar` | HTTP 与三个业务 MCP 共用 |
+| 平台运行包 | 可执行 `agentscope-platform-java-0.1.0-SNAPSHOT.jar` | 平台 API/Agent；保留历史 stdio mode |
+| MCP 运行包 | 可执行 `agentscope-platform-java-0.1.0-SNAPSHOT-mcp.jar` | 一个常驻进程、三个 HTTP MCP endpoint |
 | 前端运行包 | `web/dist/` | 由目标 API 配置构建；部署同源代理 |
 | 维护源码 | pom、src、config、scripts、docs、完整 web（含 lockfile）、示例配置 | 不只交 JAR 或 docs |
 | 离线依赖 | 内部 Maven/npm 镜像或已验证缓存，必要浏览器依赖 | 在目标 OS/CPU 上验证 native Node 依赖 |
@@ -1135,10 +1155,14 @@ pnpm --dir web build
 
 ### 11.3 配置项逐项说明
 
-配置来源是环境变量与启动工作目录 `.env` / `.env.local`；后者覆盖前者，系统环境变量优先。文件按 properties 解析，不应假定完整 shell dotenv 语法、export 或命令插值均受支持。
+平台配置来源是环境变量与工作目录 `.env` / `.env.local`；MCP 使用 `.env.mcp` / `.env.mcp.local`。
+各自的后者覆盖前者，系统环境变量优先。MCP 只需平台数据 API 服务凭据，无数据库配置。文件按 properties 解析，不应假定完整 shell dotenv 语法、export 或命令插值均受支持。
 
 | 变量 | 默认/用途 | 内网配置要点 |
 | --- | --- | --- |
+| `PLATFORM_DATA_API_TOKEN` | 平台内部数据 API 凭据，缺少时接口503 | 与 MCP_PLATFORM_DATA_TOKEN 匹配，不存入 MCP 注册行 |
+| `MCP_PLATFORM_BASE_URL/DATA_TOKEN` | 平台地址 http://127.0.0.1:8000 / 必填服务凭据 | MCP 专用配置；跨主机使用 TLS，不提供数据库密钥 |
+| `MCP_PLATFORM_DATA_TIMEOUT_SECONDS` | 20 秒 | 小于外层工具调用超时；失败不回退数据库 |
 | `APP_HOST/APP_PORT` | 127.0.0.1 / 8000 | 同机代理可保留 loopback；跨主机按网关要求设置 |
 | `TIDB_HOST/PORT` | 127.0.0.1 / 4000 | 指向目标数据库服务 |
 | `TIDB_DATABASE/USER/PASSWORD` | agentscope_platform / agentscope_app / 空 | 数据库先存在；权限覆盖实际读写范围 |
@@ -1166,9 +1190,9 @@ pnpm --dir web build
 | `VITE_API_BASE_URL` | /api/v1 | 前端构建参数，不是运行时后端环境变量 |
 | `VITE_API_PROXY_TARGET` | http://127.0.0.1:8000 | Vite开发代理 |
 
-`.env.example` 的 `APP_ENV` 当前没有相应 profile 切换实现，不能设为 production 就期待自动启用认证、TLS 或不同 DB 配置。
+启动时通过 `--spring.profiles.active` 或进程环境变量 `SPRING_PROFILES_ACTIVE` 选择 `dev`、`sit`、`uat`、`prd-st`、`prd-lp`。`APP_ENV` 不参与 profile 选择。application 与 bootstrap 的加载和覆盖规则见 [后端分层与环境配置](BACKEND_ARCHITECTURE.md)。
 
-默认 JDBC URL 带 `useSSL=false`；认证、传输加密、数据库最小权限和访问路径按目标要求配置并验证。这里只描述现状，不能把 readiness 的人工布尔值当作代码已经实现这些控制的证据。
+dev 默认 JDBC URL 带 `useSSL=false`；非 dev 的 URL 默认使用 `sslMode=VERIFY_IDENTITY`。认证、传输加密、数据库最小权限和访问路径按目标要求配置并验证。这里只描述现状，不能把 readiness 的人工布尔值当作代码已经实现这些控制的证据。
 
 ### 11.4 数据库迁移选择
 
@@ -1187,7 +1211,9 @@ pnpm --dir web build
 在含环境配置的部署目录启动，设置 root/JAR 为实际路径：
 
 ```bash
-java -jar target/agentscope-platform-java-0.1.0-SNAPSHOT.jar
+bash scripts/start_platform.sh
+# 在另一个终端启动 MCP（先配置服务凭据）
+bash scripts/start_mcp.sh
 curl --fail http://127.0.0.1:8000/api/v1/health
 curl --fail http://127.0.0.1:8000/api/v1/models
 curl --fail http://127.0.0.1:8000/api/v1/cutover/readiness
@@ -1216,7 +1242,7 @@ server {
 
 proxy_pass 保留 `/api/...` 路径；不要误去掉前缀。这里在整个 API location 关闭缓冲/缓存，以支持 POST SSE；也可按实际路由单独设置流式 location。所有中间网关均需禁用该接口响应缓冲并允许 text/event-stream，不能等全文完成才刷新。240 秒是覆盖应用/前端 210 秒等待的示意值，代理 read_timeout 是两次读取间隔，须按目标网关语义核对。
 
-Builder/文件是较长同步请求，普通聊天同步接口最长等待整轮生成，SSE 可能在摘要期间暂时没有 delta；反向代理限额/超时须和应用及浏览器协调，当前没有 SSE 心跳。Session 本身为异步。服务管理工具需固定 WorkingDirectory、JAVA_HOME、环境加载、重启策略和日志路径，并允许业务 MCP 子进程启动。部署后用 `curl -N` 或浏览器验证首段在生成完成前到达，不能仅以 HTTP 200 验收流式代理。
+Builder/文件是较长同步请求，普通聊天同步接口最长等待整轮生成，SSE 可能在摘要期间暂时没有 delta；反向代理限额/超时须和应用及浏览器协调，当前没有 SSE 心跳。Session 本身为异步。服务管理工具需固定 WorkingDirectory、JAVA_HOME、环境加载、重启策略和日志路径，并分别管理平台与 MCP 两个进程；历史 stdio 快照仍需允许业务 MCP 子进程启动。部署后用 `curl -N` 或浏览器验证首段在生成完成前到达，不能仅以 HTTP 200 验收流式代理。
 
 ### 11.6 切换门禁
 
@@ -1263,7 +1289,7 @@ python3 scripts/verify_hangzhou_multisector_mcp.py
 | Agent 事件/调度/检查点 | `AgentScopeRuntimeStreamingTest`、`SessionExecutionCoordinatorTest`、`RuntimeStateCodecTest`、`RuntimeJournalServiceTest` |
 | 人工契约 | `HumanInteractionContractServiceTest`、前端 `review.test.js`、`HumanReviewPanel.test.js`、共享 fixture |
 | SKILL/资源 | `LoadPinnedSkillToolTest`、`SkillPackageMaterializerTest`、`SkillArchiveCodecTest`、`SkillMarkdownSupportTest`、`SkillObjectStorageTest` |
-| MCP | `McpClientFactoryTest`、`McpArgumentsTest`、`BusinessMcpToolSchemaTest`、`BusinessMcpStdioIntegrationTest` |
+| MCP | `McpClientFactoryTest`、`McpArgumentsTest`、`BusinessMcpToolSchemaTest`、`BusinessMcpStdioIntegrationTest`、`BusinessMcpHttpIntegrationTest` |
 | 银行业务 | `CustomerRelationServiceTest`、`BusinessFundRelationServiceTest`、`RiskExposureServiceTest`、`BankCreditScreeningServiceTest` |
 | 前端任务 | `SessionsView.test.js`、`useSessionPolling.test.js`、`RunProgressPanel.test.js`、API client/modules tests |
 | 前端聊天 | `ChatView.test.js`（无 Agent、显式 @、邮箱、网络失败 UUID、URL 历史、accepted/delta、失败片段重试）；`api/stream.test.js`（UTF-8 分片、CRLF、多事件、错误 JSON） |
@@ -1394,6 +1420,7 @@ ORDER BY sequence_no;
 | SSE complete 但回复失败/任务未结束 | messages.status/error_message、task.status | complete 是协议完成；failed 消息重试与工作流卡片 retry/respond 分别处理 |
 | @ 任务报告不回填/追问内容旧 | task_session_id、任务状态、report_generation/output_text、summary_through | 先刷新详情；核对报告编码和摘要失效；生成中的答复不会因报告迟到自动重写 |
 | MCP 缺环境变量 | test API错误中变量名、env_refs | 变量值非空；引用值是变量名，不是密钥 |
+| HTTP MCP无法连接 | MCP进程8001、endpoint、Bearer变量引用、Origin、平台测试API | 先验MCP health与三条连接；旧任务可能仍用stdio快照 |
 | MCP无法启动或stdio超时 | JDK/JAR/root、子进程stderr、启动cwd | 同一JARmode正确；旧占位符去除；不污染stdout |
 | 工具在Server有但模型看不到 | 服务/Agent白名单、Session快照 | 修订配置并新建Session；空名单语义需核对 |
 | 升级绑定后旧任务不变 | binding_snapshot/workflow_spec | 这是固定快照设计；新建任务验收新版 |

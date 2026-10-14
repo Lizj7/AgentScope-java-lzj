@@ -1,0 +1,5 @@
+# prd-st 环境独立 MCP 基础配置，不装配数据源。
+logging:
+  level:
+    root: ${LOG_LEVEL:INFO}
+    com.agentscope: ${MCP_LOG_LEVEL:INFO}

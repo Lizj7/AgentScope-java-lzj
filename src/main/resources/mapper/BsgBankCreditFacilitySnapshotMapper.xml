@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentscope.platform.persistence.mapper.BsgBankCreditFacilitySnapshotMapper">
+    <resultMap id="findFacilitiesResult" type="com.agentscope.platform.persistence.projection.BankCreditFacilityProjection" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="customer_id" property="customerId"/>
+        <result column="facility_id" property="facilityId"/>
+        <result column="facility_status" property="facilityStatus"/>
+        <result column="product_type" property="productType"/>
+        <result column="currency" property="currency"/>
+        <result column="granted_limit" property="grantedLimit"/>
+        <result column="drawn_balance" property="drawnBalance"/>
+        <result column="undrawn_amount" property="undrawnAmount"/>
+        <result column="off_balance_amount" property="offBalanceAmount"/>
+        <result column="maturity_date" property="maturityDate"/>
+        <result column="source_system" property="sourceSystem"/>
+        <result column="source_ref" property="sourceRef"/>
+        <result column="simulated" property="simulated"/>
+        <result column="synced_at" property="syncedAt"/>
+        <result column="metadata_json" property="metadataJson"/>
+        <result column="entity_code" property="entityCode"/>
+    </resultMap>
+
+    <select id="findFacilities" resultMap="findFacilitiesResult">
+        SELECT f.*, c.entity_code
+        FROM bsg_bank_credit_facility_snapshot f
+        JOIN bsg_bank_credit_snapshot_batch b ON b.id = f.batch_id
+        JOIN bsg_bank_customer c ON c.id = f.customer_id AND c.bank_code = b.bank_code
+        WHERE b.bank_code = #{bank} AND b.as_of_date = #{date} AND b.batch_status = 'completed'
+          AND c.entity_code IN <foreach collection="entities" item="item" open="(" separator="," close=")">#{item}</foreach> AND c.customer_status = 'active'
+          AND c.valid_from &lt;= #{date} AND (c.valid_to IS NULL OR c.valid_to &gt; #{date})
+        ORDER BY c.entity_code, f.facility_id
+    </select>
+
+</mapper>

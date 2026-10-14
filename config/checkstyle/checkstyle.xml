@@ -4,6 +4,9 @@
         "https://checkstyle.org/dtds/configuration_1_3.dtd">
 <module name="Checker">
     <property name="charset" value="UTF-8"/>
+    <module name="SuppressionFilter">
+        <property name="file" value="config/checkstyle/suppressions.xml"/>
+    </module>
 
     <module name="FileTabCharacter"/>
     <module name="NewlineAtEndOfFile"/>
@@ -12,6 +15,22 @@
         <property name="ignorePattern" value="^package.*|^import.*|https?://"/>
     </module>
     <module name="TreeWalker">
+        <module name="MissingJavadocType">
+            <property name="scope" value="private"/>
+        </module>
+        <module name="MissingJavadocMethod">
+            <property name="scope" value="private"/>
+            <property name="allowedAnnotations" value=""/>
+        </module>
+        <module name="RegexpSinglelineJava">
+            <property name="id" value="database-access"/>
+            <property name="format" value="import (java\.sql\.ResultSet|org\.springframework\.jdbc\.core\.(JdbcTemplate|RowMapper|namedparam\.NamedParameterJdbcTemplate))\s*;"/>
+            <property name="message" value="生产代码必须通过类型化 Mapper 和 XML Mapper 访问数据库。"/>
+        </module>
+        <module name="RegexpSinglelineJava">
+            <property name="format" value="@(Select|Insert|Update|Delete|SelectProvider|InsertProvider|UpdateProvider|DeleteProvider)\s*\("/>
+            <property name="message" value="SQL 必须在 XML Mapper 中维护。"/>
+        </module>
         <module name="RegexpSinglelineJava">
             <property name="format" value="System\.(out|err)\.print(ln)?\("/>
             <property name="message" value="Use the project logging framework instead of System.out/System.err."/>
@@ -31,7 +50,12 @@
         <module name="EmptyStatement"/>
         <module name="NoFinalizer"/>
         <module name="WhitespaceAfter"/>
-        <module name="WhitespaceAround"/>
+        <module name="WhitespaceAround">
+            <property name="allowEmptyTypes" value="true"/>
+            <property name="allowEmptyMethods" value="true"/>
+            <property name="allowEmptyConstructors" value="true"/>
+            <property name="allowEmptyLambdas" value="true"/>
+        </module>
         <module name="ModifierOrder"/>
         <module name="RedundantModifier"/>
         <module name="UnusedLocalVariable"/>

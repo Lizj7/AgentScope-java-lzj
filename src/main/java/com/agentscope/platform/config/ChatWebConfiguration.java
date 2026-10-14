@@ -1,21 +1,24 @@
 package com.agentscope.platform.config;
 
-import java.util.concurrent.ThreadPoolExecutor;
+import com.agentscope.platform.common.constant.ChatLimits;
+import com.agentscope.platform.common.constant.RuntimeLimits;
+
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.web.servlet.config.annotation.AsyncSupportConfigurer;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
+import java.util.concurrent.ThreadPoolExecutor;
+
+/** ChatWebConfiguration 组件装配配置。 */
 @Configuration
+@lombok.RequiredArgsConstructor
 public class ChatWebConfiguration implements WebMvcConfigurer {
 
     private final PlatformProperties properties;
 
-    public ChatWebConfiguration(PlatformProperties properties) {
-        this.properties = properties;
-    }
-
+    /** 处理 chatHttpExecutor 对应的业务逻辑。 */
     @Bean
     public ThreadPoolTaskExecutor chatHttpExecutor() {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
@@ -25,12 +28,15 @@ public class ChatWebConfiguration implements WebMvcConfigurer {
         executor.setThreadNamePrefix("chat-http-");
         executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
         executor.setWaitForTasksToCompleteOnShutdown(true);
-        executor.setAwaitTerminationSeconds(30);
+        executor.setAwaitTerminationSeconds(RuntimeLimits.EXECUTOR_SHUTDOWN_SECONDS);
         return executor;
     }
 
+    /** 处理 configureAsyncSupport 对应的业务逻辑。 */
     @Override
     public void configureAsyncSupport(AsyncSupportConfigurer configurer) {
-        configurer.setTaskExecutor(chatHttpExecutor()).setDefaultTimeout(210000);
+        configurer
+                .setTaskExecutor(chatHttpExecutor())
+                .setDefaultTimeout(ChatLimits.HTTP_ASYNC_TIMEOUT_MILLIS);
     }
 }

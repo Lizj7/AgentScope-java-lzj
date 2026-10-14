@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentscope.platform.persistence.mapper.PmgSkillVersionMapper">
+    <resultMap id="findSkillVersionsResult" type="com.agentscope.platform.persistence.projection.SkillVersionBindingProjection" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="skill_id" property="skillId"/>
+        <result column="version_no" property="versionNo"/>
+        <result column="skill_name" property="skillName"/>
+        <result column="skill_type" property="skillType"/>
+    </resultMap>
+
+    <resultMap id="loadSkillsResult" type="com.agentscope.platform.persistence.projection.PinnedSkillProjection" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="skill_id" property="skillId"/>
+        <result column="version_no" property="versionNo"/>
+        <result column="markdown" property="markdown"/>
+        <result column="checksum" property="checksum"/>
+        <result column="status" property="status"/>
+        <result column="name" property="name"/>
+        <result column="description" property="description"/>
+        <result column="skill_type" property="skillType"/>
+    </resultMap>
+
+    <resultMap id="loadVersionsResult" type="com.agentscope.platform.persistence.entity.PmgSkillVersionEntity" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="skill_id" property="skillId"/>
+        <result column="version_no" property="versionNo"/>
+        <result column="markdown" property="markdown"/>
+        <result column="checksum" property="checksum"/>
+        <result column="status" property="status"/>
+        <result column="change_note" property="changeNote"/>
+        <result column="created_at" property="createdAt"/>
+    </resultMap>
+
+    <select id="findSkillVersions" resultMap="findSkillVersionsResult">
+        SELECT version.id, version.skill_id, version.version_no,
+               skill.name AS skill_name, skill.skill_type
+        FROM pmg_skill_version version
+        JOIN pmg_skill skill ON skill.id = version.skill_id
+        WHERE version.id IN <foreach collection="versionIds" item="item" open="(" separator="," close=")">#{item}</foreach> AND version.status &lt;&gt; 'deleted' AND skill.status &lt;&gt; 'deleted'
+    </select>
+
+    <select id="loadSkills" resultMap="loadSkillsResult">
+        SELECT version.id, version.skill_id, version.version_no, version.markdown,
+               version.checksum, version.status, skill.name, skill.description,
+               skill.skill_type
+        FROM pmg_skill_version version
+        JOIN pmg_skill skill ON skill.id = version.skill_id
+        WHERE version.id IN <foreach collection="ids" item="item" open="(" separator="," close=")">#{item}</foreach>
+    </select>
+
+    <select id="latestVersionNumber" resultType="java.lang.Integer">
+        SELECT COALESCE(MAX(version_no), 0)
+        FROM pmg_skill_version
+        WHERE skill_id = #{skillId}
+    </select>
+
+    <select id="countVersion" resultType="java.lang.Integer">
+        SELECT COUNT(*) FROM pmg_skill_version
+        WHERE skill_id = #{skillId} AND id = #{versionId} AND status &lt;&gt; 'deleted'
+    </select>
+
+    <update id="softDeleteVersions">
+        UPDATE pmg_skill_version SET status = 'deleted' WHERE skill_id = #{skillId}
+    </update>
+
+    <update id="softDeleteVersion">
+        UPDATE pmg_skill_version SET status = 'deleted' WHERE id = #{versionId} AND skill_id = #{skillId}
+    </update>
+
+    <select id="latestPublishedVersion" resultType="java.lang.String">
+        SELECT id FROM pmg_skill_version WHERE skill_id = #{skillId} AND status = 'published'
+        ORDER BY version_no DESC LIMIT 1
+    </select>
+
+    <insert id="insertVersionRow">
+        INSERT INTO pmg_skill_version (
+            id, skill_id, version_no, markdown, checksum, status, change_note
+        ) VALUES (
+            #{id}, #{skillId}, #{versionNo}, #{markdown}, #{checksum}, #{status}, #{changeNote}
+        )
+    </insert>
+
+    <select id="loadVersions" resultMap="loadVersionsResult">
+        SELECT id, skill_id, version_no, markdown, checksum, status, change_note, created_at
+        FROM pmg_skill_version
+        WHERE skill_id IN <foreach collection="skillIds" item="item" open="(" separator="," close=")">#{item}</foreach> AND status &lt;&gt; 'deleted'
+        ORDER BY skill_id, version_no
+    </select>
+
+</mapper>

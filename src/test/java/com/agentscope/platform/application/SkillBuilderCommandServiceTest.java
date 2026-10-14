@@ -2,36 +2,49 @@ package com.agentscope.platform.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
-import com.agentscope.platform.api.ApiRequestException;
-import com.agentscope.platform.api.dto.SkillBuilderRequests.SkillBuilderAssetRequest;
-import com.agentscope.platform.api.dto.SkillBuilderRequests.SkillBuilderCreateRequest;
-import com.agentscope.platform.api.dto.SkillBuilderRequests.SkillBuilderMessageRequest;
-import com.agentscope.platform.api.dto.SkillBuilderRequests.SkillBuilderPublishRequest;
-import com.agentscope.platform.api.dto.SkillBuilderViews.SkillBuilderSessionView;
-import com.agentscope.platform.api.dto.SkillViews.SkillView;
-import com.agentscope.platform.persistence.JsonColumnMapper;
-import com.agentscope.platform.persistence.SkillBuilderCommandRepository;
-import com.agentscope.platform.persistence.SkillBuilderQueryRepository;
-import com.agentscope.platform.persistence.SkillCommandRepository;
-import com.agentscope.platform.persistence.SkillQueryRepository;
-import com.agentscope.platform.skillbuilder.SkillBuilderGenerator;
-import com.agentscope.platform.skillbuilder.SkillBuilderModels.BuilderTurn;
-import com.agentscope.platform.workflow.WorkflowManifestValidator;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import java.util.List;
-import com.agentscope.platform.storage.SkillObjectStorage;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
-import static org.mockito.ArgumentMatchers.anyString;
-import javax.sql.DataSource;
+
+import com.agentscope.platform.common.exception.ApiRequestException;
+import com.agentscope.platform.dto.SkillBuilderRequests.SkillBuilderAssetRequest;
+import com.agentscope.platform.dto.SkillBuilderRequests.SkillBuilderCreateRequest;
+import com.agentscope.platform.dto.SkillBuilderRequests.SkillBuilderMessageRequest;
+import com.agentscope.platform.dto.SkillBuilderRequests.SkillBuilderPublishRequest;
+import com.agentscope.platform.dto.SkillBuilderViews.SkillBuilderSessionView;
+import com.agentscope.platform.dto.SkillViews.SkillView;
+import com.agentscope.platform.persistence.mapper.JngSkillBuilderAssetMapper;
+import com.agentscope.platform.persistence.mapper.JngSkillBuilderMessageMapper;
+import com.agentscope.platform.persistence.mapper.JngSkillBuilderSessionMapper;
+import com.agentscope.platform.persistence.mapper.PmgAgentSkillBindingMapper;
+import com.agentscope.platform.persistence.mapper.PmgMcpServerMapper;
+import com.agentscope.platform.persistence.mapper.PmgSkillAssetMapper;
+import com.agentscope.platform.persistence.mapper.PmgSkillMapper;
+import com.agentscope.platform.persistence.mapper.PmgSkillMcpRequirementMapper;
+import com.agentscope.platform.persistence.mapper.PmgSkillVersionMapper;
+import com.agentscope.platform.persistence.repository.SkillBuilderCommandRepository;
+import com.agentscope.platform.persistence.repository.SkillBuilderQueryRepository;
+import com.agentscope.platform.persistence.repository.SkillCommandRepository;
+import com.agentscope.platform.persistence.repository.SkillQueryRepository;
+import com.agentscope.platform.persistence.support.JsonColumnMapper;
+import com.agentscope.platform.service.SkillBuilderCommandService;
+import com.agentscope.platform.skillbuilder.SkillBuilderGenerator;
+import com.agentscope.platform.skillbuilder.SkillBuilderModels.BuilderTurn;
+import com.agentscope.platform.storage.SkillObjectStorage;
+import com.agentscope.platform.support.MybatisTestSupport;
+import com.agentscope.platform.workflow.WorkflowManifestValidator;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+
+import java.util.List;
+
+import javax.sql.DataSource;
 
 class SkillBuilderCommandServiceTest {
 
@@ -55,118 +68,180 @@ class SkillBuilderCommandServiceTest {
 
     @Test
     void shouldCompleteConversationManageAssetsPublishAndBecomeReadOnly() {
-        SkillBuilderSessionView session = service.createSession(
-                new SkillBuilderCreateRequest("Create a review skill"));
-        assertThat(session.messages()).extracting(message -> message.role())
+        SkillBuilderSessionView session =
+                service.createSession(new SkillBuilderCreateRequest("Create a review skill"));
+        assertThat(session.messages())
+                .extracting(message -> message.role())
                 .containsExactly("user", "assistant");
 
-        session = service.sendMessage(
-                session.id(),
-                new SkillBuilderMessageRequest("Use a rules reference"));
+        session =
+                service.sendMessage(
+                        session.id(), new SkillBuilderMessageRequest("Use a rules reference"));
         assertThat(session.messages()).hasSize(4);
         String sessionId = session.id();
 
-        assertThat(service.addAsset(
-                sessionId,
-                new SkillBuilderAssetRequest(
-                        "reference",
-                        "references/rules.md",
-                        "review rules",
-                        "text/markdown")).sizeBytes()).isEqualTo(12);
+        assertThat(
+                        service.addAsset(
+                                        sessionId,
+                                        new SkillBuilderAssetRequest(
+                                                "reference",
+                                                "references/rules.md",
+                                                "review rules",
+                                                "text/markdown"))
+                                .sizeBytes())
+                .isEqualTo(12);
 
-        SkillView skill = service.publish(
-                sessionId,
-                new SkillBuilderPublishRequest(
-                        "review-skill",
-                        "Review skill",
-                        "Review content against rules",
-                        "capability",
-                        "# Review content",
-                        List.of()));
+        SkillView skill =
+                service.publish(
+                        sessionId,
+                        new SkillBuilderPublishRequest(
+                                "review-skill",
+                                "Review skill",
+                                "Review content against rules",
+                                "capability",
+                                "# Review content",
+                                List.of()));
         assertThat(skill.status()).isEqualTo("published");
-        String key = jdbcTemplate.queryForObject(
-                "SELECT object_key FROM jng_skill_builder_asset WHERE session_id = ?", String.class, sessionId);
+        String key =
+                jdbcTemplate.queryForObject(
+                        "SELECT object_key FROM jng_skill_builder_asset WHERE session_id = ?",
+                        String.class,
+                        sessionId);
         assertThat(key).startsWith("attachments/sha256/");
-        assertThat(jdbcTemplate.queryForObject(
-                "SELECT content FROM jng_skill_builder_asset WHERE session_id = ?", String.class, sessionId))
+        assertThat(
+                        jdbcTemplate.queryForObject(
+                                "SELECT content FROM jng_skill_builder_asset WHERE session_id = ?",
+                                String.class,
+                                sessionId))
                 .isEmpty();
-        assertThat(jdbcTemplate.queryForObject(
-                "SELECT object_key FROM pmg_skill_asset WHERE skill_version_id = ?",
-                String.class, skill.latestVersionId())).isEqualTo(key);
-        assertThat(skill.versions()).singleElement()
+        assertThat(
+                        jdbcTemplate.queryForObject(
+                                "SELECT object_key FROM pmg_skill_asset WHERE skill_version_id = ?",
+                                String.class,
+                                skill.latestVersionId()))
+                .isEqualTo(key);
+        assertThat(skill.versions())
+                .singleElement()
                 .satisfies(version -> assertThat(version.assets()).hasSize(1));
-        assertThat(jdbcTemplate.queryForObject(
-                "SELECT status FROM jng_skill_builder_session WHERE id = ?",
-                String.class,
-                sessionId)).isEqualTo("published");
+        assertThat(
+                        jdbcTemplate.queryForObject(
+                                "SELECT status FROM jng_skill_builder_session WHERE id = ?",
+                                String.class,
+                                sessionId))
+                .isEqualTo("published");
 
-        assertThatThrownBy(() -> service.sendMessage(
-                sessionId,
-                new SkillBuilderMessageRequest("change it")))
-                .isInstanceOfSatisfying(ApiRequestException.class, exception ->
-                        assertThat(exception.getStatus()).isEqualTo(HttpStatus.CONFLICT));
+        assertThatThrownBy(
+                        () ->
+                                service.sendMessage(
+                                        sessionId, new SkillBuilderMessageRequest("change it")))
+                .isInstanceOfSatisfying(
+                        ApiRequestException.class,
+                        exception ->
+                                assertThat(exception.getStatus()).isEqualTo(HttpStatus.CONFLICT));
     }
 
     @Test
     void shouldEnforceResourcePathByteLimitAndMissingDeleteContract() {
-        String sessionId = service.createSession(
-                new SkillBuilderCreateRequest("Create a resource skill")).id();
+        String sessionId =
+                service.createSession(new SkillBuilderCreateRequest("Create a resource skill"))
+                        .id();
 
-        assertThatThrownBy(() -> service.addAsset(
-                sessionId,
-                new SkillBuilderAssetRequest(
-                        "reference",
-                        "references/../secret.md",
-                        "secret",
-                        "text/markdown")))
-                .isInstanceOfSatisfying(ApiRequestException.class, exception ->
-                        assertThat(exception.getStatus())
-                                .isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY));
-        assertThatThrownBy(() -> service.addAsset(
-                sessionId,
-                new SkillBuilderAssetRequest(
-                        "reference",
-                        "references/large.md",
-                        "界".repeat(400_000),
-                        "text/markdown")))
-                .isInstanceOfSatisfying(ApiRequestException.class, exception ->
-                        assertThat(exception.getStatus()).isEqualTo(HttpStatus.PAYLOAD_TOO_LARGE));
+        assertThatThrownBy(
+                        () ->
+                                service.addAsset(
+                                        sessionId,
+                                        new SkillBuilderAssetRequest(
+                                                "reference",
+                                                "references/../secret.md",
+                                                "secret",
+                                                "text/markdown")))
+                .isInstanceOfSatisfying(
+                        ApiRequestException.class,
+                        exception ->
+                                assertThat(exception.getStatus())
+                                        .isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY));
+        assertThatThrownBy(
+                        () ->
+                                service.addAsset(
+                                        sessionId,
+                                        new SkillBuilderAssetRequest(
+                                                "reference",
+                                                "references/large.md",
+                                                "界".repeat(400_000),
+                                                "text/markdown")))
+                .isInstanceOfSatisfying(
+                        ApiRequestException.class,
+                        exception ->
+                                assertThat(exception.getStatus())
+                                        .isEqualTo(HttpStatus.PAYLOAD_TOO_LARGE));
         assertThatThrownBy(() -> service.deleteAsset(sessionId, "missing"))
-                .isInstanceOf(com.agentscope.platform.api.ResourceNotFoundException.class);
+                .isInstanceOf(
+                        com.agentscope.platform.common.exception.ResourceNotFoundException.class);
     }
 
     @Test
     void shouldImportBinaryPackageAndPublishWithoutCallingTheModel() {
         byte[] binary = {0, (byte) 255, 1, (byte) 128};
         String markdown = "---\nname: zip-skill\ndescription: ZIP skill\n---\n# Use the package\n";
-        byte[] zip = com.agentscope.platform.skillbuilder.SkillArchiveCodec.write(markdown, List.of(
-                new com.agentscope.platform.skillbuilder.SkillArchiveCodec.Resource(
-                        "templates/example.docx", binary, "application/octet-stream")));
+        byte[] zip =
+                com.agentscope.platform.skillbuilder.SkillArchiveCodec.write(
+                        markdown,
+                        List.of(
+                                new com.agentscope.platform.skillbuilder.SkillArchiveCodec.Resource(
+                                        "templates/example.docx",
+                                        binary,
+                                        "application/octet-stream")));
         var builder = service.importPackage(zip);
         assertThat(builder.draftMarkdown()).isEqualTo(markdown);
-        assertThat(builder.assets()).singleElement().satisfies(asset -> {
-            assertThat(asset.relativePath()).isEqualTo("templates/example.docx");
-            assertThat(asset.sizeBytes()).isEqualTo(binary.length);
-        });
-        var skill = service.publish(builder.id(), new SkillBuilderPublishRequest(
-                "zip-skill", "Zip skill", "ZIP skill", "capability", markdown, List.of()));
-        assertThat(skill.versions()).singleElement().satisfies(version -> assertThat(version.assets()).hasSize(1));
+        assertThat(builder.assets())
+                .singleElement()
+                .satisfies(
+                        asset -> {
+                            assertThat(asset.relativePath()).isEqualTo("templates/example.docx");
+                            assertThat(asset.sizeBytes()).isEqualTo(binary.length);
+                        });
+        var skill =
+                service.publish(
+                        builder.id(),
+                        new SkillBuilderPublishRequest(
+                                "zip-skill",
+                                "Zip skill",
+                                "ZIP skill",
+                                "capability",
+                                markdown,
+                                List.of()));
+        assertThat(skill.versions())
+                .singleElement()
+                .satisfies(version -> assertThat(version.assets()).hasSize(1));
         var second = service.importPackage(zip);
-        var updated = service.publishAsVersion(second.id(), skill.id(), new SkillBuilderPublishRequest(
-                "zip-skill", "Zip skill", "ZIP skill", "capability", markdown, List.of()));
+        var updated =
+                service.publishAsVersion(
+                        second.id(),
+                        skill.id(),
+                        new SkillBuilderPublishRequest(
+                                "zip-skill",
+                                "Zip skill",
+                                "ZIP skill",
+                                "capability",
+                                markdown,
+                                List.of()));
         assertThat(updated.versions()).hasSize(2);
     }
 
     private SkillObjectStorage storage() {
         SkillObjectStorage storage = mock(SkillObjectStorage.class);
         java.util.Map<String, byte[]> contents = new java.util.HashMap<>();
-        when(storage.storeBytes(org.mockito.ArgumentMatchers.any(byte[].class), anyString())).thenAnswer(call -> {
-            byte[] content = call.getArgument(0);
-            String checksum = com.agentscope.platform.skillbuilder.SkillMarkdownSupport.sha256(content);
-            String key = "attachments/sha256/" + checksum;
-            contents.put(key, content);
-            return key;
-        });
+        when(storage.storeBytes(org.mockito.ArgumentMatchers.any(byte[].class), anyString()))
+                .thenAnswer(
+                        call -> {
+                            byte[] content = call.getArgument(0);
+                            String checksum =
+                                    com.agentscope.platform.skillbuilder.SkillMarkdownSupport
+                                            .sha256(content);
+                            String key = "attachments/sha256/" + checksum;
+                            contents.put(key, content);
+                            return key;
+                        });
         when(storage.readBytes(anyString(), anyString(), anyString()))
                 .thenAnswer(call -> contents.get((String) call.getArgument(1)));
         return storage;
@@ -175,25 +250,47 @@ class SkillBuilderCommandServiceTest {
     private SkillBuilderCommandService service(DataSource dataSource) {
         ObjectMapper objectMapper = new ObjectMapper();
         JsonColumnMapper jsonMapper = new JsonColumnMapper(objectMapper);
-        NamedParameterJdbcTemplate named = new NamedParameterJdbcTemplate(dataSource);
         SkillBuilderCommandRepository commandRepository =
-                new SkillBuilderCommandRepository(named, jsonMapper, storage());
+                new SkillBuilderCommandRepository(
+                        MybatisTestSupport.mapper(JngSkillBuilderSessionMapper.class, dataSource),
+                        MybatisTestSupport.mapper(JngSkillBuilderMessageMapper.class, dataSource),
+                        MybatisTestSupport.mapper(JngSkillBuilderAssetMapper.class, dataSource),
+                        jsonMapper,
+                        storage());
         SkillBuilderQueryRepository queryRepository =
-                new SkillBuilderQueryRepository(named, jsonMapper);
+                new SkillBuilderQueryRepository(
+                        MybatisTestSupport.mapper(JngSkillBuilderSessionMapper.class, dataSource),
+                        MybatisTestSupport.mapper(JngSkillBuilderMessageMapper.class, dataSource),
+                        MybatisTestSupport.mapper(JngSkillBuilderAssetMapper.class, dataSource),
+                        jsonMapper);
         SkillCommandRepository skillCommandRepository =
-                new SkillCommandRepository(named, jsonMapper);
+                new SkillCommandRepository(
+                        MybatisTestSupport.mapper(PmgSkillMapper.class, dataSource),
+                        MybatisTestSupport.mapper(PmgSkillVersionMapper.class, dataSource),
+                        MybatisTestSupport.mapper(PmgAgentSkillBindingMapper.class, dataSource),
+                        MybatisTestSupport.mapper(PmgMcpServerMapper.class, dataSource),
+                        MybatisTestSupport.mapper(PmgSkillAssetMapper.class, dataSource),
+                        MybatisTestSupport.mapper(PmgSkillMcpRequirementMapper.class, dataSource),
+                        jsonMapper);
         SkillQueryRepository skillQueryRepository =
-                new SkillQueryRepository(named, jsonMapper);
-        SkillBuilderGenerator generator = context -> new BuilderTurn(
-                "Draft updated",
-                "---\nname: review-skill\ndescription: review\n---\n\n# Review\n",
-                "review-skill",
-                "Review skill",
-                "Review content against rules",
-                "capability",
-                90,
-                List.of(),
-                objectMapper.createArrayNode());
+                new SkillQueryRepository(
+                        MybatisTestSupport.mapper(PmgSkillMapper.class, dataSource),
+                        MybatisTestSupport.mapper(PmgSkillVersionMapper.class, dataSource),
+                        MybatisTestSupport.mapper(PmgSkillAssetMapper.class, dataSource),
+                        MybatisTestSupport.mapper(PmgSkillMcpRequirementMapper.class, dataSource),
+                        jsonMapper);
+        SkillBuilderGenerator generator =
+                context ->
+                        new BuilderTurn(
+                                "Draft updated",
+                                "---\nname: review-skill\ndescription: review\n---\n\n# Review\n",
+                                "review-skill",
+                                "Review skill",
+                                "Review content against rules",
+                                "capability",
+                                90,
+                                List.of(),
+                                objectMapper.createArrayNode());
         return new SkillBuilderCommandService(
                 commandRepository,
                 queryRepository,
@@ -205,7 +302,8 @@ class SkillBuilderCommandServiceTest {
     }
 
     private void createSchema() {
-        jdbcTemplate.execute("""
+        jdbcTemplate.execute(
+                """
                 CREATE TABLE jng_skill_builder_session (
                     id VARCHAR(36) PRIMARY KEY,
                     title VARCHAR(300) NOT NULL,
@@ -223,7 +321,8 @@ class SkillBuilderCommandServiceTest {
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
                 )
                 """);
-        jdbcTemplate.execute("""
+        jdbcTemplate.execute(
+                """
                 CREATE TABLE jng_skill_builder_message (
                     id VARCHAR(36) PRIMARY KEY,
                     session_id VARCHAR(36) NOT NULL,
@@ -236,7 +335,8 @@ class SkillBuilderCommandServiceTest {
                     UNIQUE (session_id, sequence_no)
                 )
                 """);
-        jdbcTemplate.execute("""
+        jdbcTemplate.execute(
+                """
                 CREATE TABLE jng_skill_builder_asset (
                     id VARCHAR(36) PRIMARY KEY,
                     session_id VARCHAR(36) NOT NULL,
@@ -251,7 +351,8 @@ class SkillBuilderCommandServiceTest {
                     UNIQUE (session_id, relative_path)
                 )
                 """);
-        jdbcTemplate.execute("""
+        jdbcTemplate.execute(
+                """
                 CREATE TABLE pmg_skill (
                     id VARCHAR(36) PRIMARY KEY,
                     name VARCHAR(128) NOT NULL UNIQUE,
@@ -264,7 +365,8 @@ class SkillBuilderCommandServiceTest {
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
                 )
                 """);
-        jdbcTemplate.execute("""
+        jdbcTemplate.execute(
+                """
                 CREATE TABLE pmg_skill_version (
                     id VARCHAR(36) PRIMARY KEY,
                     skill_id VARCHAR(36) NOT NULL,
@@ -278,7 +380,8 @@ class SkillBuilderCommandServiceTest {
                     UNIQUE (skill_id, version_no)
                 )
                 """);
-        jdbcTemplate.execute("""
+        jdbcTemplate.execute(
+                """
                 CREATE TABLE pmg_skill_asset (
                     id VARCHAR(36) PRIMARY KEY,
                     skill_version_id VARCHAR(36) NOT NULL,
@@ -291,7 +394,8 @@ class SkillBuilderCommandServiceTest {
                     checksum VARCHAR(64) NOT NULL
                 )
                 """);
-        jdbcTemplate.execute("""
+        jdbcTemplate.execute(
+                """
                 CREATE TABLE pmg_mcp_server (
                     id VARCHAR(36) PRIMARY KEY,
                     name VARCHAR(128) NOT NULL,
@@ -299,7 +403,8 @@ class SkillBuilderCommandServiceTest {
                     tool_allowlist_json VARCHAR(10000) NOT NULL
                 )
                 """);
-        jdbcTemplate.execute("""
+        jdbcTemplate.execute(
+                """
                 CREATE TABLE pmg_skill_mcp_requirement (
                     id VARCHAR(36) PRIMARY KEY,
                     skill_id VARCHAR(36) NOT NULL,

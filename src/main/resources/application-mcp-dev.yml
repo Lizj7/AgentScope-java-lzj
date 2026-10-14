@@ -1,0 +1,7 @@
+# dev 环境独立 MCP 应用配置。
+spring:
+  config:
+    import:
+      - classpath:bootstrap-mcp-dev.yml
+      - optional:file:.env.mcp[.properties]
+      - optional:file:.env.mcp.local[.properties]

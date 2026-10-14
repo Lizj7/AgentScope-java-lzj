@@ -1,0 +1,15 @@
+# prd-st 环境应用配置；凭据全部由环境变量注入。
+spring:
+  config:
+    import:
+      - classpath:bootstrap-prd-st.yml
+  datasource:
+    url: jdbc:mysql://${TIDB_HOST}:${TIDB_PORT:4000}/${TIDB_DATABASE}?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&sslMode=${TIDB_SSL_MODE:VERIFY_IDENTITY}
+    username: ${TIDB_USER}
+    password: ${TIDB_PASSWORD}
+  sql:
+    init:
+      mode: never
+
+server:
+  address: ${APP_HOST:0.0.0.0}

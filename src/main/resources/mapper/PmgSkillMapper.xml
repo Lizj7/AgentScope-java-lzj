@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentscope.platform.persistence.mapper.PmgSkillMapper">
+    <resultMap id="lockSkillResult" type="com.agentscope.platform.persistence.entity.PmgSkillEntity" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="name" property="name"/>
+        <result column="skill_type" property="skillType"/>
+    </resultMap>
+
+    <resultMap id="findAllResult" type="com.agentscope.platform.persistence.entity.PmgSkillEntity" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="name" property="name"/>
+        <result column="display_name" property="displayName"/>
+        <result column="description" property="description"/>
+        <result column="skill_type" property="skillType"/>
+        <result column="status" property="status"/>
+        <result column="latest_version_id" property="latestVersionId"/>
+        <result column="created_at" property="createdAt"/>
+        <result column="updated_at" property="updatedAt"/>
+    </resultMap>
+
+    <resultMap id="findByIdResult" type="com.agentscope.platform.persistence.entity.PmgSkillEntity" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="name" property="name"/>
+        <result column="display_name" property="displayName"/>
+        <result column="description" property="description"/>
+        <result column="skill_type" property="skillType"/>
+        <result column="status" property="status"/>
+        <result column="latest_version_id" property="latestVersionId"/>
+        <result column="created_at" property="createdAt"/>
+        <result column="updated_at" property="updatedAt"/>
+    </resultMap>
+
+    <select id="lockSkillParents" resultType="java.lang.String">
+        SELECT id FROM pmg_skill
+        WHERE id IN (SELECT skill_id FROM pmg_skill_version WHERE id IN <foreach collection="versionIds" item="item" open="(" separator="," close=")">#{item}</foreach>)
+        ORDER BY id FOR UPDATE
+    </select>
+
+    <insert id="insertSkill">
+        INSERT INTO pmg_skill (
+            id, name, display_name, description, skill_type, status, latest_version_id
+        ) VALUES (
+            #{id}, #{name}, #{displayName}, #{description}, #{skillType}, #{status}, #{latestVersionId}
+        )
+    </insert>
+
+    <select id="lockSkill" resultMap="lockSkillResult">
+        SELECT id, name, skill_type
+        FROM pmg_skill
+        WHERE id = #{id} AND status &lt;&gt; 'deleted'
+        FOR UPDATE
+    </select>
+
+    <update id="publishVersion">
+        UPDATE pmg_skill
+        SET latest_version_id = #{versionId},
+            status = 'published',
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = #{skillId}
+    </update>
+
+    <update id="softDeleteSkill">
+        UPDATE pmg_skill SET status = 'deleted', latest_version_id = NULL,
+            updated_at = CURRENT_TIMESTAMP WHERE id = #{skillId}
+    </update>
+
+    <update id="updateLatestVersion">
+        UPDATE pmg_skill SET latest_version_id = #{versionId}, status = #{status},
+            updated_at = CURRENT_TIMESTAMP WHERE id = #{skillId}
+    </update>
+
+    <select id="findAll" resultMap="findAllResult">
+        SELECT id, name, display_name, description, skill_type, status,
+               latest_version_id, created_at, updated_at
+        FROM pmg_skill
+        WHERE status &lt;&gt; 'deleted'
+        ORDER BY updated_at DESC
+    </select>
+
+    <select id="findById" resultMap="findByIdResult">
+        SELECT id, name, display_name, description, skill_type, status,
+               latest_version_id, created_at, updated_at
+        FROM pmg_skill
+        WHERE id = #{id} AND status &lt;&gt; 'deleted'
+    </select>
+
+</mapper>

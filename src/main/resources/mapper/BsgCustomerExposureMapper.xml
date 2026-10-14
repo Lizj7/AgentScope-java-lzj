@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentscope.platform.persistence.mapper.BsgCustomerExposureMapper">
+    <resultMap id="findAllActiveResult" type="com.agentscope.platform.persistence.entity.BsgCustomerExposureEntity" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="owner_customer_code" property="ownerCustomerCode"/>
+        <result column="owner_customer_name" property="ownerCustomerName"/>
+        <result column="counterparty_customer_code" property="counterpartyCustomerCode"/>
+        <result column="counterparty_customer_name" property="counterpartyCustomerName"/>
+        <result column="exposure_type" property="exposureType"/>
+        <result column="instrument_type" property="instrumentType"/>
+        <result column="currency" property="currency"/>
+        <result column="exposure_amount" property="exposureAmount"/>
+        <result column="utilized_amount" property="utilizedAmount"/>
+        <result column="secured_amount" property="securedAmount"/>
+        <result column="overdue_amount" property="overdueAmount"/>
+        <result column="provision_amount" property="provisionAmount"/>
+        <result column="days_past_due" property="daysPastDue"/>
+        <result column="maturity_date" property="maturityDate"/>
+        <result column="risk_classification" property="riskClassification"/>
+        <result column="collateral_type" property="collateralType"/>
+        <result column="confidence" property="confidence"/>
+        <result column="evidence_source" property="evidenceSource"/>
+        <result column="evidence_ref" property="evidenceRef"/>
+        <result column="as_of_date" property="asOfDate"/>
+        <result column="metadata_json" property="metadataJson"/>
+    </resultMap>
+
+    <select id="findAllActive" resultMap="findAllActiveResult">
+        SELECT id, owner_customer_code, owner_customer_name, counterparty_customer_code,
+               counterparty_customer_name, exposure_type, instrument_type, currency,
+               exposure_amount, utilized_amount, secured_amount, overdue_amount,
+               provision_amount, days_past_due, maturity_date, risk_classification,
+               collateral_type, confidence, evidence_source, evidence_ref, as_of_date,
+               metadata_json
+        FROM bsg_customer_exposure
+        WHERE status = 'active'
+        ORDER BY id
+    </select>
+
+</mapper>

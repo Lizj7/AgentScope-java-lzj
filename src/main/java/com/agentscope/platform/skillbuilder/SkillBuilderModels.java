@@ -1,13 +1,16 @@
 package com.agentscope.platform.skillbuilder;
 
 import com.fasterxml.jackson.databind.JsonNode;
+
 import java.util.List;
 
+/** SkillBuilderModels 类型，封装当前模块的数据与行为。 */
 public final class SkillBuilderModels {
 
-    private SkillBuilderModels() {
-    }
+    /** 创建业务对象并返回处理结果。 */
+    private SkillBuilderModels() {}
 
+    /** BuilderContext 类型，封装当前模块的数据与行为。 */
     public record BuilderContext(
             String sessionId,
             String status,
@@ -20,19 +23,16 @@ public final class SkillBuilderModels {
             List<String> missingInformation,
             JsonNode resourceStructure,
             List<BuilderMessage> messages,
-            List<BuilderAsset> assets) {
-    }
+            List<BuilderAsset> assets) {}
 
-    public record BuilderMessage(String role, String content) {
-    }
+    /** BuilderMessage 类型，封装当前模块的数据与行为。 */
+    public record BuilderMessage(String role, String content) {}
 
+    /** BuilderAsset 类型，封装当前模块的数据与行为。 */
     public record BuilderAsset(
-            String resourceType,
-            String relativePath,
-            String content,
-            int sizeBytes) {
-    }
+            String resourceType, String relativePath, String content, int sizeBytes) {}
 
+    /** BuilderTurn 类型，封装当前模块的数据与行为。 */
     public record BuilderTurn(
             String assistantMessage,
             String draftMarkdown,
@@ -42,6 +42,5 @@ public final class SkillBuilderModels {
             String suggestedSkillType,
             int readiness,
             List<String> missingInformation,
-            JsonNode resourceStructure) {
-    }
+            JsonNode resourceStructure) {}
 }

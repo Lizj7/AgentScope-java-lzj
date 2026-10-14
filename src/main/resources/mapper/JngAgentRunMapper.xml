@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentscope.platform.persistence.mapper.JngAgentRunMapper">
+    <resultMap id="findRecentResult" type="com.agentscope.platform.persistence.entity.JngAgentRunEntity" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="agent_id" property="agentId"/>
+        <result column="run_type" property="runType"/>
+        <result column="status" property="status"/>
+        <result column="input_text" property="inputText"/>
+        <result column="output_text" property="outputText"/>
+        <result column="error_message" property="errorMessage"/>
+        <result column="model_name" property="modelName"/>
+        <result column="started_at" property="startedAt"/>
+        <result column="finished_at" property="finishedAt"/>
+        <result column="created_at" property="createdAt"/>
+    </resultMap>
+
+    <resultMap id="findByIdResult" type="com.agentscope.platform.persistence.entity.JngAgentRunEntity" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="agent_id" property="agentId"/>
+        <result column="run_type" property="runType"/>
+        <result column="status" property="status"/>
+        <result column="input_text" property="inputText"/>
+        <result column="output_text" property="outputText"/>
+        <result column="error_message" property="errorMessage"/>
+        <result column="model_name" property="modelName"/>
+        <result column="started_at" property="startedAt"/>
+        <result column="finished_at" property="finishedAt"/>
+        <result column="created_at" property="createdAt"/>
+    </resultMap>
+
+    <resultMap id="loadLatestRunErrorsResult" type="com.agentscope.platform.persistence.entity.JngAgentRunEntity" autoMapping="false">
+        <result column="session_id" property="sessionId"/>
+        <result column="error_message" property="errorMessage"/>
+    </resultMap>
+
+    <select id="findRecent" resultMap="findRecentResult">
+        SELECT id, agent_id, run_type, status, input_text, output_text,
+               error_message, model_name, started_at, finished_at, created_at
+        FROM jng_agent_run
+        ORDER BY created_at DESC
+        LIMIT 100
+    </select>
+
+    <select id="findById" resultMap="findByIdResult">
+        SELECT id, agent_id, run_type, status, input_text, output_text,
+               error_message, model_name, started_at, finished_at, created_at
+        FROM jng_agent_run
+        WHERE id = #{id}
+    </select>
+
+    <update id="claimExecution">
+        UPDATE jng_agent_run run
+        SET status = 'running', updated_at = CURRENT_TIMESTAMP
+        WHERE run.id = #{runId}
+          AND run.session_id = #{sessionId}
+          AND run.status = 'queued'
+          AND EXISTS (
+              SELECT 1
+              FROM jng_agent_session session
+              WHERE session.id = #{sessionId} AND session.status = 'running'
+          )
+    </update>
+
+    <update id="renewRunLease">
+        UPDATE jng_agent_run
+        SET updated_at = CURRENT_TIMESTAMP
+        WHERE id = #{runId} AND session_id = #{sessionId} AND status = 'running'
+    </update>
+
+    <update id="finishRun">
+        UPDATE jng_agent_run
+        SET status = #{status}, output_text = #{output}, error_message = #{error},
+            finished_at = #{finishedAt}, updated_at = CURRENT_TIMESTAMP
+        WHERE id = #{id} AND status = 'running'
+    </update>
+
+    <update id="failRun">
+        UPDATE jng_agent_run
+        SET status = 'failed', error_message = #{error},
+            finished_at = #{finishedAt}, updated_at = CURRENT_TIMESTAMP
+        WHERE id = #{id} AND status = 'running'
+    </update>
+
+    <update id="finishDebugRun">
+        UPDATE jng_agent_run
+        SET status = #{status}, output_text = #{output}, error_message = #{error},
+            finished_at = #{finishedAt}, updated_at = CURRENT_TIMESTAMP
+        WHERE id = #{id}
+    </update>
+
+    <select id="countCurrentExecution" resultType="java.lang.Integer">
+        SELECT COUNT(*)
+        FROM jng_agent_run run
+        JOIN jng_agent_session session ON session.id = run.session_id
+        WHERE run.id = #{runId}
+          AND run.session_id = #{sessionId}
+          AND run.status = 'running'
+          AND session.status = 'running'
+    </select>
+
+    <update id="failExpiredRuns">
+        UPDATE jng_agent_run run
+        JOIN jng_agent_session session ON session.id = run.session_id
+        SET run.status = 'failed', run.error_message = #{error},
+            run.finished_at = CURRENT_TIMESTAMP, run.updated_at = CURRENT_TIMESTAMP
+        WHERE run.status IN ('queued', 'running')
+          AND session.status = 'failed'
+          AND JSON_UNQUOTE(JSON_EXTRACT(session.state_json, '$.runtime')) = 'agentscope-java'
+          AND run.updated_at &lt; TIMESTAMPADD(SECOND, -#{leaseSeconds}, CURRENT_TIMESTAMP)
+    </update>
+
+    <insert id="insertRun">
+        INSERT INTO jng_agent_run (
+            id, session_id, agent_id, run_type, status, input_text, model_name, started_at
+        ) VALUES (
+            #{id}, #{sessionId}, #{agentId}, #{runType}, #{status}, #{inputText}, #{modelName}, #{startedAt}
+        )
+    </insert>
+
+    <select id="loadLatestRunErrors" resultMap="loadLatestRunErrorsResult">
+        SELECT session_id, error_message
+        FROM jng_agent_run
+        WHERE session_id IN <foreach collection="sessionIds" item="item" open="(" separator="," close=")">#{item}</foreach>
+        ORDER BY session_id, created_at DESC
+    </select>
+
+</mapper>
