@@ -26,6 +26,7 @@
 | 文档 | 保留原因 |
 | --- | --- |
 | [前后端共用业务需求清单](REQUIREMENTS_BREAKDOWN.md) | 按业务模块整理需求编号、业务需求名称、业务需求描述及前后端归属 |
+| [主管智能体、舆情子任务与 NAS 工作区改造方案](SUPERVISOR_SANDBOX_DESIGN.md) | 目标设计：主管统一路由、任务级 BatchSandbox 挂载、SKILL 副本、恢复与清理 |
 | [开发约定](../AGENTS.md) | 从原 Python `AGENT.md` 适配的 Java 开发规则，包含表名前缀、数据迁移、智能体架构和验证要求 |
 | [TiDB 表结构](TIDB_SCHEMA.md) | 当前 25 张表、关系与约束、初始化及结构核验；与全量 DDL 配套 |
 | [切换运行手册](PHASE5_CUTOVER_RUNBOOK.md) | 详细备份、影子验证、legacy 会话路由、灰度及回切操作 |
