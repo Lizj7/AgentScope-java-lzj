@@ -647,6 +647,12 @@ public final class ErrorMessages {
     /** 聊天会话不存在。 */
     public static final String CHAT_CONVERSATION_NOT_FOUND = "聊天会话不存在";
 
+    /** 主智能体当前无可派发的子智能体。 */
+    public static final String CHAT_SUPER_AGENT_UNAVAILABLE = "主智能体当前没有可用的子智能体。";
+
+    /** 主智能体派发失败或返回了无效的决策。 */
+    public static final String CHAT_SUPER_AGENT_FAILED = "主智能体未能完成本轮处理，请重试此消息。";
+
     /** 构建器发布时必须使用已发布的 SKILL。 */
     public static final String BUILDER_PUBLICATION_REQUIRES_A_PUBLISHED_SKILL =
             "构建器发布时必须使用已发布的 SKILL";

@@ -29,13 +29,14 @@ test.beforeEach(async ({ page }) => {
   })
 })
 for (const [path, heading] of [
-  ['/', '对话'],
+  ['/', '智能体任务'],
+  ['/overview', '智能体开发控制台'],
   ['/skills', 'SKILL 工作台'],
   ['/mcps', 'MCP 管理'],
   ['/agents', '智能体编排'],
-  ['/runs', '对话'],
+  ['/runs', '智能体任务'],
   ['/tasks', '智能体任务'],
-  ['/relations', '对话'],
+  ['/relations', '客户关系'],
 ]) {
   test(`${path} renders ${heading}`, async ({ page }) => {
     await page.goto(path)

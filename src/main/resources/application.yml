@@ -57,6 +57,7 @@ platform:
   llm-base-url: ${LLM_BASE_URL:}
   llm-model: ${LLM_MODEL:}
   llm-models: ${LLM_MODELS:}
+  super-agent-subagent-ids: ${PLATFORM_SUPER_AGENT_SUBAGENT_IDS:}
   deepseek-api-key: ${DEEPSEEK_API_KEY:}
   deepseek-base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
   deepseek-model: ${DEEPSEEK_MODEL:deepseek-chat}

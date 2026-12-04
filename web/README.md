@@ -41,6 +41,28 @@ sessionStorage 保存的聊天 ID 恢复原对话。
 主要文件：`src/views/ChatView.vue`、`src/api/modules/conversations.js`、
 `src/components/sessions/AgentTaskCard.vue` 和 `src/styles/chat.css`。
 
+## 风险分析工作台样式
+
+共享布局使用浅蓝色主题、可收起的左侧导航和顶部页面标签。`/overview` 为总览，
+`/relations` 为客户关系查询；默认入口仍为 `/runs`。对话历史位于左侧，支持标题搜索和新建对话。
+空白对话中的卡片是输入示例，点击仅填入草稿，不自动发送，也不是实时舆情热点。
+
+聊天中的分析任务提供“执行阶段 / 排查名单 / 分析报告”视图和右侧任务进程。
+阶段来自已保存的 `stage_results` 和当前阶段，不在前端定义业务流程。
+任务分析完成前仅可查看“执行阶段”；任务成功完成且对应名单或报告已生成后，才启用相应结果视图和报告下载。
+切换结果视图保留未提交的人工审核内容；紧凑审核可勾选企业，“高级编辑”可编辑主体、关系、
+JSON 和审核意见。报告以 `report_generation` 阶段正文为准，可下载 Markdown。
+
+排查卡片读取阶段 `data_json` 中显式提供的 `screening_results`、`risk_assessments`、
+`risk_list`、`ratings` 或 `customers` 数组，并保留原始数据查看入口。支持企业名称、行业、编码、风险等级、
+敞口金额及币种、日期、命中原因和建议。兼容既有 `ratings` 的 `name/code/level/reason` 字段；缺失字段显示“未提供 / 未定级”，不推算金额或风险。
+没有兼容数组时显示提示，继续通过阶段产物或报告查看结果。最新名单为空时不回退到旧名单，
+模拟数据标记和提示继续保留。
+
+样式分别在 `styles/workspace.css`（共享布局）、`styles/chat.css`（聊天与紧凑审核）和
+`styles/task-workspace.css`（进程与结果卡片）。`e2e/workspace-style.spec.js` 验证桌面和移动端布局、
+结果视图切换、审核内容保留、报告下载及缺失字段处理。
+
 ## 代码位置
 
 | 目录或文件 | 用途 |

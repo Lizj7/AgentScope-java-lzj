@@ -6,7 +6,7 @@ import { modelsApi } from '../api/modules/models'
 import { conversationsApi } from '../api/modules/conversations'
 vi.mock('../api/modules/agents', () => ({ agentsApi: { list: vi.fn() } }))
 vi.mock('../api/modules/models', () => ({ modelsApi: { list: vi.fn() } }))
-vi.mock('../api/modules/conversations', () => ({ conversationsApi: { list: vi.fn(), create: vi.fn(), send: vi.fn(), get: vi.fn() } }))
+vi.mock('../api/modules/conversations', () => ({ conversationsApi: { list: vi.fn(), agentOptions: vi.fn(), create: vi.fn(), send: vi.fn(), get: vi.fn() } }))
 const { route, replace } = vi.hoisted(() => ({ route: { query: {} }, replace: vi.fn() }))
 vi.mock('vue-router', () => ({ useRoute: () => route, useRouter: () => ({ replace }) }))
 const chat = (messages = []) => ({ id: 'c1', title: '聊天', status: 'idle', model_name: 'model', messages })
@@ -22,6 +22,7 @@ beforeEach(() => {
   agentsApi.list.mockResolvedValue([{ id: 'a1', name: '舆情分析', description: '专业分析' }])
   modelsApi.list.mockResolvedValue({ default_model: 'model', models: ['model'] })
   conversationsApi.list.mockResolvedValue([])
+  conversationsApi.agentOptions.mockResolvedValue([])
   conversationsApi.create.mockResolvedValue(chat())
   conversationsApi.send.mockImplementation(async (id, body) => reply(body))
 })
@@ -132,4 +133,37 @@ it('retries an interrupted partial assistant reply using its original user messa
   await wrapper.findAll('button').find(button => button.text() === '重试此消息').trigger('click')
   await flushPromises()
   expect(conversationsApi.send).toHaveBeenCalledWith('c1', expect.objectContaining({ content: '原问题', request_id: 'retry-id' }), expect.any(Function), expect.any(AbortSignal))
+})
+
+it.each(['running', 'waiting_human', 'failed'])('keeps generated results locked while the task is %s', async (status) => {
+  route.query = { conversation: 'c1' }
+  conversationsApi.get.mockResolvedValue(chat([{ id: 'task-message', role: 'assistant', content: '正在分析', task: {
+    id: 'task1', status, current_stage: 'report_generation', stage_results: [
+      { id: 'list', stage_code: 'risk_rating', sequence_no: 1, data_json: { ratings: [{ name: '企业' }] } },
+      { id: 'report', stage_code: 'report_generation', sequence_no: 2, content_markdown: '# 已保存报告' },
+    ],
+  } }]))
+  await view()
+  for (const label of ['排查名单', '分析报告', '下载报告']) {
+    expect(wrapper.findAll('button').find(button => button.text() === label).attributes('disabled')).toBeDefined()
+  }
+  const execution = wrapper.findAll('button').find(button => button.text() === '执行阶段')
+  expect(execution.attributes('disabled')).toBeUndefined()
+  expect(execution.attributes('aria-pressed')).toBe('true')
+})
+
+it.each([
+  { name: 'missing results', stages: [], screening: false, report: false },
+  { name: 'an explicit empty list', stages: [{ id: 'list', stage_code: 'risk_rating', sequence_no: 1, data_json: { ratings: [] } }], screening: true, report: false },
+  { name: 'a report without a list', stages: [{ id: 'report', stage_code: 'report_generation', sequence_no: 1, content_markdown: '# 完整报告' }], screening: false, report: true },
+])('enables only available outputs after success: $name', async ({ stages, screening, report }) => {
+  route.query = { conversation: 'c1' }
+  conversationsApi.get.mockResolvedValue(chat([{ id: 'task-message', role: 'assistant', content: '分析完成', task: {
+    id: 'task1', status: 'succeeded', output_text: '   ', stage_results: stages,
+  } }]))
+  await view()
+  const enabled = label => wrapper.findAll('button').find(button => button.text() === label).attributes('disabled') === undefined
+  expect(enabled('排查名单')).toBe(screening)
+  expect(enabled('分析报告')).toBe(report)
+  expect(enabled('下载报告')).toBe(report)
 })

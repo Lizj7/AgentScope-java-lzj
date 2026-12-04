@@ -509,3 +509,18 @@ CREATE TABLE IF NOT EXISTS jng_chat_message (
     CONSTRAINT fk_chat_message_task FOREIGN KEY (task_session_id)
         REFERENCES jng_agent_session (id) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='聊天消息、幂等请求及智能体任务引用';
+
+CREATE TABLE `bsg_customer_risk_profile_snapshot` (
+    `cust_no` VARCHAR(64) NOT NULL COMMENT '行内客户号',
+    `cust_name` VARCHAR(200) NOT NULL COMMENT '客户名称',
+    `cust_type` VARCHAR(20) NOT NULL COMMENT '客户类型：个人、企业',
+    `agreement_no` VARCHAR(100) NOT NULL COMMENT '当前生效授信协议号',
+    `exposure_amount` DECIMAL(20,2) DEFAULT NULL COMMENT '客户在该日期、该币种下的敞口；NULL表示未知，0表示明确为零',
+    `currency` VARCHAR(8) NOT NULL COMMENT '敞口币种，例如CNY、USD，不同币种分别保存',
+    `industry_agg` TEXT DEFAULT NULL COMMENT '标准化行业集合，使用中文分号；分隔，去重且首尾不带分隔符',
+    `source_batch_no` VARCHAR(100) NOT NULL COMMENT '来源数据批次号，用于加工核验和追溯',
+    `created_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '记录创建时间，UTC',
+    `updated_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '记录更新时间',
+    PRIMARY KEY (`cust_no`),
+    KEY `idx_source_batch` (`source_batch_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='客户舆情排查宽表：客户范围、行业聚合及敞口日期快照';

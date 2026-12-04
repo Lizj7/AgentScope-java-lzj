@@ -6,4 +6,5 @@ import './styles/base.css'
 import './styles/components.css'
 import './styles/review.css'
 import './styles/sessions.css'
+import './styles/workspace.css'
 createApp(App).use(createPinia()).use(router).mount('#app')

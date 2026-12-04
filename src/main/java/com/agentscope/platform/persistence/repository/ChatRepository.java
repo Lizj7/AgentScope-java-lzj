@@ -139,7 +139,10 @@ public class ChatRepository {
         }
         int updated =
                 jngChatMessageMapper.finishAssistantMessage(
-                        Map.of("id", id, "request", request.requestId(), "output", output));
+                        new QueryParameters("id", id)
+                                .addValue("request", request.requestId())
+                                .addValue("output", output)
+                                .addValue("task", taskId));
         if (updated == 0) {
             int sequence = messages(id).stream().mapToInt(Message::sequenceNo).max().orElse(0) + 1;
             insert(

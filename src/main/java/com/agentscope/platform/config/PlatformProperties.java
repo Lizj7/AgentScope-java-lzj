@@ -5,6 +5,8 @@ import com.agentscope.platform.domain.CutoverMode;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import java.util.List;
+
 /** PlatformProperties 环境配置绑定对象，敏感配置通过环境变量注入。 */
 @ConfigurationProperties(prefix = "platform")
 public class PlatformProperties {
@@ -24,6 +26,8 @@ public class PlatformProperties {
     private String llmModel = "";
 
     private String llmModels = "";
+
+    private List<String> superAgentSubagentIds = List.of();
 
     private int runtimeWorkers = RuntimeLimits.DEFAULT_WORKERS;
 
@@ -139,6 +143,16 @@ public class PlatformProperties {
     /** 读取当前对象的配置或业务属性。 */
     public String getLlmModels() {
         return llmModels;
+    }
+
+    /** 读取主智能体可派发的智能体 ID。 */
+    public List<String> getSuperAgentSubagentIds() {
+        return superAgentSubagentIds;
+    }
+
+    /** 绑定部署环境配置的子智能体名单。 */
+    public void setSuperAgentSubagentIds(List<String> ids) {
+        superAgentSubagentIds = List.copyOf(ids);
     }
 
     /** 读取当前对象的配置或业务属性。 */

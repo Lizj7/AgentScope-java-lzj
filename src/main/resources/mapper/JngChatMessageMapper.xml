@@ -32,7 +32,8 @@
     </update>
 
     <update id="finishAssistantMessage">
-        UPDATE jng_chat_message SET content = #{output}, status = 'succeeded', error_message = NULL
+        UPDATE jng_chat_message SET content = #{output}, status = 'succeeded', error_message = NULL,
+            task_session_id = #{task,jdbcType=VARCHAR}
         WHERE conversation_id = #{id} AND request_id = #{request} AND role = 'assistant'
     </update>
 

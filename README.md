@@ -97,6 +97,10 @@ SKILL 或 MCP。输入 `@` 后从候选列表选择智能体，或点击 `@ 智�
 携带原聊天 ID，回到离开前的会话。“查看分析任务历史”直接打开历史记录，选中任务后进入
 “任务详情”，查看进度、人工审核和最终报告。普通聊天使用模型真实流式输出，收到第一段即显示。
 
+将当前环境已配置的舆情分析 Agent UUID 填入 `PLATFORM_SUPER_AGENT_SUBAGENT_IDS` 后，聊天的
+`@` 菜单会提供「主智能体」。主智能体根据本轮意图直接回答，或派发到允许名单中的一个专业智能体。
+舆情分析使用独立的任务会话，并在原对话中展示人工审核、执行进度和报告。多个 Agent UUID 使用英文逗号分隔。
+
 聊天使用独立的 `jng_chat_conversation`、`jng_chat_message` 表；分析任务仍使用现有 `jng_agent_session`。
 空库使用完整 [tidb_schema.sql](scripts/sql/tidb_schema.sql) 初始化，包含当前全部 25 张表。
 已有数据的库先比对当前 DDL，再制定保留数据的差异升级方案；应用启动不自动执行迁移。
@@ -105,6 +109,7 @@ SKILL 或 MCP。输入 `@` 后从候选列表选择智能体，或点击 `@ 智�
 
 - `POST /api/v1/conversations`：请求 `{ "model_name": "已配置模型" }`，也可传 `{}` 使用默认模型。
 - `GET /api/v1/conversations`：最近 100 个聊天的摘要列表。
+- `GET /api/v1/conversations/agent-options`：可用的主智能体入口；没有可派发的子智能体时返回空列表。
 - `GET /api/v1/conversations/{id}`：全部聊天消息和关联任务详情。
 - `POST /api/v1/conversations/{id}/messages`：兼容的完整回复接口。
 - `POST /api/v1/conversations/{id}/messages/stream`：页面使用的 POST SSE 流式接口，事件为
@@ -121,7 +126,8 @@ SKILL 或 MCP。输入 `@` 后从候选列表选择智能体，或点击 `@ 智�
 }
 ```
 
-`agent_id` 可空；仅显式选择智能体时携带其 ID。正文中的邮箱或未选择的 `@文字` 不会触发分析。
+`agent_id` 可空；仅显式选择智能体时携带其 ID。选择主智能体时使用 `agent-options` 返回的 ID。
+正文中的邮箱或未选择的 `@文字` 不会触发分析。
 每轮 `request_id` 使用新的 UUID；网络重试复用原 UUID 和原消息内容，防止重复消息或重复分析。
 失败轮次保存为 `failed`，最新失败消息可使用同一 UUID 重试；若后面已有新消息，应作为新消息发送。
 生成失败返回带失败消息和已生成部分回复的会话；参数非法为 422，不同内容复用 UUID 或同会话并发发送为 409。

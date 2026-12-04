@@ -3,10 +3,13 @@ package com.agentscope.platform.service;
 import com.agentscope.platform.chat.ChatContextAssembler;
 import com.agentscope.platform.chat.ChatContextAssembler.Context;
 import com.agentscope.platform.chat.ChatModel;
+import com.agentscope.platform.chat.ChatSubagentRouter;
 import com.agentscope.platform.common.constant.ChatLimits;
+import com.agentscope.platform.common.constant.ErrorMessages;
 import com.agentscope.platform.common.constant.MessageRoles;
 import com.agentscope.platform.common.constant.RecordStatus;
 import com.agentscope.platform.common.exception.ApiRequestException;
+import com.agentscope.platform.dto.ChatDtos.ChatAgentOption;
 import com.agentscope.platform.dto.ChatDtos.ChatMessageRequest;
 import com.agentscope.platform.dto.ChatDtos.ChatMessageView;
 import com.agentscope.platform.dto.ChatDtos.ConversationView;
@@ -28,7 +31,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -47,6 +52,7 @@ public class ChatService {
     private final ModelCatalogService models;
     private final ChatModel model;
     private final ChatContextAssembler contexts;
+    private final ChatSubagentRouter subagents;
     private final TransactionTemplate transactions;
 
     @Qualifier("chatRuntimeExecutor")
@@ -61,6 +67,11 @@ public class ChatService {
     /** 处理 list 对应的业务逻辑。 */
     public List<ConversationView> list() {
         return repository.list().stream().map(item -> view(item, List.of())).toList();
+    }
+
+    /** 读取聊天可用的主智能体入口。 */
+    public List<ChatAgentOption> agentOptions() {
+        return subagents.options();
     }
 
     /** 读取当前对象的配置或业务属性。 */
@@ -159,47 +170,11 @@ public class ChatService {
                     }
                 };
         FutureTask<Generated> generation =
-                new FutureTask<>(
-                        () -> {
-                            Context context =
-                                    contexts.assemble(
-                                            reservation.modelName(),
-                                            reservation.conversation().summary(),
-                                            reservation.conversation().summaryThrough(),
-                                            reservation.history(),
-                                            request.content());
-                            String output =
-                                    onDelta == null
-                                            ? model.generate(
-                                                    reservation.modelName(), context.messages())
-                                            : model.stream(
-                                                    reservation.modelName(),
-                                                    context.messages(),
-                                                    receive);
-                            return new Generated(context, output);
-                        });
+                new FutureTask<>(() -> generate(turn, onDelta == null ? null : receive));
         try {
             executor.execute(generation);
             Generated generated = generation.get(ChatLimits.REPLY_WAIT_SECONDS, TimeUnit.SECONDS);
-            transactions.executeWithoutResult(
-                    status -> {
-                        if (!sameGeneration(repository.find(id, true), reservation)) {
-                            throw new ApiRequestException(HttpStatus.CONFLICT, "该生成请求已过期。");
-                        }
-                        // Polling may update a task report while the model is generating. Do not
-                        // save a stale summary.
-                        boolean changed =
-                                hasTaskReportChanged(
-                                        repository.messages(id), reservation.history());
-                        repository.finish(
-                                id,
-                                request,
-                                reservation.modelName(),
-                                generated.output(),
-                                changed ? null : generated.context().summary(),
-                                changed ? 0 : generated.context().summaryThrough(),
-                                null);
-                    });
+            transactions.executeWithoutResult(status -> finishGeneration(turn, generated));
         } catch (Exception exception) {
             cancelled.set(true);
             generation.cancel(true);
@@ -222,10 +197,75 @@ public class ChatService {
                         repository.fail(
                                 id,
                                 request.requestId(),
-                                partial.isEmpty() ? "回复生成失败，请重试此消息。" : "回复生成失败，已保留生成内容，请重试此消息。");
+                                failureMessage(request, partial.isEmpty(), exception));
                     });
         }
         return get(id);
+    }
+
+    /** 在事务外完成主智能体路由或对话生成。 */
+    private Generated generate(PreparedTurn turn, Consumer<String> onDelta) {
+        Reservation reservation = turn.reservation;
+        Conversation conversation = reservation.conversation();
+        String modelName = reservation.modelName();
+        String content = turn.request.content();
+        if (ChatSubagentRouter.SUPER_AGENT_ID.equals(turn.request.agentId())) {
+            String input = taskInput(conversation, reservation.history(), content);
+            Optional<String> target = subagents.select(modelName, input);
+            if (target.isPresent()) {
+                return new Generated(
+                        null,
+                        conversation.summary(),
+                        conversation.summaryThrough(),
+                        new SessionCreateRequest(target.get(), input, modelName));
+            }
+        }
+        Context context =
+                contexts.assemble(
+                        modelName,
+                        conversation.summary(),
+                        conversation.summaryThrough(),
+                        reservation.history(),
+                        content);
+        String output = onDelta == null
+                ? model.generate(modelName, context.messages())
+                : model.stream(modelName, context.messages(), onDelta);
+        return new Generated(output, context.summary(), context.summaryThrough(), null);
+    }
+
+    /** 在同一事务内创建子任务、关联消息并释放生成占用。 */
+    private void finishGeneration(PreparedTurn turn, Generated generated) {
+        Reservation reservation = turn.reservation;
+        if (!sameGeneration(repository.find(turn.id, true), reservation)) {
+            throw new ApiRequestException(HttpStatus.CONFLICT, "该生成请求已过期。");
+        }
+        boolean changed = hasTaskReportChanged(repository.messages(turn.id), reservation.history());
+        AgentSessionView task = generated.delegation() == null
+                ? null
+                : runtime.createSession(generated.delegation());
+        repository.finish(
+                turn.id,
+                turn.request,
+                reservation.modelName(),
+                task == null ? generated.output() : taskResult(task),
+                changed ? null : generated.summary(),
+                changed ? 0 : generated.summaryThrough(),
+                task == null ? null : task.id());
+    }
+
+    /** 为失败的聊天轮次保存可直接展示的错误。 */
+    private String failureMessage(ChatMessageRequest request, boolean noPartial, Exception failure) {
+        if (!noPartial) {
+            return "回复生成失败，已保留生成内容，请重试此消息。";
+        }
+        if (ChatSubagentRouter.SUPER_AGENT_ID.equals(request.agentId())) {
+            Throwable cause = failure instanceof ExecutionException ? failure.getCause() : failure;
+            if (cause instanceof ApiRequestException rejection && rejection.getDetail() instanceof String detail) {
+                return detail;
+            }
+            return ErrorMessages.CHAT_SUPER_AGENT_FAILED;
+        }
+        return "回复生成失败，请重试此消息。";
     }
 
     /** 处理 reserve 对应的业务逻辑。 */
@@ -266,7 +306,9 @@ public class ChatService {
         }
         repository.requireIdle(conversation);
         repository.begin(id, request, selected, previous != null);
-        if (request.agentId() != null && !request.agentId().isBlank()) {
+        if (request.agentId() != null
+                && !request.agentId().isBlank()
+                && !ChatSubagentRouter.SUPER_AGENT_ID.equals(request.agentId())) {
             String input = taskInput(conversation, history, request.content());
             AgentSessionView task =
                     runtime.createSession(
@@ -413,5 +455,5 @@ public class ChatService {
             boolean duplicate) {}
 
     /** Generated 类型，封装当前模块的数据与行为。 */
-    private record Generated(Context context, String output) {}
+    private record Generated(String output, String summary, int summaryThrough, SessionCreateRequest delegation) {}
 }

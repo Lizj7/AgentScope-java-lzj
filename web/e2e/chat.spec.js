@@ -72,6 +72,40 @@ test('default conversation remembers history, routes one explicit mention and sh
   await page.screenshot({ path: '/tmp/agentscope-chat-mobile.png', fullPage: true })
 })
 
+test('the supervisor sends a structured mention and shows the delegated agent', async ({ page }) => {
+  const supervisor = { id: '00000000-0000-0000-0000-000000000000', name: '主智能体', description: '按本轮任务选择专业智能体' }
+  let current = { id: 'delegated-chat', title: '新对话', model_name: 'model', status: 'idle', messages: [] }
+  const task = { id: 'task1', agent_id: 'agent', status: 'waiting_human', model_name: 'model', current_stage: 'entity_resolution',
+    events: [], stage_results: [], pending_interaction: { id: 'review', request_json: fixture.request } }
+  const json = body => ({ contentType: 'application/json', body: JSON.stringify(body) })
+  await page.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/models')) return route.fulfill(json({ default_model: 'model', models: ['model'] }))
+    if (path.endsWith('/agents')) return route.fulfill(json([{ id: 'agent', name: '舆情分析', description: '专业分析' }]))
+    if (path.endsWith('/agent-options')) return route.fulfill(json([supervisor]))
+    if (path.endsWith('/conversations')) return route.fulfill(json(route.request().method() === 'POST' ? current : []))
+    if (path.endsWith('/messages/stream')) {
+      const request = route.request().postDataJSON()
+      expect(request).toMatchObject({ agent_id: supervisor.id, content: '请分析这则舆情。' })
+      current = { ...current, messages: [
+        { id: 'user', role: 'user', content: request.content, agent_id: supervisor.id, status: 'succeeded' },
+        { id: 'reply', role: 'assistant', content: '正在等待人工审核。', agent_id: supervisor.id, status: 'succeeded', task },
+      ] }
+      return route.fulfill({ contentType: 'text/event-stream', body: `event: complete\ndata: ${JSON.stringify(current)}\n\n` })
+    }
+    return route.fulfill(json(current))
+  })
+  await page.goto('/runs')
+  await page.getByRole('button', { name: '@ 选择智能体' }).click()
+  await page.getByRole('button', { name: /主智能体/ }).click()
+  await page.getByRole('textbox', { name: '消息内容' }).fill('请分析这则舆情。')
+  await page.getByRole('button', { name: /发送并分析/ }).click()
+  await expect(page.getByText('执行智能体 · 舆情分析')).toBeVisible()
+  await expect(page.locator('.human-review')).toBeVisible()
+  await expect(page.locator('.chat-mention')).toHaveCount(0)
+  await page.screenshot({ path: '/tmp/agentscope-super-agent-delegated.png' })
+})
+
 test('displays the first streamed chunk while the server is still generating', async ({ page }) => {
   const { createServer } = await import('node:http')
   let finish

@@ -49,5 +49,5 @@
   .session-stage span { grid-column: 1 / -1; }
 }
 
-.return-to-chat { display: inline-flex; align-items: center; padding: 9px 14px; margin-right: 8px; color: #36584b; background: #e4ebe5; border: 1px solid #cbd6cf; border-radius: 8px; text-decoration: none; font-size: 12px; }
-.return-to-chat:hover { background: #d4dfd7; }
+.return-to-chat { display: inline-flex; align-items: center; padding: 9px 14px; margin-right: 8px; color: #329bc6; background: #edf5fc; border: 1px solid #ccdcf2; border-radius: 8px; text-decoration: none; font-size: 12px; }
+.return-to-chat:hover { background: #dfedfb; }

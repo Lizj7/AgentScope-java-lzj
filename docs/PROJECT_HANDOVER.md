@@ -591,6 +591,7 @@ MCP 上下文不加载 DataSource/Repository/业务 Service，常驻运行包排
 | GET | `/cutover/readiness` | 无 | 200 CutoverReadinessView，模式/证据/计数/阻断项 |
 | POST | `/conversations` | CreateConversationRequest，允许 `{}` | 201 ConversationView，创建空对话 |
 | GET | `/conversations` | 无 | 200 最近更新的 100 个 ConversationView，messages 为空列表 |
+| GET | `/conversations/agent-options` | 无 | 200 聊天专用主智能体选项，包含 `id/name/description` |
 | GET | `/conversations/{id}` | 无 | 200 ConversationView，全部消息及关联 task；会修复过期/回填结果 |
 | POST | `/conversations/{id}/messages` | ChatMessageRequest | 200 ConversationView；普通聊天等待完成，@ 分支创建异步任务 |
 | POST | `/conversations/{id}/messages/stream` | 同上，Accept: text/event-stream | 200 SSE：accepted、delta、complete、error |
@@ -764,10 +765,17 @@ Session 列表不含事件内容；详情事件只来自最新一次 Run，不�
 | --- | --- | --- |
 | request_id | 必填，标准 36 字符 UUID；Service 额外校验规范 UUID 文本 | 客户端生成，同一轮网络重发使用原值；作用域为当前 Conversation |
 | content | 必填非空白，最多 12000 字符 | 用户正文；相同 request_id 必须保留原正文 |
-| agent_id | 可空，最多 36 字符 | 非空白则创建该 Agent 的任务；为空/未传则普通聊天；不靠正文识别 @ |
+| agent_id | 可空，最多 36 字符 | 普通 Agent ID 直接创建任务；主智能体选项 ID 先路由；为空/未传则普通聊天 |
 | model_name | 可空，最多 128 字符 | 正常新轮未传沿用对话最近模型，重发未传用原轮模型；空串使用环境默认；必须在模型目录内 |
 
 @ 分支显式传所选模型到 createSession，所以它优先于 Agent 默认模型。会话最近模型在本轮 begin 更新；每条消息保留实际选模。修改全局候选清单可能使原轮重试的模型不再可选，此时应作为新消息使用有效模型。agent_id 在 DTO 仅有长度约束，资源有效性由 RuntimeCommandService 校验。
+
+`PLATFORM_SUPER_AGENT_SUBAGENT_IDS` 配置可派发 Agent 的 UUID 列表。将启用的舆情分析 Agent UUID
+加入名单即可接入，后续新增专业智能体也使用同一名单。入口使用保留 UUID
+`00000000-0000-0000-0000-000000000000`，消息的 `agent_id` 记录用户选择的入口，`task_session_id`
+关联子任务，子任务的 `agent_id` 记录实际执行者。主智能体在事务外使用选定模型路由，候选需要启用且绑定主控
+SKILL。每轮可直接走普通回答，或通过 `RuntimeCommandService` 创建一个子任务。创建、聊天关联在同一事务内提交，
+事务提交后才调度。报告回填、人工审核、绑定快照和失败恢复使用现有任务逻辑。
 
 同步 POST `/conversations/{id}/messages` 的普通示例（替换对话路径 ID）：
 
@@ -946,7 +954,9 @@ ZIP 可为根 `SKILL.md` 或单一顶层目录内 `SKILL.md`；拒绝路径穿�
 
 ### 9.1 入口和当前路由
 
-[`web/src/router/index.js`](../web/src/router/index.js) 使用 history 路由：`/` 跳 `/runs`；`/skills`、`/skills/library` 为 SKILL 工作台；`/mcps` 为 MCP 管理；`/agents` 为 Agent 编排；`/runs` 展示 **ChatView**（聊天）；`/tasks` 展示 **SessionsView**（完整任务与历史）。`/relations` 当前重定向 `/runs`；未知路由回到首页。任务 HTTP `/sessions` 保持兼容。
+[`web/src/router/index.js`](../web/src/router/index.js) 使用 history 路由：`/` 跳 `/runs`；`/overview` 为总览；`/skills`、`/skills/library` 为 SKILL 工作台；`/mcps` 为 MCP 管理；`/agents` 为 Agent 编排；`/runs` 展示 **ChatView**（智能体任务工作台，默认普通聊天）；`/tasks` 展示 **SessionsView**（完整任务与历史）；`/relations` 展示客户关系查询。未知路由回到首页。任务 HTTP `/sessions` 保持兼容。
+
+共享界面采用浅蓝色主题、可收起的导航和顶部页面标签。聊天历史移入左侧并支持标题搜索；聊天中的任务提供执行阶段、排查名单、分析报告及右侧任务进程。排查卡片仅展示兼容的阶段结构化数据，缺失字段不推算，模拟提示保留；没有结构化名单时可继续查看阶段产物和报告。视图切换保留未提交审核内容，紧凑审核提供高级编辑入口。数据形态和样式维护位置见 [`web/README.md`](../web/README.md#风险分析工作台样式)。
 
 仓库存在 `DashboardView.vue`、`RelationsView.vue`，不代表它们当前均为可访问菜单。新增页面需核对 router 与 [`AppShell.vue`](../web/src/layouts/AppShell.vue)，避免只建组件未挂入口。
 
@@ -987,7 +997,7 @@ ZIP 可为根 `SKILL.md` 或单一顶层目录内 `SKILL.md`；拒绝路径穿�
 
 ### 9.4 聊天页面的交互和恢复约定
 
-`ChatView` 并行加载对话列表、模型清单和 Agent 列表；没有 Agent 仍可普通聊天。新建对话按钮先清空当前页面，首次发送时才创建数据库记录。已打开的对话 ID 写入 `/runs?conversation=<UUID>`，显式带此 query 的刷新会加载历史；左侧可再次选择最近对话。
+`ChatView` 并行加载对话列表、模型清单、Agent 列表和聊天专用的主智能体选项；没有 Agent 仍可普通聊天。新建对话按钮先清空当前页面，首次发送时才创建数据库记录。已打开的对话 ID 写入 `/runs?conversation=<UUID>`，显式带此 query 的刷新会加载历史；左侧可再次选择最近对话。
 
 输入 @ 的候选触发要求其前面为起始/空白；必须选择候选或点击“@ 智能体”选中，才能传 agent_id。选择后移除输入中的候选片段，用独立标签表示本轮 Agent。收到 accepted 清空正文和本轮 Agent；模型选择保留。Enter 不直接发送，Ctrl/Cmd+Enter 且非输入法组词时发送。
 

@@ -8,6 +8,8 @@ import static org.mockito.Mockito.when;
 
 import com.agentscope.platform.PlatformApplication;
 import com.agentscope.platform.chat.ChatModel;
+import com.agentscope.platform.chat.ChatSubagentRouter;
+import com.agentscope.platform.config.PlatformProperties;
 import com.agentscope.platform.runtime.RuntimeRecoveryService;
 import com.agentscope.platform.runtime.SessionExecutionCoordinator;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -39,6 +41,8 @@ class ChatTidbIntegrationTest {
     @Autowired private TestRestTemplate http;
 
     @Autowired private JdbcTemplate jdbc;
+
+    @Autowired private PlatformProperties properties;
 
     @MockitoBean private ChatModel model;
 
@@ -93,16 +97,7 @@ class ChatTidbIntegrationTest {
                 http.getForObject("/api/v1/conversations/" + conversationId, JsonNode.class);
         assertThat(reloaded.path("messages")).hasSize(4);
 
-        String agent =
-                jdbc.queryForObject(
-                        """
-                        SELECT agent.id FROM pmg_agent agent
-                        JOIN pmg_agent_skill_binding binding ON binding.agent_id = agent.id
-                        WHERE agent.status = 'active'
-                          AND binding.binding_role = 'orchestrator' AND binding.enabled = TRUE
-                        ORDER BY agent.created_at DESC LIMIT 1
-                        """,
-                        String.class);
+        String agent = activeAgent();
         JsonNode analysis =
                 send(
                         Map.of(
@@ -146,6 +141,55 @@ class ChatTidbIntegrationTest {
         assertThat(calls).hasSize(3);
         assertThat(calls.get(2).stream().map(Msg::getTextContent)).contains("完整分析报告：风险较低");
         assertThat(followup.path("messages").get(7).path("agent_id").isNull()).isTrue();
+    }
+
+    @Test
+    void supervisorDelegationPersistsTheWorkerAndReplaysWithOneSession() {
+        List<String> previous = properties.getSuperAgentSubagentIds();
+        String agent = previous.isEmpty() ? activeAgent() : previous.get(0);
+        if (previous.isEmpty()) {
+            properties.setSuperAgentSubagentIds(List.of(agent));
+        }
+        try {
+            String supervisor = ChatSubagentRouter.SUPER_AGENT_ID;
+            JsonNode options =
+                    http.getForObject("/api/v1/conversations/agent-options", JsonNode.class);
+            assertThat(options).hasSize(1);
+            assertThat(options.get(0).path("id").asText()).isEqualTo(supervisor);
+            when(model.generate(any(), any())).thenReturn(agent);
+            conversationId =
+                    http.postForObject("/api/v1/conversations", Map.of(), JsonNode.class)
+                            .path("id").asText();
+            Map<String, String> request =
+                    Map.of(
+                            "request_id", UUID.randomUUID().toString(),
+                            "content", "chat-integration-test: 通过主智能体分析舆情",
+                            "agent_id", supervisor);
+
+            JsonNode messages = send(request).path("messages");
+
+            assertThat(messages).hasSize(2);
+            assertThat(messages.get(0).path("agent_id").asText()).isEqualTo(supervisor);
+            JsonNode worker = messages.get(1).path("task");
+            assertThat(worker.path("agent_id").asText()).isEqualTo(agent);
+            assertThat(send(request).path("messages").get(1).path("task_session_id"))
+                    .isEqualTo(worker.path("id"));
+            verify(coordinator, times(1)).submit(any());
+        } finally {
+            properties.setSuperAgentSubagentIds(previous);
+        }
+    }
+
+    private String activeAgent() {
+        return jdbc.queryForObject(
+                """
+                SELECT agent.id FROM pmg_agent agent
+                JOIN pmg_agent_skill_binding binding ON binding.agent_id = agent.id
+                WHERE agent.status = 'active'
+                  AND binding.binding_role = 'orchestrator' AND binding.enabled = TRUE
+                ORDER BY agent.created_at DESC LIMIT 1
+                """,
+                String.class);
     }
 
     @Test

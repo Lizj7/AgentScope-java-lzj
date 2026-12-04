@@ -4,19 +4,26 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.agentscope.platform.chat.ChatContextAssembler;
 import com.agentscope.platform.chat.ChatModel;
+import com.agentscope.platform.chat.ChatSubagentRouter;
 import com.agentscope.platform.common.exception.ApiRequestException;
 import com.agentscope.platform.config.PlatformProperties;
+import com.agentscope.platform.dto.AgentViews.AgentBindingView;
+import com.agentscope.platform.dto.AgentViews.AgentView;
 import com.agentscope.platform.dto.ChatDtos.ChatMessageRequest;
 import com.agentscope.platform.dto.ChatDtos.ConversationView;
+import com.agentscope.platform.dto.RuntimeRequests.SessionCreateRequest;
 import com.agentscope.platform.dto.SessionViews.AgentSessionView;
 import com.agentscope.platform.dto.SessionViews.AgentStageResultView;
 import com.agentscope.platform.persistence.mapper.JngChatConversationMapper;
 import com.agentscope.platform.persistence.mapper.JngChatMessageMapper;
+import com.agentscope.platform.persistence.repository.AgentQueryRepository;
 import com.agentscope.platform.persistence.repository.ChatRepository;
 import com.agentscope.platform.persistence.repository.SessionQueryRepository;
 import com.agentscope.platform.service.ChatService;
@@ -44,9 +51,13 @@ import java.util.concurrent.TimeUnit;
 
 class ChatServiceTest {
 
+    private static final String SUPER_AGENT = ChatSubagentRouter.SUPER_AGENT_ID;
+    private static final String OPINION_AGENT = "11111111-1111-4111-8111-111111111111";
+
     private ChatRepository repository;
     private JdbcTemplate jdbc;
     private RuntimeCommandService runtime;
+    private AgentQueryRepository agents;
     private SessionQueryRepository sessions;
     private PlatformProperties properties;
     private List<List<Msg>> calls;
@@ -82,6 +93,7 @@ class ChatServiceTest {
                         MybatisTestSupport.mapper(JngChatConversationMapper.class, dataSource),
                         MybatisTestSupport.mapper(JngChatMessageMapper.class, dataSource));
         runtime = mock(RuntimeCommandService.class);
+        agents = mock(AgentQueryRepository.class);
         sessions = mock(SessionQueryRepository.class);
         properties = new PlatformProperties();
         properties.setLlmModel("test-model");
@@ -102,6 +114,7 @@ class ChatServiceTest {
                 new ModelCatalogService(properties),
                 model,
                 new ChatContextAssembler(model),
+                new ChatSubagentRouter(properties, agents, model),
                 new org.springframework.transaction.support.TransactionTemplate(
                         new DataSourceTransactionManager(jdbc.getDataSource())),
                 Runnable::run);
@@ -192,6 +205,82 @@ class ChatServiceTest {
         assertThat(calls.get(0).stream().map(Msg::getTextContent)).contains("完整报告：风险较低");
         assertThat(service.get(id).messages().get(3).agentId()).isNull();
         org.mockito.Mockito.verify(runtime, org.mockito.Mockito.times(1)).createSession(any());
+    }
+
+    @Test
+    void supervisorDelegatesOneAllowedTaskAndPreservesTheConversationLinkOnReplay() {
+        String id = service.create(null).id();
+        enableOpinionAgent();
+        ChatService supervisor = service((name, messages) -> OPINION_AGENT);
+        assertThat(supervisor.agentOptions()).extracting(option -> option.id()).containsExactly(SUPER_AGENT);
+        when(runtime.createSession(any())).thenReturn(task("running"));
+        when(sessions.findById("task")).thenReturn(Optional.of(task("running")));
+        ChatMessageRequest request = request("分析该舆情对银行客户的风险", SUPER_AGENT);
+
+        ConversationView result = supervisor.send(id, request);
+
+        assertThat(result.messages().get(0).agentId()).isEqualTo(SUPER_AGENT);
+        assertThat(result.messages().get(1).taskSessionId()).isEqualTo("task");
+        assertThat(supervisor.send(id, request).messages()).hasSize(2);
+        verify(runtime, times(1))
+                .createSession(new SessionCreateRequest(OPINION_AGENT, request.content(), "test-model"));
+
+        when(sessions.findById("task")).thenReturn(Optional.of(task("succeeded")));
+        assertThat(supervisor.get(id).messages().get(1).content()).isEqualTo("完整报告：风险较低");
+    }
+
+    @Test
+    void supervisorAnswersOrdinaryQuestionsAndRejectsChoicesOutsideTheAllowlist() {
+        String id = service.create(null).id();
+        enableOpinionAgent();
+        ChatModel model = mock(ChatModel.class);
+        when(model.generate(any(), any())).thenReturn("reply", "直接回答", "unauthorized-id");
+        ChatService supervisor = service(model);
+
+        assertThat(supervisor.send(id, request("你好", SUPER_AGENT)).messages().get(1).content())
+                .isEqualTo("直接回答");
+        assertThat(supervisor.send(id, request("换一个智能体", SUPER_AGENT)).messages().get(2).status())
+                .isEqualTo("failed");
+        verifyNoInteractions(runtime);
+    }
+
+    @Test
+    void supervisorRetryCanLinkATaskOnAnExistingPartialReply() {
+        String id = service.create(null).id();
+        enableOpinionAgent();
+        ChatModel model = mock(ChatModel.class);
+        when(model.generate(any(), any())).thenReturn("reply", OPINION_AGENT);
+        when(model.stream(any(), any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            java.util.function.Consumer<String> delta = invocation.getArgument(2);
+                            delta.accept("未完成回复");
+                            throw new IllegalStateException("provider disconnected");
+                        });
+        ChatService supervisor = service(model);
+        ChatMessageRequest request = request("分析新闻", SUPER_AGENT);
+        assertThat(supervisor.complete(supervisor.prepare(id, request), text -> {}).messages())
+                .hasSize(2);
+        when(runtime.createSession(any())).thenReturn(task("running"));
+        when(sessions.findById("task")).thenReturn(Optional.of(task("running")));
+
+        ConversationView retried = supervisor.send(id, request);
+
+        assertThat(retried.messages()).hasSize(2);
+        assertThat(retried.messages().get(1).taskSessionId()).isEqualTo("task");
+    }
+
+    private void enableOpinionAgent() {
+        properties.setSuperAgentSubagentIds(List.of(OPINION_AGENT));
+        AgentBindingView binding =
+                new AgentBindingView(
+                        "binding", "skill", "version", true,
+                        "orchestrator", "orchestrator", "opinion", "舆情风险", 1);
+        AgentView agent =
+                new AgentView(
+                        OPINION_AGENT, "舆情分析", "分析银行客户的舆情风险", "", "openai", "test-model",
+                        0.5, 10, "active", null, null, List.of(binding), List.of());
+        when(agents.findAll()).thenReturn(List.of(agent));
     }
 
     @Test

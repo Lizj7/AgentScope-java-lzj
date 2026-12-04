@@ -7,7 +7,7 @@
 .stage-result { min-width: 0; overflow: hidden; background: var(--paper); border: 1px solid #dbe2dc; border-radius: 9px; }
 .stage-result-head { width: 100%; padding: 12px 14px; display: grid; grid-template-columns: 12px minmax(130px, .7fr) minmax(120px, 1fr) auto 18px; align-items: center; gap: 10px; color: inherit; background: transparent; border: 0; text-align: left; cursor: pointer; }
 .stage-dot { width: 8px; height: 8px; background: #759184; border-radius: 50%; }
-.stage-result.succeeded .stage-dot { background: #43845f; }
+.stage-result.succeeded .stage-dot { background: #19b7b1; }
 .stage-result.failed .stage-dot { background: #b5523e; }
 .stage-result-head small, .stage-result-head strong { display: block; }
 .stage-result-head small { color: #899991; font-size: 8px; }
@@ -17,7 +17,7 @@
 .stage-result-body { padding: 6px 20px 18px 36px; min-width: 0; border-top: 1px solid #edf0ed; }
 .stage-result-body details { margin-top: 12px; }
 .stage-result-body summary { color: var(--muted); cursor: pointer; font-size: 10px; }
-.stage-result-body pre { max-height: 300px; padding: 12px; overflow: auto; color: #dfe9e2; background: #14261f; border-radius: 7px; font-size: 10px; }
+.stage-result-body pre { max-height: 300px; padding: 12px; overflow: auto; color: #e1ecff; background: #263a57; border-radius: 7px; font-size: 10px; }
 
 .human-review { margin: 18px 0; padding: 20px; background: #fff8e9; border: 1px solid #d5ac71; border-radius: 11px; }
 .review-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }

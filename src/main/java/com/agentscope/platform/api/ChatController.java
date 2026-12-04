@@ -1,6 +1,7 @@
 package com.agentscope.platform.api;
 
 
+import com.agentscope.platform.dto.ChatDtos.ChatAgentOption;
 import com.agentscope.platform.dto.ChatDtos.ChatMessageRequest;
 import com.agentscope.platform.dto.ChatDtos.ConversationView;
 import com.agentscope.platform.dto.ChatDtos.CreateConversationRequest;
@@ -49,6 +50,12 @@ public class ChatController {
     @GetMapping
     public List<ConversationView> list() {
         return service.list();
+    }
+
+    /** 查询聊天入口提供的平台主智能体。 */
+    @GetMapping("/agent-options")
+    public List<ChatAgentOption> agentOptions() {
+        return service.agentOptions();
     }
 
     /** 读取当前对象的配置或业务属性。 */

@@ -21,6 +21,9 @@ public final class ChatDtos {
     public record CreateConversationRequest(
             @Size(max = ValidationLimits.MAX_NAME_LENGTH, message = "长度超出允许范围") String modelName) {}
 
+    /** 聊天中可选的平台主智能体入口。 */
+    public record ChatAgentOption(String id, String name, String description) {}
+
     /** ChatMessageRequest 类型，封装当前模块的数据与行为。 */
     public record ChatMessageRequest(
             @NotBlank(message = "不能为空") @Pattern(regexp = "[a-fA-F0-9-]{36}", message = "格式不正确")
