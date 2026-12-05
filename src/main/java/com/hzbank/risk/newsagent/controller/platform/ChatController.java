@@ -80,13 +80,6 @@ public class ChatController {
     private static final Set<String> SLIM_EVENT_TYPES =
             Set.of("THINKING_BLOCK_DELTA", "TEXT_BLOCK_DELTA", "TOOL_CALL_START", "TOOL_RESULT_END");
 
-    /** 轮询返回的单条推理文本最大字符数。 */
-    private static final int MAX_COT_BLOCK_CHARS = 450;
-
-    /** 轮询返回的最大关键推理文本块数与工具起止事件数。 */
-    private static final int MAX_COT_TEXT_BLOCKS = 16;
-    private static final int MAX_TOOL_EVENTS = 16;
-
     /** Mobile 端白名单：events 仅保留关键推理文本。 */
     private static final Set<String> MOBILE_EVENT_TYPES =
             Set.of("THINKING_BLOCK_DELTA", "TEXT_BLOCK_DELTA");
@@ -168,7 +161,7 @@ public class ChatController {
         return filterSessionEvents(conversationView, SLIM_EVENT_TYPES);
     }
 
-    /** 查询移动端对话详情（events 仅保留 TEXT_BLOCK_DELTA 类型）。 */
+    /** 查询移动端对话详情，返回完整的思考与正文文本块。 */
     @GetMapping("/mobile/{id}")
     public ConversationView getMobileConversationDetail(@PathVariable String id) {
         log.info("开始查询移动端会话详情, id={}", id);
@@ -695,7 +688,7 @@ public class ChatController {
                 view.waitingHumanCount());
     }
 
-    /** 过滤并压缩单个子任务视图的事件列表：合并同一 block 的关键 CoT 文本并做长度/条数上限裁剪。 */
+    /** 按端过滤子任务事件，并合并同一文本块的增量。 */
     private AgentSessionView filterSingleSessionEvents(
             AgentSessionView t, Set<String> allowedTypes) {
         if (t == null || t.events() == null) {
@@ -726,13 +719,8 @@ public class ChatController {
                 t.modelName());
     }
 
-    /**
-     * 提炼精简 CoT 与工具起止事件：
-     * 1）按 (runId, reply_id, block_id) 合并碎片化 TEXT_BLOCK_DELTA，跳过空白与终态全文重复项，单块截断至 360 字；
-     * 2）剔除 TOOL_CALL_DELTA / TOOL_RESULT_*_DELTA 大载荷，仅保留最近若干条关键文本与工具起止节点。
-     */
+    /** 按首次出现顺序返回白名单事件，同一文本块的片段按原顺序完整拼接。 */
     private List<RunEventView> compactKeyEvents(AgentSessionView session, Set<String> allowedTypes) {
-        String finalOutput = session.outputText() == null ? "" : session.outputText().trim();
         Map<String, StringBuilder> mergedTextMap = new java.util.LinkedHashMap<>();
         Map<String, RunEventView> textAnchorMap = new java.util.LinkedHashMap<>();
         List<Object> timelineTokens = new ArrayList<>();
@@ -768,13 +756,7 @@ public class ChatController {
                 continue;
             }
             String key = (String) token;
-            String text = mergedTextMap.get(key).toString().trim();
-            if (text.length() < 4 || (!finalOutput.isEmpty() && finalOutput.equals(text))) {
-                continue;
-            }
-            if (text.length() > MAX_COT_BLOCK_CHARS) {
-                text = text.substring(0, MAX_COT_BLOCK_CHARS) + "…";
-            }
+            String text = mergedTextMap.get(key).toString();
             RunEventView anchor = textAnchorMap.get(key);
             var payload = mapper.createObjectNode();
             if (anchor.payloadJson() != null) {
@@ -797,34 +779,7 @@ public class ChatController {
                             anchor.createdAtStr()));
         }
 
-        // 仅保留最新若干条关键文本与工具起止事件，避免长运行任务导致轮询载荷过大
-        int totalTexts = 0;
-        int totalTools = 0;
-        for (RunEventView e : normalized) {
-            if ("TEXT_BLOCK_DELTA".equals(e.eventType()) || "THINKING_BLOCK_DELTA".equals(e.eventType())) {
-                totalTexts++;
-            } else {
-                totalTools++;
-            }
-        }
-        int skipTexts = Math.max(0, totalTexts - MAX_COT_TEXT_BLOCKS);
-        int skipTools = Math.max(0, totalTools - MAX_TOOL_EVENTS);
-        List<RunEventView> trimmed = new ArrayList<>(Math.min(normalized.size(), MAX_COT_TEXT_BLOCKS + MAX_TOOL_EVENTS));
-        for (RunEventView e : normalized) {
-            if ("TEXT_BLOCK_DELTA".equals(e.eventType()) || "THINKING_BLOCK_DELTA".equals(e.eventType())) {
-                if (skipTexts > 0) {
-                    skipTexts--;
-                    continue;
-                }
-            } else {
-                if (skipTools > 0) {
-                    skipTools--;
-                    continue;
-                }
-            }
-            trimmed.add(e);
-        }
-        return trimmed;
+        return normalized;
     }
 
     /** 序列化会话上下文状态供意图识别日志留痕。 */

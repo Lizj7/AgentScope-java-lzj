@@ -55,7 +55,13 @@
             <h2>有什么可以帮你？</h2><p>直接发送消息即可对话。涉及复杂风险或舆情分析时，主智能体将自动派发专职子智能体后台并发执行，右侧工作台同步展示执行阶段与工作区产物在线预览。</p>
             </div>
             <div v-if="!emptyConversation" class="chat-transcript">
-              <article v-for="message in conversation?.messages ?? []" :key="message.id" class="chat-message" :class="message.role">
+              <article
+                v-for="message in conversation?.messages ?? []"
+                :key="message.id"
+                :data-message-id="message.id"
+                class="chat-message"
+                :class="[message.role, { 'is-locate-highlight': highlightedMessageId === message.id }]"
+              >
                 <div class="chat-message-avatar">
                  <img
                   v-if="message.role === 'user'"
@@ -352,7 +358,7 @@
             :stage-name-map="stageNameMap"
             :collapsed="panelCollapsed"
             @toggle-collapse="panelCollapsed = !panelCollapsed"
-            @select-task="selectTask"
+            @select-task="selectTaskFromWorkbench"
             @cancel-task="handleCancelTask"
           />
         </div>
@@ -409,6 +415,8 @@ const messageList = ref(null)
 const pendingSend = ref(null)
 const historyQuery = ref('')
 const selectedTaskId = ref('')
+const highlightedMessageId = ref('')
+let highlightTimer = null
 const selectedAgentId = ref(null);
 const taskBoard = ref(null);
 const workspaceFiles = ref([]);
@@ -499,6 +507,69 @@ const conversationId = computed(() => conversation.value?.id)
 function selectTask(task) {
   selectedTaskId.value = task.id
   panelCollapsed.value = false
+}
+
+/**
+ * 查找指定子任务对应的中间对话栏提问消息（优先匹配同 requestId 的 user 消息，其次向前找紧邻的 user 消息，兜底返回挂载该任务的 assistant 消息）。
+ */
+function findPromptMessageForTask(taskId) {
+  const messages = conversation.value?.messages ?? []
+  if (!taskId || !messages.length) {
+    return null
+  }
+  const ownerIndex = messages.findIndex(msg => messageTasks(msg).some(t => t?.id === taskId))
+  if (ownerIndex < 0) {
+    return null
+  }
+  const ownerMsg = messages[ownerIndex]
+  if (ownerMsg.role === 'user') {
+    return ownerMsg
+  }
+  if (ownerMsg.requestId) {
+    const byReq = messages.find(
+      msg => msg.role === 'user' && msg.requestId === ownerMsg.requestId
+    )
+    if (byReq) {
+      return byReq
+    }
+  }
+  for (let i = ownerIndex - 1; i >= 0; i--) {
+    if (messages[i]?.role === 'user') {
+      return messages[i]
+    }
+  }
+  return ownerMsg
+}
+
+/** 点击右侧任务工作台顶部的任务标签：切换右侧任务并平滑定位到中间对话栏对应的提问卡片。 */
+async function selectTaskFromWorkbench(task) {
+  if (!task?.id) {
+    return
+  }
+  selectTask(task)
+  const targetMsg = findPromptMessageForTask(task.id)
+  if (!targetMsg?.id) {
+    return
+  }
+  await nextTick()
+  const container = messageList.value
+  const escapedId =
+    typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(String(targetMsg.id))
+      : String(targetMsg.id).replace(/"/g, '\\"')
+  const targetEl = container?.querySelector(`[data-message-id="${escapedId}"]`)
+  if (targetEl) {
+    targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    highlightedMessageId.value = ''
+    await nextTick()
+    highlightedMessageId.value = targetMsg.id
+    window.clearTimeout(highlightTimer)
+    highlightTimer = window.setTimeout(() => {
+      if (highlightedMessageId.value === targetMsg.id) {
+        highlightedMessageId.value = ''
+      }
+    }, 2200)
+  }
 }
 function useStarter(text) {
   input.value = text.title+text.desc
@@ -1108,7 +1179,8 @@ onMounted(async () => {
     loading.value = false
   })
   onScopeDispose(() => {
-    stopPolling() 
+    stopPolling()
+    window.clearTimeout(highlightTimer)
   })
 
 </script>
@@ -3619,6 +3691,34 @@ onMounted(async () => {
   gap: 10px;
   margin-top: 10px;
   max-width: 96%;
+}
+
+.chat-message.is-locate-highlight {
+  scroll-margin-top: 12px;
+
+  .chat-user-text,
+  .chat-message-content {
+    animation: chatLocatePulse 2s ease-out;
+  }
+}
+
+.chat-message {
+  scroll-margin-top: 12px;
+}
+
+@keyframes chatLocatePulse {
+  0% {
+    box-shadow: 0 0 0 3px rgba(42, 114, 240, 0.35);
+    border-radius: 10px;
+  }
+  45% {
+    box-shadow: 0 0 0 4px rgba(42, 114, 240, 0.2);
+    border-radius: 10px;
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(42, 114, 240, 0);
+    border-radius: 10px;
+  }
 }
 </style>
 

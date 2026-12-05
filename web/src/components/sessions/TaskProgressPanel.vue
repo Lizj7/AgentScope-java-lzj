@@ -1223,14 +1223,33 @@ watch(
   color: #465870;
   line-height: 1.65;
   padding-left: 15px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 
   :deep(.markdown-content) {
     background: transparent !important;
     padding: 0 !important;
+    max-width: 100%;
     font-size: 12.5px;
     line-height: 1.65;
+    overflow-wrap: anywhere;
+    word-break: break-word;
     p { margin: 2px 0; }
     ul, ol { margin: 4px 0; padding-left: 18px; }
+    pre {
+      max-width: 100%;
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+      overflow-x: auto;
+      box-sizing: border-box;
+    }
+    code {
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+    }
   }
 }
 
@@ -1246,7 +1265,9 @@ watch(
   gap: 8px;
   max-height: 320px;
   overflow-y: auto;
+  overflow-x: hidden;
   padding-right: 4px;
+  min-width: 0;
   scrollbar-width: thin;
   scrollbar-color: #dce5ef transparent;
 }
@@ -1259,14 +1280,43 @@ watch(
   font-size: 12.5px;
   color: #44566c;
   line-height: 1.65;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 
   :deep(.markdown-content) {
     background: transparent !important;
     padding: 0 !important;
+    max-width: 100%;
     font-size: 12.5px;
     line-height: 1.65;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    p, li, blockquote {
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
     p { margin: 2px 0; }
     ul, ol { margin: 3px 0; padding-left: 18px; }
+    pre {
+      margin: 4px 0;
+      padding: 6px 8px;
+      max-width: 100%;
+      box-sizing: border-box;
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+      overflow-x: hidden;
+      background: #f1f5fb;
+      border-radius: 6px;
+    }
+    code {
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+    }
   }
 }
 
@@ -1440,6 +1490,19 @@ watch(
     th, td {
       border: 1px solid #e4ecf5;
       padding: 7px 10px;
+    }
+    pre {
+      max-width: 100%;
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+      overflow-x: auto;
+      box-sizing: border-box;
+    }
+    code {
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-wrap: anywhere;
     }
   }
 }
