@@ -11,8 +11,11 @@ export function resultText(item, keys) {
 }
 
 export function taskReport(task) {
-  const stage = latestStageResults(task?.stageResults ?? []).find(item => item.stageCode === 'report_generation')
-  return resultText(stage, ['contentMarkdown']) || resultText(task, ['output_text'])
+  const stages = latestStageResults(task?.stageResults ?? [])
+  const stage =
+    stages.find(item => ['final_report_and_save', 'report_generation'].includes(item.stageCode)) ||
+    stages[stages.length - 1]
+  return resultText(stage, ['contentMarkdown']) || resultText(task, ['outputText', 'output_text'])
 }
 
 // An explicitly empty latest list is a result; never revive an older list in its place.

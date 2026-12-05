@@ -6,6 +6,7 @@ import {
   get,
   download,
   download1,
+  fetchBlob,
   requestEvents
 } from "../../plugin/request";
 
@@ -135,4 +136,81 @@ export function searchOperList(data) {
     data,
   };
   return get(params);
+}
+
+/** 查询当前对话的 Claw 子任务看板（含实时排队位次与关联产物）。 */
+export function listConversationTasks(conversationId) {
+  return get({
+    url: `/api/v1/conversations/${conversationId}/tasks`,
+  });
+}
+
+/** 取消排队中或停止运行中的指定子任务。 */
+export function cancelConversationTask(conversationId, sessionId, reason) {
+  return postJson({
+    url: `/api/v1/conversations/${conversationId}/tasks/${sessionId}/cancel`,
+    params: reason ? { reason } : undefined,
+  });
+}
+
+/** 查询当前对话下的全部受控归档产物（含子任务 PDF 与主智能体 MD 文档）。 */
+export function listConversationArtifacts(conversationId) {
+  return get({
+    url: `/api/v1/conversations/${conversationId}/artifacts`,
+  });
+}
+
+/** 下载当前对话下的指定归档产物。 */
+export function downloadConversationArtifact(conversationId, artifactId) {
+  return download1({
+    method: 'get',
+    url: `/api/v1/conversations/${conversationId}/artifacts/${artifactId}/download`,
+  });
+}
+
+/** 查询当前对话工作区下的统一产物文件列表（NAS output/ + supervisor/ + 受控归档）。 */
+export function listConversationWorkspaceFiles(conversationId) {
+  return get({
+    url: `/api/v1/conversations/${conversationId}/workspace/files`,
+  });
+}
+
+/** 获取工作区文件 Blob 用于前端工作台内联预览（PDF/Markdown/文本/图片）。 */
+export function fetchWorkspaceFileBlob(conversationId, target) {
+  return fetchBlob({
+    method: 'get',
+    url: `/api/v1/conversations/${conversationId}/workspace/file`,
+    params: { target, inline: true },
+  });
+}
+
+/** 下载工作区受控路径文件。 */
+export function downloadWorkspaceFile(conversationId, target) {
+  return download1({
+    method: 'get',
+    url: `/api/v1/conversations/${conversationId}/workspace/file`,
+    params: { target, inline: false },
+  });
+}
+
+/** 归档指定历史会话。 */
+export function archiveConversation(conversationId) {
+  return postJson({
+    url: `/api/v1/conversations/${conversationId}/archive`,
+  });
+}
+
+/** 取消归档指定历史会话（还原至正常会话列表）。 */
+export function unarchiveConversation(conversationId) {
+  return postJson({
+    url: `/api/v1/conversations/${conversationId}/unarchive`,
+  });
+}
+
+/** 重命名指定历史会话标题。 */
+export function renameConversation(conversationId, title) {
+  return postJson({
+    url: `/api/v1/conversations/${conversationId}/rename`,
+    data: { title },
+  });
 }

@@ -64,17 +64,19 @@ public class PublicOpinionAnalyzerMcpServer {
                 queryRelaData(),
                 searchRiskProfileByIndustry(),
                 queryCustInfoByCustNo(),
+                batchQueryCustInfoByCustNos(),
                 queryCustUpdownRelations(),
                 newsSaveData());
     }
 
     /**
-     * 返回外网/本地 TiDB 均可直接运行的 4 个舆情工具（不含依赖行内远程服务的 query_rela_data）。
+     * 返回外网/本地 TiDB 均可直接运行的 5 个舆情工具（不含依赖行内远程服务的 query_rela_data）。
      */
     public List<McpServerFeatures.SyncToolSpecification> externalLocalTools() {
         return List.of(
                 searchRiskProfileByIndustry(),
                 queryCustInfoByCustNo(),
+                batchQueryCustInfoByCustNos(),
                 queryCustUpdownRelations(),
                 newsSaveData());
     }
@@ -121,14 +123,14 @@ public class PublicOpinionAnalyzerMcpServer {
                 "keyword",
                 schemaString(
                         "Industry keyword to fuzzy-match against the industry_agg field. "
-                                + "Returns deduplicated customer numbers and names."));
+                                + "Returns deduplicated custNo, custName, and industryAgg sorted by custNo."));
         properties.put("sessionId", schemaStringOptional(SESSION_ID_DESC));
 
         McpSchema.Tool tool =
                 buildTool(
                         "search_risk_profile_by_industry",
                         "Fuzzy-search customers whose aggregated industry set contains the given "
-                                + "industry keyword. Returns customer number and name.",
+                                + "industry keyword. Returns custNo, custName, and industryAgg.",
                         properties,
                         List.of("keyword"));
 
@@ -182,6 +184,45 @@ public class PublicOpinionAnalyzerMcpServer {
                         return success(result);
                     } catch (Exception e) {
                         log.error("query_cust_info_by_cust_no tool failed", e);
+                        return error(e.getMessage());
+                    }
+                })
+                .build();
+    }
+
+    // ==================== Tool: batch_query_cust_info_by_cust_nos ====================
+
+    private McpServerFeatures.SyncToolSpecification batchQueryCustInfoByCustNos() {
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put(
+                "custNos",
+                schemaStringArrayRequired(
+                        "List of internal customer numbers to query in one deterministic batch "
+                                + "(deduplicated and sorted by custNo ascending; prefer this over calling query_cust_info_by_cust_no in a loop)."));
+        properties.put("sessionId", schemaStringOptional(SESSION_ID_DESC));
+
+        McpSchema.Tool tool =
+                buildTool(
+                        "batch_query_cust_info_by_cust_nos",
+                        "Batch-query customer risk profile info (industry, institution, team, "
+                                + "business type, used balance, biz line, guarantee mode) for a list of "
+                                + "internal customer numbers. Returns requestedCount, foundCount, sorted records, "
+                                + "and notFoundCustNos.",
+                        properties,
+                        List.of("custNos"));
+
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, callToolRequest) -> {
+                    Map<String, Object> arguments = callToolRequest.arguments();
+                    try {
+                        List<String> custNos = requiredStringList(arguments, "custNos");
+                        String sessionId = optionalString(arguments, "sessionId");
+                        Map<String, Object> result =
+                                client.batchQueryCustInfoByCustNos(custNos, sessionId);
+                        return success(result);
+                    } catch (Exception e) {
+                        log.error("batch_query_cust_info_by_cust_nos tool failed", e);
                         return error(e.getMessage());
                     }
                 })

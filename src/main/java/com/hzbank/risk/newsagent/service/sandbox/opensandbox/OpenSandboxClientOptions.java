@@ -52,6 +52,24 @@ public class OpenSandboxClientOptions extends SandboxClientOptions {
      */
     private Map<String, String> extensions = new LinkedHashMap<>();
 
+    /** 卷挂载模式（host / pvc / none），仅挂载当前子任务子树实现最小权限隔离。 */
+    private String volumeMountMode = "none";
+
+    /** host 模式下要挂载到容器 workspaceRoot 的宿主机任务根目录绝对路径。 */
+    private String hostMountPath;
+
+    /** pvc 模式下的持久化卷声明名称。 */
+    private String pvcClaimName;
+
+    /** pvc 模式下的任务相对子路径（如 operNo/convId/tasks/sessionId）。 */
+    private String pvcSubPath;
+
+    /** 服务端容器超时回收时间（秒），防泄漏兜底 TTL。 */
+    private Integer timeoutSeconds;
+
+    /** 注入到 OpenSandbox 沙箱元数据中的溯源标签（session_id、conversation_id、oper_no、agent_name）。 */
+    private Map<String, String> metadata = new LinkedHashMap<>();
+
     /** 返回后端类型判别符，固定为 {@code "opensandbox"}。 */
     @Override
     public String getType() {

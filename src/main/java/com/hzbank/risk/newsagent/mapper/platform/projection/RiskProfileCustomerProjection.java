@@ -13,4 +13,7 @@ public class RiskProfileCustomerProjection {
 
     /** 客户名称。 */
     private String custName;
+
+    /** 客户聚合行业描述（industry_agg），用于逐条甄别行业归属。 */
+    private String industryAgg;
 }

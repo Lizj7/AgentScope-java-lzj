@@ -7,12 +7,14 @@ import com.hzbank.risk.newsagent.runtime.RuntimeModels.RuntimeCheckpoint;
 import com.hzbank.risk.newsagent.runtime.RuntimeModels.RuntimeResult;
 import com.hzbank.risk.newsagent.service.platform.RunArchiveService;
 import com.hzbank.risk.newsagent.service.platform.RuntimeJournalService;
+import com.hzbank.risk.newsagent.service.platform.SubagentSlotReleasedEvent;
 
 import io.agentscope.harness.agent.HarnessAgent;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.stereotype.Component;
@@ -40,19 +42,23 @@ public class SessionExecutionCoordinator {
 
     private final RunArchiveService runArchiveService;
 
+    private final ApplicationEventPublisher eventPublisher;
+
     public SessionExecutionCoordinator(
             @Qualifier("agentRuntimeExecutor") TaskExecutor executor,
             @Qualifier("agentRuntimeHeartbeatScheduler") TaskScheduler heartbeatScheduler,
             AgentScopeRuntime runtime,
             RuntimeJournalService journalService,
             PlatformProperties properties,
-            RunArchiveService runArchiveService) {
+            RunArchiveService runArchiveService,
+            ApplicationEventPublisher eventPublisher) {
         this.executor = executor;
         this.heartbeatScheduler = heartbeatScheduler;
         this.runtime = runtime;
         this.journalService = journalService;
         this.properties = properties;
         this.runArchiveService = runArchiveService;
+        this.eventPublisher = eventPublisher;
     }
 
     /** 活跃执行槽位：sessionId → agent 引用，用于在 stop 时调用 agent.interrupt() 触发 SDK 中断。submit 阶段即占位（agent=null），消除竞态窗口。 */
@@ -194,6 +200,10 @@ public class SessionExecutionCoordinator {
             }
             triggerArchiveIfTerminal(checkpoint, terminalStatus);
             releaseExecutionSlot(sessionId);
+            // 无论任务到达终态还是进入 waiting_human，均释放并发计算槽位并事件唤醒排队调度器
+            eventPublisher.publishEvent(
+                    new SubagentSlotReleasedEvent(
+                            sessionId, terminalStatus == null ? RecordStatus.FAILED : terminalStatus));
         }
     }
 

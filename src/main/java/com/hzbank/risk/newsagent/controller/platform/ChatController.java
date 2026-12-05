@@ -3,10 +3,14 @@ package com.hzbank.risk.newsagent.controller.platform;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hzbank.risk.newsagent.config.AgentProperties;
 import com.hzbank.risk.newsagent.config.OperBaseInfo;
+import com.hzbank.risk.newsagent.config.platform.SupervisorProperties;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.ChatMessageRequest;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.ChatMessageView;
+import com.hzbank.risk.newsagent.dto.platform.ChatDtos.ConversationTaskBoardView;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.ConversationView;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.CreateConversationRequest;
+import com.hzbank.risk.newsagent.dto.platform.ChatDtos.RenameConversationRequest;
+import com.hzbank.risk.newsagent.dto.platform.ChatDtos.TaskArtifactView;
 import com.hzbank.risk.newsagent.dto.platform.SessionViews.AgentSessionView;
 import com.hzbank.risk.newsagent.dto.platform.SessionViews.RunEventView;
 import com.hzbank.risk.newsagent.entity.externalCall.RecognizeResult;
@@ -18,10 +22,14 @@ import com.hzbank.risk.newsagent.service.platform.ChatService;
 import com.hzbank.risk.newsagent.service.platform.ConversationContext;
 import com.hzbank.risk.newsagent.service.platform.ConversationContextFactory;
 import com.hzbank.risk.newsagent.service.platform.IntentRecognitionService;
+import com.hzbank.risk.newsagent.service.platform.SupervisorChatService;
+import com.hzbank.risk.newsagent.service.platform.SupervisorWorkspaceService;
 import com.hzbank.risk.newsagent.util.LlmSessionContext;
 import com.hzbank.risk.newsagent.util.ResultObject;
 
 import jakarta.servlet.AsyncContext;
+import jakarta.servlet.AsyncEvent;
+import jakarta.servlet.AsyncListener;
 import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -31,14 +39,20 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.Resource;
 import org.springframework.core.task.TaskExecutor;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -62,18 +76,20 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Slf4j
 public class ChatController {
 
-    /** GET /{id} 白名单：events 中允许返回的 eventType。 */
+    /** GET /{id} 白名单：仅保留关键 CoT 文本（Thinking/Text）与极轻量工具起止状态，剔除工具入参/出参大载荷。 */
     private static final Set<String> SLIM_EVENT_TYPES =
-            Set.of(
-                    "TEXT_BLOCK_DELTA",
-                    "TOOL_CALL_START",
-                    "TOOL_CALL_DELTA",
-                    "TOOL_RESULT_TEXT_DELTA",
-                    "TOOL_RESULT_DATA_DELTA",
-                    "TOOL_RESULT_END");
+            Set.of("THINKING_BLOCK_DELTA", "TEXT_BLOCK_DELTA", "TOOL_CALL_START", "TOOL_RESULT_END");
 
-    /** Mobile 端白名单：events 仅保留 TEXT_BLOCK_DELTA。 */
-    private static final Set<String> MOBILE_EVENT_TYPES = Set.of("TEXT_BLOCK_DELTA");
+    /** 轮询返回的单条推理文本最大字符数。 */
+    private static final int MAX_COT_BLOCK_CHARS = 450;
+
+    /** 轮询返回的最大关键推理文本块数与工具起止事件数。 */
+    private static final int MAX_COT_TEXT_BLOCKS = 16;
+    private static final int MAX_TOOL_EVENTS = 16;
+
+    /** Mobile 端白名单：events 仅保留关键推理文本。 */
+    private static final Set<String> MOBILE_EVENT_TYPES =
+            Set.of("THINKING_BLOCK_DELTA", "TEXT_BLOCK_DELTA");
 
     private final ChatService chatService;
 
@@ -93,6 +109,12 @@ public class ChatController {
 
     private final ImageParseService imageParseService;
 
+    private final SupervisorProperties supervisorProperties;
+
+    private final SupervisorChatService supervisorChatService;
+
+    private final SupervisorWorkspaceService supervisorWorkspaceService;
+
     @Autowired
     @Qualifier("chatRuntimeExecutor")
     private TaskExecutor chatRuntimeExecutor;
@@ -104,13 +126,37 @@ public class ChatController {
         return chatService.createConversation(request.modelName());
     }
 
-    /** 查询当前操作员的对话会话列表。 */
+    /** 查询当前操作员的对话会话列表（支持归档筛选与标题关键词搜索，严格按修改时间降序）。 */
     @GetMapping
-    public ResultObject<List<ConversationView>> listConversations() {
-        log.info("开始查询会话列表");
-        List<ConversationView> list = chatService.listConversations();
-        log.info("会话列表查询完成，共 {} 条", list.size());
+    public ResultObject<List<ConversationView>> listConversations(
+            @RequestParam(defaultValue = "false") boolean archived,
+            @RequestParam(required = false) String keyword) {
+        log.debug("开始查询会话列表 archived={} keyword={}", archived, keyword);
+        List<ConversationView> list = chatService.listConversations(archived, keyword);
         return ResultObject.success(list);
+    }
+
+    /** 归档指定对话会话（移入已归档并清除未读提醒）。 */
+    @PostMapping("/{id}/archive")
+    public ResultObject<ConversationView> archiveConversation(@PathVariable String id) {
+        log.info("归档会话, id={}", id);
+        return ResultObject.success(chatService.archiveConversation(id, operBaseInfo.getOperNo()));
+    }
+
+    /** 取消归档指定对话会话（还原至正常会话列表）。 */
+    @PostMapping("/{id}/unarchive")
+    public ResultObject<ConversationView> unarchiveConversation(@PathVariable String id) {
+        log.info("取消归档会话, id={}", id);
+        return ResultObject.success(chatService.unarchiveConversation(id, operBaseInfo.getOperNo()));
+    }
+
+    /** 重命名指定对话会话标题。 */
+    @PostMapping("/{id}/rename")
+    public ResultObject<ConversationView> renameConversation(
+            @PathVariable String id, @Valid @RequestBody RenameConversationRequest request) {
+        log.info("重命名会话, id={}, title={}", id, request.title());
+        return ResultObject.success(
+                chatService.renameConversation(id, operBaseInfo.getOperNo(), request.title()));
     }
 
     /** 查询指定对话详情（events 仅保留 PC 端白名单事件类型）。 */
@@ -132,7 +178,8 @@ public class ChatController {
     }
 
     /**
-     * 同步发送对话消息：前置执行图片识别与意图路由，统一交由目标智能体处理。
+     * 同步发送对话消息：主子架构启用且未显式 @ 指定子智能体时直达主智能体（Super-Agent）；
+     * 显式指定 agentId 或关闭主子架构时走直连/兼容路由。
      */
     @PostMapping("/{id}/messages")
     public ConversationView sendMessage(
@@ -142,19 +189,127 @@ public class ChatController {
         String nodeNo = operBaseInfo.getNodeNo();
 
         ImagePreprocessOutcome imageOutcome = preprocessImageAttachment(id, request, operNo, nodeNo);
+        ChatMessageRequest effectiveReq = imageOutcome.request();
+        if (shouldRouteToSupervisor(effectiveReq)) {
+            return supervisorChatService.handleSync(
+                    id, effectiveReq, operNo, nodeNo, imageOutcome.aigcLogId());
+        }
         RoutingOutcome routingOutcome =
-                resolveTargetAgentRequest(id, imageOutcome.request(), operNo, nodeNo, true);
+                resolveTargetAgentRequest(id, effectiveReq, operNo, nodeNo, true);
         if (routingOutcome.followupShortCircuit()) {
             return chatService.getConversationDetail(id, operNo);
         }
         return chatService.sendMessage(id, routingOutcome.request(), imageOutcome.aigcLogId());
     }
 
-    /** 统一停止当前会话中运行中或等待人工审核的智能体任务。 */
+    /** 统一停止当前会话中活跃的主智能体流式生成或子智能体任务。 */
     @PostMapping("/{id}/stop")
     public ConversationView stopConversation(@PathVariable String id) {
         log.info("收到停止会话请求, conversationId={}", id);
+        if (supervisorChatService.stopSupervisorIfActive(id)) {
+            return chatService.getConversationDetail(id, operBaseInfo.getOperNo());
+        }
         return chatService.stopConversation(id);
+    }
+
+    /** 查询当前对话的 Claw 子任务实时看板（含运行/排队/待审计数、排队位次与关联产物）。 */
+    @GetMapping("/{id}/tasks")
+    public ConversationTaskBoardView listConversationTasks(@PathVariable String id) {
+        return supervisorChatService.getConversationTaskBoard(id, operBaseInfo.getOperNo());
+    }
+
+    /** 取消或停止当前对话中的指定子任务并释放并发槽位。 */
+    @PostMapping("/{id}/tasks/{sessionId}/cancel")
+    public ConversationTaskBoardView cancelConversationTask(
+            @PathVariable String id,
+            @PathVariable String sessionId,
+            @RequestParam(required = false) String reason) {
+        return supervisorChatService.cancelConversationTask(
+                id, sessionId, operBaseInfo.getOperNo(), reason);
+    }
+
+    /** 查询当前对话下的全部受控归档产物（含子任务 PDF/TXT 与主智能体撰写的 Markdown 文档）。 */
+    @GetMapping("/{id}/artifacts")
+    public List<TaskArtifactView> listConversationArtifacts(@PathVariable String id) {
+        return supervisorChatService.listConversationArtifacts(id, operBaseInfo.getOperNo());
+    }
+
+    /** 下载或在线预览指定对话的归档产物（带操作员与对话归属校验）。 */
+    @GetMapping("/{id}/artifacts/{artifactId}/download")
+    public ResponseEntity<Resource> downloadConversationArtifact(
+            @PathVariable String id,
+            @PathVariable String artifactId,
+            @RequestParam(defaultValue = "false") boolean inline) {
+        var resolved =
+                supervisorWorkspaceService
+                        .resolveArtifactForDownload(artifactId, id, operBaseInfo.getOperNo())
+                        .orElseThrow(
+                                () ->
+                                        new com.hzbank.risk.newsagent.common.platform.exception
+                                                .ResourceNotFoundException("归档产物不存在或无权访问"));
+        return buildFileStreamResponse(
+                resolved.physicalPath(),
+                resolved.artifact().getFileName(),
+                resolved.artifact().getMediaType(),
+                inline);
+    }
+
+    /** 列出当前对话工作区下的全部可预览产物（统一合并 NAS 任务 output/ 目录、supervisor/ 目录与归档产物）。 */
+    @GetMapping("/{id}/workspace/files")
+    public List<SupervisorWorkspaceService.WorkspaceFileItem> listConversationWorkspaceFiles(
+            @PathVariable String id) {
+        String operNo = operBaseInfo.getOperNo();
+        // 通过对话详情校验归属防越权
+        chatService.getConversationDetail(id, operNo);
+        return supervisorWorkspaceService.listUnifiedWorkspaceFiles(operNo, id);
+    }
+
+    /** 在线预览或下载工作区受控路径文件（支持 tasks/{sessionId}/output/*、supervisor/*、artifact:*）。 */
+    @GetMapping("/{id}/workspace/file")
+    public ResponseEntity<Resource> streamConversationWorkspaceFile(
+            @PathVariable String id,
+            @RequestParam String target,
+            @RequestParam(defaultValue = "true") boolean inline) {
+        String operNo = operBaseInfo.getOperNo();
+        chatService.getConversationDetail(id, operNo);
+        var resolved =
+                supervisorWorkspaceService
+                        .resolveWorkspaceFileForStream(operNo, id, target)
+                        .orElseThrow(
+                                () ->
+                                        new com.hzbank.risk.newsagent.common.platform.exception
+                                                .ResourceNotFoundException("工作区文件不存在或无权访问"));
+        return buildFileStreamResponse(
+                resolved.physicalPath(), resolved.fileName(), resolved.mediaType(), inline);
+    }
+
+    private ResponseEntity<Resource> buildFileStreamResponse(
+            java.nio.file.Path physicalPath, String fileName, String rawMediaType, boolean inline) {
+        MediaType mediaType = MediaType.APPLICATION_OCTET_STREAM;
+        try {
+            if (rawMediaType != null && !rawMediaType.isBlank()) {
+                mediaType = MediaType.parseMediaType(rawMediaType);
+                if ("text".equals(mediaType.getType()) && mediaType.getCharset() == null) {
+                    mediaType = new MediaType(mediaType.getType(), mediaType.getSubtype(), StandardCharsets.UTF_8);
+                }
+            }
+        } catch (Exception ignored) {
+            // 保留默认二进制类型
+        }
+        ContentDisposition disposition =
+                (inline ? ContentDisposition.inline() : ContentDisposition.attachment())
+                        .filename(fileName, StandardCharsets.UTF_8)
+                        .build();
+        return ResponseEntity.ok()
+                .contentType(mediaType)
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
+                .body(new FileSystemResource(physicalPath));
+    }
+
+    /** 判断本轮消息是否应直达主智能体（Super-Agent 模式开启且前端未显式指定 @agentId）。 */
+    private boolean shouldRouteToSupervisor(ChatMessageRequest request) {
+        return supervisorProperties.isEnabled()
+                && (request.agentId() == null || request.agentId().isBlank());
     }
 
     /**
@@ -170,7 +325,35 @@ public class ChatController {
             @Valid @RequestBody ChatMessageRequest requestDto) {
         log.info("收到流式消息请求, id={}, filePath={}", id, requestDto.filePath());
         AsyncContext asyncContext = request.startAsync();
+        // 显式放宽 SSE 异步超时至 10 分钟（Tomcat 默认仅 30 秒，会导致思考模型与多轮工具调用超时断连）
+        asyncContext.setTimeout(600_000L);
         AtomicBoolean asyncCompleted = new AtomicBoolean(false);
+        AtomicBoolean connected = new AtomicBoolean(true);
+        asyncContext.addListener(
+                new AsyncListener() {
+                    @Override
+                    public void onComplete(AsyncEvent event) {
+                        connected.set(false);
+                        asyncCompleted.set(true);
+                    }
+
+                    @Override
+                    public void onTimeout(AsyncEvent event) {
+                        log.warn("SSE 流式连接达到异步超时上限, conversationId={}", id);
+                        connected.set(false);
+                        completeAsyncContext(asyncContext, asyncCompleted);
+                    }
+
+                    @Override
+                    public void onError(AsyncEvent event) {
+                        log.debug("SSE 异步上下文发生错误, conversationId={}", id);
+                        connected.set(false);
+                        completeAsyncContext(asyncContext, asyncCompleted);
+                    }
+
+                    @Override
+                    public void onStartAsync(AsyncEvent event) {}
+                });
         String operNo = operBaseInfo.getOperNo();
         String nodeNo = operBaseInfo.getNodeNo();
 
@@ -184,7 +367,45 @@ public class ChatController {
                         response.setContentType(MediaType.TEXT_EVENT_STREAM_VALUE);
                         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
                         PrintWriter writer = response.getWriter();
-                        AtomicBoolean connected = new AtomicBoolean(true);
+
+                        if (shouldRouteToSupervisor(baseRequestDto)) {
+                            SupervisorChatService.PreparedSupervisorTurn turn =
+                                    supervisorChatService.prepareSupervisorTurn(
+                                            id, baseRequestDto, operNo, nodeNo, finalAigcLogId);
+                            emitSseEvent(
+                                    writer,
+                                    connected,
+                                    "accepted",
+                                    filterSessionEvents(
+                                            supervisorChatService.loadInitialConversation(turn),
+                                            SLIM_EVENT_TYPES));
+                            try {
+                                ConversationView result =
+                                        supervisorChatService.executeSupervisorTurn(
+                                                turn,
+                                                (eventType, payload) ->
+                                                        emitSseEvent(
+                                                                writer, connected, eventType, payload));
+                                emitSseEvent(
+                                        writer,
+                                        connected,
+                                        "complete",
+                                        filterSessionEvents(result, SLIM_EVENT_TYPES));
+                            } catch (RuntimeException exception) {
+                                log.error("主智能体流式对话生成异常, conversationId={}", id, exception);
+                                emitSseEvent(
+                                        writer,
+                                        connected,
+                                        "error",
+                                        Map.of("message", "主智能体生成请求异常，请刷新对话查看已保存的消息。"));
+                                completeAsyncContext(asyncContext, asyncCompleted);
+                            } finally {
+                                if (!asyncCompleted.get()) {
+                                    completeAsyncContext(asyncContext, asyncCompleted);
+                                }
+                            }
+                            return;
+                        }
 
                         RoutingOutcome routingOutcome =
                                 resolveTargetAgentRequest(id, baseRequestDto, operNo, nodeNo, false);
@@ -429,36 +650,13 @@ public class ChatController {
         }
         List<ChatMessageView> slimmerMessages = new ArrayList<>(view.messages().size());
         for (ChatMessageView m : view.messages()) {
-            AgentSessionView t = m.task();
-            if (t != null && t.events() != null) {
-                List<RunEventView> filteredEvents =
-                        t.events().stream()
-                                .filter(e -> e != null && allowedTypes.contains(e.eventType()))
-                                .toList();
-                t =
-                        new AgentSessionView(
-                                t.id(),
-                                t.agentId(),
-                                t.title(),
-                                t.status(),
-                                t.currentStage(),
-                                t.inputText(),
-                                t.outputText(),
-                                t.startedAt(),
-                                t.startedAtStr(),
-                                t.finishedAt(),
-                                t.finishedAtStr(),
-                                t.createdAt(),
-                                t.createdAtStr(),
-                                t.updatedAt(),
-                                t.updatedAtStr(),
-                                t.lastRunError(),
-                                t.pendingInteraction(),
-                                t.messages(),
-                                t.stageResults(),
-                                filteredEvents,
-                                t.modelName());
-            }
+            AgentSessionView t = filterSingleSessionEvents(m.task(), allowedTypes);
+            List<AgentSessionView> filteredTasks =
+                    m.tasks() == null
+                            ? List.of()
+                            : m.tasks().stream()
+                                    .map(item -> filterSingleSessionEvents(item, allowedTypes))
+                                    .toList();
             slimmerMessages.add(
                     new ChatMessageView(
                             m.id(),
@@ -474,6 +672,7 @@ public class ChatController {
                             m.createdAt(),
                             m.createdAtStr(),
                             t,
+                            filteredTasks,
                             m.filePath()));
         }
         return new ConversationView(
@@ -487,7 +686,145 @@ public class ChatController {
                 view.updatedAtStr(),
                 slimmerMessages,
                 view.readStatus(),
-                view.recentWeek());
+                view.recentWeek(),
+                view.archived(),
+                view.archivedAtStr(),
+                view.hasUnreadResult(),
+                view.runningTaskCount(),
+                view.queuedTaskCount(),
+                view.waitingHumanCount());
+    }
+
+    /** 过滤并压缩单个子任务视图的事件列表：合并同一 block 的关键 CoT 文本并做长度/条数上限裁剪。 */
+    private AgentSessionView filterSingleSessionEvents(
+            AgentSessionView t, Set<String> allowedTypes) {
+        if (t == null || t.events() == null) {
+            return t;
+        }
+        List<RunEventView> compacted = compactKeyEvents(t, allowedTypes);
+        return new AgentSessionView(
+                t.id(),
+                t.agentId(),
+                t.title(),
+                t.status(),
+                t.currentStage(),
+                t.inputText(),
+                t.outputText(),
+                t.startedAt(),
+                t.startedAtStr(),
+                t.finishedAt(),
+                t.finishedAtStr(),
+                t.createdAt(),
+                t.createdAtStr(),
+                t.updatedAt(),
+                t.updatedAtStr(),
+                t.lastRunError(),
+                t.pendingInteraction(),
+                t.messages(),
+                t.stageResults(),
+                compacted,
+                t.modelName());
+    }
+
+    /**
+     * 提炼精简 CoT 与工具起止事件：
+     * 1）按 (runId, reply_id, block_id) 合并碎片化 TEXT_BLOCK_DELTA，跳过空白与终态全文重复项，单块截断至 360 字；
+     * 2）剔除 TOOL_CALL_DELTA / TOOL_RESULT_*_DELTA 大载荷，仅保留最近若干条关键文本与工具起止节点。
+     */
+    private List<RunEventView> compactKeyEvents(AgentSessionView session, Set<String> allowedTypes) {
+        String finalOutput = session.outputText() == null ? "" : session.outputText().trim();
+        Map<String, StringBuilder> mergedTextMap = new java.util.LinkedHashMap<>();
+        Map<String, RunEventView> textAnchorMap = new java.util.LinkedHashMap<>();
+        List<Object> timelineTokens = new ArrayList<>();
+
+        for (RunEventView e : session.events()) {
+            if (e == null || !allowedTypes.contains(e.eventType())) {
+                continue;
+            }
+            if ("TEXT_BLOCK_DELTA".equals(e.eventType()) || "THINKING_BLOCK_DELTA".equals(e.eventType())) {
+                var json = e.payloadJson();
+                String text = json != null && json.has("text") ? json.get("text").asText("") : "";
+                if (text.isEmpty()) {
+                    continue;
+                }
+                String replyId = json != null && json.has("reply_id") ? json.get("reply_id").asText("") : "";
+                String blockId = json != null && json.has("block_id") ? json.get("block_id").asText("") : "";
+                String key = e.eventType() + ":" + (e.runId() == null ? "" : e.runId()) + ":" + replyId + ":" + blockId;
+                if (!mergedTextMap.containsKey(key)) {
+                    mergedTextMap.put(key, new StringBuilder());
+                    textAnchorMap.put(key, e);
+                    timelineTokens.add(key);
+                }
+                mergedTextMap.get(key).append(text);
+            } else {
+                timelineTokens.add(e);
+            }
+        }
+
+        List<RunEventView> normalized = new ArrayList<>();
+        for (Object token : timelineTokens) {
+            if (token instanceof RunEventView evt) {
+                normalized.add(evt);
+                continue;
+            }
+            String key = (String) token;
+            String text = mergedTextMap.get(key).toString().trim();
+            if (text.length() < 4 || (!finalOutput.isEmpty() && finalOutput.equals(text))) {
+                continue;
+            }
+            if (text.length() > MAX_COT_BLOCK_CHARS) {
+                text = text.substring(0, MAX_COT_BLOCK_CHARS) + "…";
+            }
+            RunEventView anchor = textAnchorMap.get(key);
+            var payload = mapper.createObjectNode();
+            if (anchor.payloadJson() != null) {
+                if (anchor.payloadJson().has("reply_id")) {
+                    payload.set("reply_id", anchor.payloadJson().get("reply_id"));
+                }
+                if (anchor.payloadJson().has("block_id")) {
+                    payload.set("block_id", anchor.payloadJson().get("block_id"));
+                }
+            }
+            payload.put("text", text);
+            normalized.add(
+                    new RunEventView(
+                            anchor.id(),
+                            anchor.runId(),
+                            anchor.sequenceNo(),
+                            anchor.eventType(),
+                            payload,
+                            anchor.createdAt(),
+                            anchor.createdAtStr()));
+        }
+
+        // 仅保留最新若干条关键文本与工具起止事件，避免长运行任务导致轮询载荷过大
+        int totalTexts = 0;
+        int totalTools = 0;
+        for (RunEventView e : normalized) {
+            if ("TEXT_BLOCK_DELTA".equals(e.eventType()) || "THINKING_BLOCK_DELTA".equals(e.eventType())) {
+                totalTexts++;
+            } else {
+                totalTools++;
+            }
+        }
+        int skipTexts = Math.max(0, totalTexts - MAX_COT_TEXT_BLOCKS);
+        int skipTools = Math.max(0, totalTools - MAX_TOOL_EVENTS);
+        List<RunEventView> trimmed = new ArrayList<>(Math.min(normalized.size(), MAX_COT_TEXT_BLOCKS + MAX_TOOL_EVENTS));
+        for (RunEventView e : normalized) {
+            if ("TEXT_BLOCK_DELTA".equals(e.eventType()) || "THINKING_BLOCK_DELTA".equals(e.eventType())) {
+                if (skipTexts > 0) {
+                    skipTexts--;
+                    continue;
+                }
+            } else {
+                if (skipTools > 0) {
+                    skipTools--;
+                    continue;
+                }
+            }
+            trimmed.add(e);
+        }
+        return trimmed;
     }
 
     /** 序列化会话上下文状态供意图识别日志留痕。 */

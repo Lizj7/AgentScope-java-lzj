@@ -54,6 +54,30 @@ public class RelaAtlasNode {
     @Schema(description = "证件号码")
     private String idNo;
 
+    /**
+     * 与中心客户的确定性最短跳数（0=中心客户，1=1跳间接关联，2=2跳传导，3=3跳，-1=未连通）
+     */
+    @Schema(description = "与中心客户的最短跳数")
+    private Integer hopDistance;
+
+    /**
+     * 基于最短跳数的确定性建议传导类型（直接/间接/传导）
+     */
+    @Schema(description = "建议传导类型（直接/间接/传导）")
+    private String suggestedConductionType;
+
+    /**
+     * 是否存在于我行客户舆情排查宽表快照中（true=我行在库排查客户，false=非宽表行外节点）
+     */
+    @Schema(description = "是否存在于我行客户舆情排查宽表快照中")
+    private Boolean inRiskProfileSnapshot;
+
+    /**
+     * 从中心客户到当前节点的确定性最短关系链摘要
+     */
+    @Schema(description = "从中心客户到当前节点的最短关系链摘要")
+    private String shortestPathSummary;
+
     // /**
     //  * 节点名称（所属团队等）
     //  */

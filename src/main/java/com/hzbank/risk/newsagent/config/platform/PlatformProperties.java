@@ -36,6 +36,21 @@ public class PlatformProperties {
     /** 受控工作流权限上下文中默认自动放行的 MCP 工具名列表（替代运行时硬编码）。 */
     private java.util.List<String> runtimeAutoAllowTools = new java.util.ArrayList<>(java.util.List.of("news_save_data"));
 
+    /** 是否启用大工具结果自动落盘至任务工作区 work/tool_results/ 与渐进分页/台账核对能力。 */
+    private boolean toolOffloadEnabled = true;
+
+    /** 工具返回原始字符数超过此阈值时触发自动落盘卸载。 */
+    private int toolOffloadMaxChars = 6000;
+
+    /** 工具返回 JSON 数组元素数超过此阈值时触发自动落盘卸载。 */
+    private int toolOffloadMaxArrayItems = 15;
+
+    /** 卸载摘要中保留的前置样例条数。 */
+    private int toolOffloadPreviewItems = 5;
+
+    /** 可选 LLM 确定性采样种子（非空时透传给兼容网关）。 */
+    private Long llmSeed;
+
     private String applicationRoot = ".";
 
     private String applicationJar = "target/agentscope-platform-java-0.1.0-SNAPSHOT.jar";

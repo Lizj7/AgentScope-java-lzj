@@ -9,6 +9,7 @@ import com.hzbank.risk.newsagent.entity.platform.JngAgentSessionEntity;
 import com.hzbank.risk.newsagent.entity.platform.JngAgentStageResultEntity;
 import com.hzbank.risk.newsagent.entity.platform.JngChatMessageEntity;
 import com.hzbank.risk.newsagent.entity.platform.JngFileAssetEntity;
+import com.hzbank.risk.newsagent.entity.platform.JngTaskArtifactEntity;
 import com.hzbank.risk.newsagent.mapper.platform.BsgNewsPatrolCustomersMapper;
 import com.hzbank.risk.newsagent.mapper.platform.BsgNewsPatrolReportMapper;
 import com.hzbank.risk.newsagent.mapper.platform.JngAgentRunEventMapper;
@@ -17,6 +18,7 @@ import com.hzbank.risk.newsagent.mapper.platform.JngAgentStageResultMapper;
 import com.hzbank.risk.newsagent.mapper.platform.JngChatMessageMapper;
 import com.hzbank.risk.newsagent.mapper.platform.JngFileAssetMapper;
 import com.hzbank.risk.newsagent.mapper.platform.projection.AgentSessionSummaryProjection;
+import com.hzbank.risk.newsagent.repository.platform.SupervisorTaskRepository;
 import com.hzbank.risk.newsagent.storage.NasTextWriter;
 import com.hzbank.risk.newsagent.util.IdGenerator;
 
@@ -67,6 +69,7 @@ public class RunArchiveService {
     private final ObjectMapper objectMapper;
     private final TitleGenerateService titleGenerateService;
     private final PatrolReportPdfService patrolReportPdfService;
+    private final SupervisorTaskRepository supervisorTaskRepository;
 
     /** NAS 工作区根目录，复用 nas.readWirte（如 data/nas-data/workspaces）。 */
     @Value("${nas.readWirte}")
@@ -120,14 +123,27 @@ public class RunArchiveService {
             Path archiveTxtPath = resolveArchiveArtifactPath(sessionId, operNo, conversationId, artifactId, txtFileName);
             nasTextWriter.writeAtomic(wsTxtPath, processText);
             nasTextWriter.writeAtomic(archiveTxtPath, processText);
+            byte[] txtBytes = processText.getBytes(StandardCharsets.UTF_8);
             persistFileAsset(
                     sessionId,
                     conversationId,
                     "ANALYSIS",
                     txtFileName,
                     "text/plain",
-                    processText.getBytes(StandardCharsets.UTF_8).length,
+                    txtBytes.length,
                     archiveTxtPath.toString());
+            registerTaskArtifact(
+                    artifactId,
+                    operNo,
+                    conversationId,
+                    sessionId,
+                    sessionSummary == null ? null : sessionSummary.getCurrentStage(),
+                    "ANALYSIS",
+                    txtFileName,
+                    "text/plain",
+                    archiveTxtPath,
+                    txtBytes,
+                    extractBriefSummary(stages, sessionSummary));
             log.info("[NAS-ARCHIVE] session {} process archived to {} (ws={})", sessionId, archiveTxtPath, wsTxtPath);
 
             // 4. 生成并归档排查报告 PDF（含分析总结 + 排查客户名单）
@@ -211,8 +227,9 @@ public class RunArchiveService {
             }
 
             String pdfFileName = compactBaseName + "_排查报告.pdf";
+            String pdfArtifactId = IdGenerator.artifactId();
             Path wsPdfPath = resolveWorkspaceOutputPath(sessionId, operNo, conversationId, pdfFileName);
-            Path archivePdfPath = resolveArchiveArtifactPath(sessionId, operNo, conversationId, artifactId, pdfFileName);
+            Path archivePdfPath = resolveArchiveArtifactPath(sessionId, operNo, conversationId, pdfArtifactId, pdfFileName);
             nasTextWriter.writeAtomicBytes(wsPdfPath, pdfBytes);
             nasTextWriter.writeAtomicBytes(archivePdfPath, pdfBytes);
             persistFileAsset(
@@ -223,6 +240,20 @@ public class RunArchiveService {
                     "application/pdf",
                     pdfBytes.length,
                     archivePdfPath.toString());
+            registerTaskArtifact(
+                    pdfArtifactId,
+                    operNo,
+                    conversationId,
+                    sessionId,
+                    sessionSummary == null ? null : sessionSummary.getCurrentStage(),
+                    "REPORT_PDF",
+                    pdfFileName,
+                    "application/pdf",
+                    archivePdfPath,
+                    pdfBytes,
+                    report != null && report.getReportSummary() != null
+                            ? report.getReportSummary()
+                            : extractBriefSummary(stages, sessionSummary));
             log.info(
                     "[NAS-ARCHIVE] session {} PDF report archived to {} ({} bytes, customers={})",
                     sessionId,
@@ -262,9 +293,17 @@ public class RunArchiveService {
         return sanitizeSegment(sessionId);
     }
 
-    /** conversationId 兜底反查：按 sessionId 从 jng_chat_message 反查所属对话 ID。 */
+    /** conversationId 兜底反查：优先查 jng_agent_session.conversation_id，再兼容历史 jng_chat_message。 */
     private String lookupConversationId(String sessionId) {
         try {
+            JngAgentSessionEntity session =
+                    sessionMapper.selectOne(
+                            new LambdaQueryWrapper<JngAgentSessionEntity>()
+                                    .select(JngAgentSessionEntity::getConversationId)
+                                    .eq(JngAgentSessionEntity::getId, sessionId));
+            if (session != null && session.getConversationId() != null && !session.getConversationId().isBlank()) {
+                return session.getConversationId();
+            }
             JngChatMessageEntity boundMsg =
                     chatMessageMapper.selectOne(
                             new LambdaQueryWrapper<JngChatMessageEntity>()
@@ -362,26 +401,8 @@ public class RunArchiveService {
             sb.append(prettyJson(s.getDataJson()));
         }
 
-        sb.append(sep).append("EVENT LOG (").append(events.size()).append(")\n");
-        long eventBudget = Math.max(1024, MAX_FILE_BYTES / 4);
-        long eventBytes = 0;
-        int shown = 0;
-        boolean truncated = false;
-        for (JngAgentRunEventEntity e : events) {
-            String line = "#" + e.getSequenceNo() + " [" + orDash(e.getEventType()) + "] "
-                    + compactJson(e.getPayloadJson()) + "\n";
-            if (eventBytes + line.length() > eventBudget) {
-                truncated = true;
-                break;
-            }
-            sb.append(line);
-            eventBytes += line.length();
-            shown++;
-        }
-        if (truncated) {
-            sb.append("[TRUNCATED: total ").append(events.size()).append(" events, showing first ")
-                    .append(shown).append("]\n");
-        }
+        sb.append(sep).append("REASONING & KEY TRACE\n");
+        appendFilteredReasoningTrace(sb, events, session == null ? null : session.getOutputText());
 
         sb.append(sep).append("OUTPUT\n");
         sb.append(session != null && session.getOutputText() != null ? session.getOutputText() : "(no output)")
@@ -396,6 +417,63 @@ public class RunArchiveService {
             return cut + "\n[TRUNCATED BY SIZE LIMIT]\n" + sep + "END OF ARCHIVE\n";
         }
         return sb.toString();
+    }
+
+    /**
+     * 过滤运行事件流，仅提取可读的模型思考/说明文本（THINKING_BLOCK_DELTA / TEXT_BLOCK_DELTA），
+     * 按块合并并去重终态正文，彻底剔除 TOOL_CALL_DELTA 等海量原始 JSON 碎片。
+     */
+    private void appendFilteredReasoningTrace(
+            StringBuilder sb, List<JngAgentRunEventEntity> events, String finalOutputText) {
+        if (events == null || events.isEmpty()) {
+            sb.append("(暂无模型推理文本记录)\n");
+            return;
+        }
+        String finalTrimmed = finalOutputText == null ? "" : finalOutputText.trim();
+        java.util.Map<String, StringBuilder> mergedBlocks = new java.util.LinkedHashMap<>();
+        java.util.Map<String, String> blockKind = new java.util.LinkedHashMap<>();
+        java.util.Map<String, String> blockTime = new java.util.LinkedHashMap<>();
+
+        for (JngAgentRunEventEntity e : events) {
+            if (e == null) {
+                continue;
+            }
+            String type = e.getEventType();
+            if (!"THINKING_BLOCK_DELTA".equals(type) && !"TEXT_BLOCK_DELTA".equals(type)) {
+                continue;
+            }
+            try {
+                var node = objectMapper.readTree(e.getPayloadJson() == null ? "{}" : e.getPayloadJson());
+                String text = node.has("text") ? node.get("text").asText("") : "";
+                if (text.isEmpty()) {
+                    continue;
+                }
+                String replyId = node.has("reply_id") ? node.get("reply_id").asText("") : "";
+                String blockId = node.has("block_id") ? node.get("block_id").asText("") : "";
+                String key = type + ":" + orDash(e.getRunId()) + ":" + replyId + ":" + blockId;
+                mergedBlocks.computeIfAbsent(key, k -> new StringBuilder()).append(text);
+                blockKind.putIfAbsent(key, "THINKING_BLOCK_DELTA".equals(type) ? "思考" : "过程说明");
+                blockTime.putIfAbsent(key, fmtTs(e.getCreatedAt()));
+            } catch (Exception ignored) {
+                // 忽略异常单条载荷
+            }
+        }
+
+        int index = 0;
+        for (var entry : mergedBlocks.entrySet()) {
+            String text = entry.getValue().toString().trim();
+            if (text.length() < 4 || (!finalTrimmed.isEmpty() && finalTrimmed.equals(text))) {
+                continue;
+            }
+            index++;
+            String kind = blockKind.getOrDefault(entry.getKey(), "思考");
+            String ts = blockTime.getOrDefault(entry.getKey(), "-");
+            sb.append('[').append(index).append("][").append(kind).append("] ").append(ts).append('\n');
+            sb.append(text).append("\n\n");
+        }
+        if (index == 0) {
+            sb.append("(本次运行未输出中间推理文本，完整结论见阶段产物与 OUTPUT)\n");
+        }
     }
 
     private String orDash(String v) {
@@ -425,6 +503,66 @@ public class RunArchiveService {
             return objectMapper.writeValueAsString(objectMapper.readTree(json));
         } catch (Exception e) {
             return json.replace("\n", "\\n");
+        }
+    }
+
+    /** 将受控归档产物登记到 jng_task_artifact，供主智能体按归属权安全检索与读取。 */
+    private void registerTaskArtifact(
+            String artifactId,
+            String operNo,
+            String conversationId,
+            String sessionId,
+            String stageCode,
+            String artifactType,
+            String fileName,
+            String mediaType,
+            Path archiveFilePath,
+            byte[] bytes,
+            String summaryText) {
+        try {
+            Path root = Path.of(archiveRoot).toAbsolutePath().normalize();
+            Path abs = archiveFilePath.toAbsolutePath().normalize();
+            String relPath = abs.startsWith(root) ? root.relativize(abs).toString().replace('\\', '/') : fileName;
+            JngTaskArtifactEntity art = new JngTaskArtifactEntity();
+            art.setId(artifactId);
+            art.setOperNo(operNo == null || operNo.isBlank() ? "default" : operNo);
+            art.setConversationId(conversationId == null || conversationId.isBlank() ? "default" : conversationId);
+            art.setTaskSessionId(sessionId);
+            art.setStageCode(stageCode);
+            art.setArtifactType(artifactType);
+            art.setFileName(fileName);
+            art.setMediaType(mediaType);
+            art.setArchiveRelPath(relPath);
+            art.setSha256(sha256Hex(bytes));
+            art.setSizeBytes((long) bytes.length);
+            art.setSummaryText(summaryText);
+            supervisorTaskRepository.insertArtifact(art);
+        } catch (Exception e) {
+            log.warn("[NAS-ARCHIVE] registerTaskArtifact failed for session {} type={}", sessionId, artifactType, e);
+        }
+    }
+
+    private String extractBriefSummary(
+            List<JngAgentStageResultEntity> stages, AgentSessionSummaryProjection sessionSummary) {
+        if (stages != null && !stages.isEmpty()) {
+            String s = stages.get(stages.size() - 1).getSummary();
+            if (s != null && !s.isBlank()) {
+                return s.length() > 1500 ? s.substring(0, 1500) : s;
+            }
+        }
+        if (sessionSummary != null && sessionSummary.getOutputText() != null) {
+            String out = sessionSummary.getOutputText().trim();
+            return out.length() > 800 ? out.substring(0, 800) : out;
+        }
+        return "";
+    }
+
+    private String sha256Hex(byte[] bytes) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            return java.util.HexFormat.of().formatHex(md.digest(bytes));
+        } catch (Exception e) {
+            return "";
         }
     }
 

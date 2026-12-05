@@ -340,13 +340,13 @@ export function download(params, form) {
 export function download1(params, bool) {
   return new Promise((resolve, reject) => {
     service({
-      method: "post",
+      method: params.method || "post",
       url: params.url,
-      data: JSON.stringify(params.data), 
+      data: params.data !== undefined ? JSON.stringify(params.data) : undefined,
       params: params.params,
       baseURL: getBaseUrl(params),
       responseType: 'blob',
-      headers: {
+      headers: params.method === 'get' ? undefined : {
         'Content-Type': 'application/json;charset=UTF-8'
       }
     })
@@ -354,6 +354,24 @@ export function download1(params, bool) {
       .catch(err => {
           reject(err);
       });
+  });
+}
+
+/** 获取原始二进制 Blob（用于 PDF/Markdown/文本在工作区直接内联预览，不触发浏览器自动下载）。 */
+export function fetchBlob(params) {
+  return new Promise((resolve, reject) => {
+    service({
+      method: params.method || "get",
+      url: params.url,
+      params: params.params,
+      baseURL: getBaseUrl(params),
+      responseType: 'blob',
+    })
+      .then(res => resolve({
+        blob: res.data,
+        contentType: res.headers['content-type'] || 'application/octet-stream',
+      }))
+      .catch(err => reject(err));
   });
 }
 function handleBlobResponse(res) {

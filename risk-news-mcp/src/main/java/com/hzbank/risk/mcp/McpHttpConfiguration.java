@@ -59,7 +59,7 @@ public class McpHttpConfiguration {
                 Duration.ofSeconds(properties.getRequestTimeoutSeconds()));
     }
 
-    /** 外网/本地回归专用舆情 MCP：复用 4 个纯本地 TiDB 舆情工具（不含内网图谱），端点 /mcp/ext-opinion-analyzer。 */
+    /** 外网/本地回归专用舆情 MCP：复用 5 个纯本地 TiDB 舆情工具（不含内网图谱），端点 /mcp/ext-opinion-analyzer。 */
     @Bean(destroyMethod = "close")
     McpHttpEndpoint extOpinionAnalyzerHttp(
             PublicOpinionAnalyzerMcpServer tools,
@@ -69,7 +69,7 @@ public class McpHttpConfiguration {
                 "ext-opinion-analyzer",
                 "External/local public opinion analysis toolset backed purely by local TiDB tables "
                         + "(search_risk_profile_by_industry, query_cust_info_by_cust_no, "
-                        + "query_cust_updown_relations, news_save_data).",
+                        + "batch_query_cust_info_by_cust_nos, query_cust_updown_relations, news_save_data).",
                 tools.externalLocalTools(),
                 new JacksonMcpJsonMapper(mapper),
                 Duration.ofSeconds(properties.getRequestTimeoutSeconds()));

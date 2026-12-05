@@ -29,4 +29,7 @@ public interface PmgSkillVersionMapper extends BaseMapper<PmgSkillVersionEntity>
 
     /** 按 SKILL 类型查询意图识别 Prompt 正文（子查询）。 */
     String findPromptMarkdownBySkillType(@Param("skillType") String skillType);
+
+    /** 按 SKILL 名称查询最新已发布版本的 Markdown 正文（供主智能体系统提示词热加载）。 */
+    String findLatestPublishedMarkdownBySkillName(@Param("skillName") String skillName);
 }

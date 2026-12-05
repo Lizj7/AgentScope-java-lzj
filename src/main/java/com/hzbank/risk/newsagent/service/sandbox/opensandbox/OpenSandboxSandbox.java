@@ -15,6 +15,9 @@ import com.alibaba.opensandbox.sandbox.domain.models.execd.executions.Execution;
 import com.alibaba.opensandbox.sandbox.domain.models.execd.executions.OutputMessage;
 import com.alibaba.opensandbox.sandbox.domain.models.execd.executions.RunCommandRequest;
 import com.alibaba.opensandbox.sandbox.domain.models.execd.filesystem.WriteEntry;
+import com.alibaba.opensandbox.sandbox.domain.models.sandboxes.Host;
+import com.alibaba.opensandbox.sandbox.domain.models.sandboxes.PVC;
+import com.alibaba.opensandbox.sandbox.domain.models.sandboxes.Volume;
 
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.harness.agent.sandbox.AbstractBaseSandbox;
@@ -87,13 +90,13 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         }
         try {
             if (sandboxState.isSandboxOwned()) {
-                // 本适配层创建的沙箱：直接销毁。
+                // 本适配层创建的沙箱：直接销毁释放容器与宿主机算力。
                 current.kill();
-                log.debug("[sandbox-opensandbox] Sandbox killed: {}", sandboxState.getSandboxId());
+                log.info("[sandbox-opensandbox] Sandbox killed: {}", sandboxState.getSandboxId());
             } else {
                 // 外部注入的沙箱：仅暂停，保留给调用方复用。
                 current.pause();
-                log.debug(
+                log.info(
                         "[sandbox-opensandbox] Sandbox paused (externally owned): {}",
                         sandboxState.getSandboxId());
             }
@@ -141,7 +144,12 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         Sandbox created = createSandbox();
         this.handle = created;
         sandboxState.setSandboxId(created.getId());
-        log.debug("[sandbox-opensandbox] Created sandbox: {}", created.getId());
+        log.info(
+                "[sandbox-opensandbox] Created sandbox: id={}, image={}, workspaceRoot={}, mountMode={}",
+                created.getId(),
+                sandboxState.getImage(),
+                sandboxState.getWorkspaceRoot(),
+                sandboxState.getVolumeMountMode());
     }
 
     /** 按沙箱 id 重连既有沙箱。 */
@@ -152,7 +160,7 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
                 .connect();
     }
 
-    /** 新建沙箱；状态中已固化的镜像、环境变量、资源、入口命令与扩展参数在此重放。 */
+    /** 新建沙箱；状态中已固化的镜像、最小挂载卷、TTL、元数据、资源与扩展参数在此重放。 */
     private Sandbox createSandbox() {
         Sandbox.Builder builder = Sandbox.builder().connectionConfig(buildConnectionConfig());
 
@@ -171,7 +179,74 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         if (sandboxState.getExtensions() != null && !sandboxState.getExtensions().isEmpty()) {
             builder.extensions(sandboxState.getExtensions());
         }
+        if (sandboxState.getMetadata() != null && !sandboxState.getMetadata().isEmpty()) {
+            builder.metadata(sandboxState.getMetadata());
+        }
+        if (sandboxState.getTimeoutSeconds() != null && sandboxState.getTimeoutSeconds() > 0) {
+            builder.timeout(Duration.ofSeconds(sandboxState.getTimeoutSeconds()));
+        }
+        Volume taskVolume = buildTaskVolume();
+        if (taskVolume != null) {
+            builder.volume(taskVolume);
+        }
         return builder.build();
+    }
+
+    /**
+     * 构造当前子任务的最小挂载卷（严格隔离在当前任务子树内，禁止路径穿越）。
+     *
+     * <ul>
+     *   <li>{@code host} 模式：将宿主机任务目录绑定挂载到容器 {@code workspaceRoot}（如 {@code /workspace}）；</li>
+     *   <li>{@code pvc} 模式：挂载指定 PVC 并以 {@code subPath} 锁定在当前任务子树；</li>
+     *   <li>{@code none} 或未配置：返回 {@code null}，仅使用容器内部临时文件系统。</li>
+     * </ul>
+     */
+    Volume buildTaskVolume() {
+        String mode = sandboxState.getVolumeMountMode();
+        if (!notBlank(mode) || "none".equalsIgnoreCase(mode.trim())) {
+            return null;
+        }
+        String mountPath =
+                notBlank(sandboxState.getWorkspaceRoot())
+                        ? sandboxState.getWorkspaceRoot().trim()
+                        : "/workspace";
+        if ("host".equalsIgnoreCase(mode.trim())) {
+            String hostPath = sandboxState.getHostMountPath();
+            if (!notBlank(hostPath)) {
+                return null;
+            }
+            String trimmed = hostPath.trim();
+            if (trimmed.contains("..") || trimmed.contains("\0")) {
+                throw new IllegalArgumentException("非法沙箱宿主机挂载路径: " + hostPath);
+            }
+            return Volume.builder()
+                    .name("task-workspace")
+                    .host(Host.builder().path(trimmed).build())
+                    .mountPath(mountPath)
+                    .readOnly(false)
+                    .build();
+        }
+        if ("pvc".equalsIgnoreCase(mode.trim())) {
+            String claim = sandboxState.getPvcClaimName();
+            if (!notBlank(claim)) {
+                return null;
+            }
+            String subPath = sandboxState.getPvcSubPath();
+            if (notBlank(subPath) && (subPath.contains("..") || subPath.startsWith("/") || subPath.contains("\0"))) {
+                throw new IllegalArgumentException("非法沙箱 PVC subPath: " + subPath);
+            }
+            Volume.Builder vb =
+                    Volume.builder()
+                            .name("task-workspace")
+                            .pvc(PVC.builder().claimName(claim.trim()).build())
+                            .mountPath(mountPath)
+                            .readOnly(false);
+            if (notBlank(subPath)) {
+                vb.subPath(subPath.trim());
+            }
+            return vb.build();
+        }
+        throw new IllegalArgumentException("不支持的沙箱挂载模式: " + mode);
     }
 
     /** 构建连接配置；API Key 从 state 读取（@JsonIgnore，不随快照持久化）。 */
@@ -180,8 +255,7 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
             log.debug("=== SandboxState ConnectionConfig ===");
             log.debug("Domain: {}", sandboxState.getDomain());
             log.debug("Protocol: {}", sandboxState.getProtocol());
-            log.debug("API Key: {}", sandboxState.getApiKey() != null ?
-                sandboxState.getApiKey().substring(0, 4) + "****" : "null");
+            log.debug("API Key: {}", maskSecret(sandboxState.getApiKey()));
             log.debug("UseServerProxy: {}", sandboxState.isUseServerProxy());
         }
         
@@ -195,8 +269,7 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         if (notBlank(sandboxState.getApiKey())) {
             builder.apiKey(sandboxState.getApiKey());
             if (log.isDebugEnabled()) {
-                log.debug("API Key 已设置到 ConnectionConfig: {}", 
-                    sandboxState.getApiKey().substring(0, 4) + "****");
+                log.debug("API Key 已设置到 ConnectionConfig: {}", maskSecret(sandboxState.getApiKey()));
             }
         } else {
             if (log.isDebugEnabled()) {
@@ -207,6 +280,14 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
             builder.useServerProxy(true);
         }
         return builder.build();
+    }
+
+    /** 脱敏展示密钥，兼容任意长度（避免短密钥 substring 越界）。 */
+    private static String maskSecret(String secret) {
+        if (secret == null || secret.isBlank()) {
+            return "null";
+        }
+        return secret.length() <= 4 ? "****" : secret.substring(0, 4) + "****";
     }
 
     // ------------------------------------------------------------------
@@ -333,9 +414,15 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         execOrThrow("mkdir -p " + shellQuote(sandboxState.getWorkspaceRoot()), 30);
     }
 
-    /** 销毁工作区；失败仅记日志，不向上抛出，避免阻断整体关闭流程。 */
+    /** 销毁工作区；挂载外部 NAS/宿主机目录时严禁 rm -rf 以保护任务归档产物与台账。 */
     @Override
     protected void doDestroyWorkspace() throws Exception {
+        if (sandboxState.hasMountedWorkspace()) {
+            log.debug(
+                    "[sandbox-opensandbox] Skip rm -rf on mounted task workspace: {}",
+                    sandboxState.getWorkspaceRoot());
+            return;
+        }
         try {
             execOrThrow("rm -rf " + shellQuote(sandboxState.getWorkspaceRoot()), 30);
         } catch (Exception e) {

@@ -62,7 +62,7 @@ public class OpenSandboxClient implements SandboxClient<OpenSandboxClientOptions
 
         OpenSandboxState state = new OpenSandboxState();
         state.setSessionId(sessionId);
-        state.setWorkspaceSpec(workspaceSpec);
+        state.setWorkspaceSpec(workspaceSpec != null ? workspaceSpec : new WorkspaceSpec());
         state.setWorkspaceRoot(
                 options != null && options.getWorkspaceRoot() != null
                         ? options.getWorkspaceRoot()
@@ -83,6 +83,12 @@ public class OpenSandboxClient implements SandboxClient<OpenSandboxClientOptions
             state.setEntrypoint(options.getEntrypoint());
             state.setUseServerProxy(options.isUseServerProxy());
             state.setExtensions(options.getExtensions());
+            state.setVolumeMountMode(options.getVolumeMountMode());
+            state.setHostMountPath(options.getHostMountPath());
+            state.setPvcClaimName(options.getPvcClaimName());
+            state.setPvcSubPath(options.getPvcSubPath());
+            state.setTimeoutSeconds(options.getTimeoutSeconds());
+            state.setMetadata(options.getMetadata());
         }
 
         if (snapshotSpec != null) {

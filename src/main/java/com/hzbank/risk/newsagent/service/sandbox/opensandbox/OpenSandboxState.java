@@ -46,6 +46,36 @@ public class OpenSandboxState extends SandboxState {
     /** 是否使用服务端代理访问沙箱内端口。 */
     private boolean useServerProxy;
 
-    /** API Key；用于连接 OpenSandbox 服务端。 */
+    /** 卷挂载模式（host / pvc / none）。 */
+    private String volumeMountMode;
+
+    /** host 模式下宿主机当前任务根目录绝对路径。 */
+    private String hostMountPath;
+
+    /** pvc 模式下的持久化卷名。 */
+    private String pvcClaimName;
+
+    /** pvc 模式下的任务相对子路径。 */
+    private String pvcSubPath;
+
+    /** 服务端容器超时时间（秒）。 */
+    private Integer timeoutSeconds;
+
+    /** 沙箱溯源元数据（session_id / conversation_id / oper_no / agent_name）。 */
+    private Map<String, String> metadata = new LinkedHashMap<>();
+
+    /** API Key；仅运行时内存使用，标记 @JsonIgnore 严禁落库或随快照序列化。 */
+    @JsonIgnore
     private String apiKey;
+
+    /** 判断当前沙箱是否挂载了宿主机/NAS 持久化工作区（挂载场景关闭沙箱时严禁 rm -rf 破坏宿主机产物）。 */
+    public boolean hasMountedWorkspace() {
+        if ("host".equalsIgnoreCase(volumeMountMode)) {
+            return hostMountPath != null && !hostMountPath.isBlank();
+        }
+        if ("pvc".equalsIgnoreCase(volumeMountMode)) {
+            return pvcClaimName != null && !pvcClaimName.isBlank();
+        }
+        return false;
+    }
 }

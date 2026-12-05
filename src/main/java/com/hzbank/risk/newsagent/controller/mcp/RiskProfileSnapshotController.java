@@ -1,6 +1,8 @@
 package com.hzbank.risk.newsagent.controller.mcp;
 
 import com.hzbank.risk.newsagent.aop.annotation.McpToolInvoke;
+import com.hzbank.risk.newsagent.dto.tripartite.riskprofile.RiskProfileBatchCustInfoResult;
+import com.hzbank.risk.newsagent.dto.tripartite.riskprofile.RiskProfileBatchCustNoQueryRequest;
 import com.hzbank.risk.newsagent.dto.tripartite.riskprofile.RiskProfileCustNoQueryRequest;
 import com.hzbank.risk.newsagent.dto.tripartite.riskprofile.RiskProfileCustomerItem;
 import com.hzbank.risk.newsagent.dto.tripartite.riskprofile.RiskProfileCustInfo;
@@ -67,6 +69,34 @@ public class RiskProfileSnapshotController {
 
         List<RiskProfileCustInfo> result = riskProfileSnapshotService.queryCustInfoByCustNo(request.getCustNo());
         log.info("[queryCustInfoByCustNo] 返回结果 出参 size={}", result == null ? 0 : result.size());
+
+        return ResultObject.success(result);
+    }
+
+    /**
+     * 按客户号集合批量查询客户相关信息（敞口、行业、机构、团队、业务品种、用信余额、条线、担保方式）。
+     *
+     * @param request 请求参数（custNos 必传）
+     * @return 批量客户信息结果（按 custNo 升序，含未命中客户号清单）
+     */
+    @Operation(summary = "按客户号集合批量查询客户相关信息")
+    @PostMapping(value = "/whiteList/mcp/riskProfile/batchQueryCustInfoByCustNos")
+    @McpToolInvoke
+    public ResultObject<RiskProfileBatchCustInfoResult> batchQueryCustInfoByCustNos(
+            @RequestBody RiskProfileBatchCustNoQueryRequest request) {
+        log.info(
+                "[batchQueryCustInfoByCustNos] 收到请求 custNosCount={} sessionId={}",
+                request == null || request.getCustNos() == null ? 0 : request.getCustNos().size(),
+                request == null ? null : request.getSessionId());
+
+        RiskProfileBatchCustInfoResult result =
+                riskProfileSnapshotService.batchQueryCustInfoByCustNos(
+                        request == null ? null : request.getCustNos());
+        log.info(
+                "[batchQueryCustInfoByCustNos] 返回结果 requested={} found={} notFound={}",
+                result.getRequestedCount(),
+                result.getFoundCount(),
+                result.getNotFoundCustNos() == null ? 0 : result.getNotFoundCustNos().size());
 
         return ResultObject.success(result);
     }

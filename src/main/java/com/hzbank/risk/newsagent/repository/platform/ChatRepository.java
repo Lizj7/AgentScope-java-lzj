@@ -38,36 +38,108 @@ public class ChatRepository {
 
     private final JngChatMessageMapper jngChatMessageMapper;
 
-    /** 创建新对话会话记录（默认未读状态 read_status=1）。 */
+    /** 创建新对话会话记录（默认已读 read_status=0、未归档 is_archived=0）。 */
     public String createConversation(String model, String operNo, String nodeNo) {
         String id = IdGenerator.conversationId();
+        LocalDateTime now = now();
         JngChatConversationEntity entity = new JngChatConversationEntity();
         entity.setId(id);
         entity.setTitle(DEFAULT_CONVERSATION_TITLE);
         entity.setModelName(model);
         entity.setOperNo(operNo);
         entity.setNodeNo(nodeNo);
-        entity.setReadStatus(1);
+        entity.setReadStatus(0);
+        entity.setIsArchived(0);
+        entity.setLastViewedAt(now);
         jngChatConversationMapper.insert(entity);
         log.info("问答创建并返回id:{}", id);
         return id;
     }
 
-    /** 查询当前操作员的会话列表（未读优先，其次按更新时间降序，最多返回 100 条）。 */
-    public List<ChatConversation> list(String operNo) {
+    /** 查询当前操作员的会话列表（按归档状态与标题关键词过滤，严格按修改时间 updated_at 降序，最多返回 100 条）。 */
+    public List<ChatConversation> list(String operNo, boolean archived, String keyword) {
+        String trimmedKeyword = keyword == null ? "" : keyword.trim();
         LambdaQueryWrapper<JngChatConversationEntity> wrapper =
                 new LambdaQueryWrapper<JngChatConversationEntity>()
                         .eq(
                                 operNo != null && !operNo.isBlank(),
                                 JngChatConversationEntity::getOperNo,
                                 operNo)
-                        .orderByDesc(JngChatConversationEntity::getReadStatus)
+                        .eq(JngChatConversationEntity::getIsArchived, archived ? 1 : 0)
+                        .like(!trimmedKeyword.isEmpty(), JngChatConversationEntity::getTitle, trimmedKeyword)
                         .orderByDesc(JngChatConversationEntity::getUpdatedAt)
                         .orderByDesc(JngChatConversationEntity::getId)
                         .last("LIMIT 100");
         return jngChatConversationMapper.selectList(wrapper).stream()
                 .map(this::toConversation)
                 .toList();
+    }
+
+    /** 兼容旧调用：查询未归档的会话列表。 */
+    public List<ChatConversation> list(String operNo) {
+        return list(operNo, false, null);
+    }
+
+    /** 标记指定会话为已读并更新最后查看时间（不改动 updated_at，避免浏览历史时打乱列表排序）。 */
+    public void markRead(String id, String operNo) {
+        jngChatConversationMapper.update(
+                null,
+                new LambdaUpdateWrapper<JngChatConversationEntity>()
+                        .set(JngChatConversationEntity::getReadStatus, 0)
+                        .set(JngChatConversationEntity::getLastViewedAt, now())
+                        .eq(JngChatConversationEntity::getId, id)
+                        .eq(
+                                operNo != null && !operNo.isBlank(),
+                                JngChatConversationEntity::getOperNo,
+                                operNo));
+    }
+
+    /** 后台子任务完成/失败/进入待确认时点亮未读提醒并刷新 updated_at，使该会话自动浮到列表顶部。 */
+    public void markUnreadCompletion(String id) {
+        if (id == null || id.isBlank()) {
+            return;
+        }
+        jngChatConversationMapper.update(
+                null,
+                new LambdaUpdateWrapper<JngChatConversationEntity>()
+                        .set(JngChatConversationEntity::getReadStatus, 1)
+                        .set(JngChatConversationEntity::getUpdatedAt, now())
+                        .eq(JngChatConversationEntity::getId, id));
+    }
+
+    /** 归档或取消归档指定会话（校验操作员归属）。 */
+    public void setArchived(String id, String operNo, boolean archived) {
+        findUser(id, operNo);
+        LocalDateTime now = now();
+        LambdaUpdateWrapper<JngChatConversationEntity> wrapper =
+                new LambdaUpdateWrapper<JngChatConversationEntity>()
+                        .set(JngChatConversationEntity::getIsArchived, archived ? 1 : 0)
+                        .set(JngChatConversationEntity::getArchivedAt, archived ? now : null)
+                        .set(JngChatConversationEntity::getReadStatus, 0)
+                        .eq(JngChatConversationEntity::getId, id)
+                        .eq(
+                                operNo != null && !operNo.isBlank(),
+                                JngChatConversationEntity::getOperNo,
+                                operNo);
+        if (!archived) {
+            wrapper.set(JngChatConversationEntity::getUpdatedAt, now);
+        }
+        jngChatConversationMapper.update(null, wrapper);
+    }
+
+    /** 重命名会话标题并刷新修改时间（校验操作员归属）。 */
+    public void renameConversation(String id, String operNo, String title) {
+        findUser(id, operNo);
+        jngChatConversationMapper.update(
+                null,
+                new LambdaUpdateWrapper<JngChatConversationEntity>()
+                        .set(JngChatConversationEntity::getTitle, title)
+                        .set(JngChatConversationEntity::getUpdatedAt, now())
+                        .eq(JngChatConversationEntity::getId, id)
+                        .eq(
+                                operNo != null && !operNo.isBlank(),
+                                JngChatConversationEntity::getOperNo,
+                                operNo));
     }
 
     /** 用户可见查询（带 operNo 过滤），用于详情接口防越权。 */
@@ -200,6 +272,45 @@ public class ChatRepository {
         }
         jngChatConversationMapper.reserveConversation(
                 id, request.requestId(), model, now(), title);
+    }
+
+    /**
+     * 主智能体专用轮次预占：写入或重置用户消息，并预先创建一条 PENDING 状态的助手消息占位，
+     * 返回该助手消息 ID，供主智能体在 ReAct 循环期间调用 dispatch_subagent 时即时绑定 jng_chat_message_task。
+     */
+    public String beginWithPendingAssistant(
+            String id, ChatMessageRequest request, String model, boolean retry, String title) {
+        begin(id, request, model, retry, title);
+        JngChatMessageEntity existingAssistant =
+                jngChatMessageMapper.selectOne(
+                        new LambdaQueryWrapper<JngChatMessageEntity>()
+                                .eq(JngChatMessageEntity::getConversationId, id)
+                                .eq(JngChatMessageEntity::getRequestId, request.requestId())
+                                .eq(JngChatMessageEntity::getRole, MessageRoles.ASSISTANT)
+                                .last("LIMIT 1"));
+        if (existingAssistant != null) {
+            return existingAssistant.getId();
+        }
+        int sequence =
+                listChatMsgByConversationId(id).stream()
+                                .mapToInt(Message::sequenceNo)
+                                .max()
+                                .orElse(0)
+                        + 1;
+        JngChatMessageEntity assistant = new JngChatMessageEntity();
+        String assistantId = IdGenerator.chatMessageId();
+        assistant.setId(assistantId);
+        assistant.setConversationId(id);
+        assistant.setSequenceNo(sequence);
+        assistant.setRole(MessageRoles.ASSISTANT);
+        assistant.setContent("");
+        assistant.setRequestId(request.requestId());
+        assistant.setAgentId(null);
+        assistant.setTaskSessionId(null);
+        assistant.setModelName(model);
+        assistant.setStatus(RecordStatus.PENDING);
+        jngChatMessageMapper.insert(assistant);
+        return assistantId;
     }
 
     /** 完成本轮对话：保存助手消息、标记用户消息成功并释放会话活跃占用。 */
@@ -405,7 +516,10 @@ public class ChatRepository {
                 rs.getActiveSince(),
                 rs.getCreatedAt(),
                 rs.getUpdatedAt(),
-                rs.getReadStatus());
+                rs.getReadStatus(),
+                rs.getIsArchived() != null && rs.getIsArchived() == 1,
+                rs.getArchivedAt(),
+                rs.getLastViewedAt());
     }
 
     private LocalDateTime now() {
@@ -423,7 +537,10 @@ public class ChatRepository {
             LocalDateTime activeSince,
             LocalDateTime createdAt,
             LocalDateTime updatedAt,
-            Integer readStatus) {}
+            Integer readStatus,
+            boolean archived,
+            LocalDateTime archivedAt,
+            LocalDateTime lastViewedAt) {}
 
     /** 对话消息领域对象。 */
     public record Message(

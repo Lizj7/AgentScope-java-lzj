@@ -70,7 +70,7 @@ public final class PlatformDataClient {
     /**
      * 客户舆情排查宽表 - 按行业检索词模糊匹配查询客户
      * <p>
-     * 根据传入的行业检索词，对 industry_agg 字段做 LIKE 模糊匹配，返回去重后的客户号与客户名称。
+     * 根据传入的行业检索词，对 industry_agg 字段做 LIKE 模糊匹配，返回去重后的客户号、客户名称与行业集合（industryAgg）。
      *
      * @param keyword 行业检索词，必传
      * @param sessionId 智能体会话ID，用于调用留痕溯源；可空
@@ -96,6 +96,22 @@ public final class PlatformDataClient {
         body.put("custNo", custNo);
         putSessionId(body, sessionId);
         return post("whiteList/mcp/riskProfile/queryCustInfoByCustNo", body);
+    }
+
+    /**
+     * 客户舆情排查宽表 - 按客户号集合批量查询客户相关信息
+     * <p>
+     * 自动去重并按 custNo 升序返回全部命中记录及未命中客户号清单，避免逐条循环点查。
+     *
+     * @param custNos 行内客户号列表，至少包含一个非空客户号
+     * @param sessionId 智能体会话ID，用于调用留痕溯源；可空
+     */
+    public Map<String, Object> batchQueryCustInfoByCustNos(
+            java.util.List<String> custNos, String sessionId) {
+        Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("custNos", custNos);
+        putSessionId(body, sessionId);
+        return post("whiteList/mcp/riskProfile/batchQueryCustInfoByCustNos", body);
     }
 
     /**

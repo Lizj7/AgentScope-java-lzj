@@ -29,4 +29,10 @@ public class RiskProfileCustomerItem {
      */
     @Schema(description = "客户名称")
     private String custName;
+
+    /**
+     * 客户聚合行业描述（industry_agg）
+     */
+    @Schema(description = "客户聚合行业描述（industry_agg）")
+    private String industryAgg;
 }

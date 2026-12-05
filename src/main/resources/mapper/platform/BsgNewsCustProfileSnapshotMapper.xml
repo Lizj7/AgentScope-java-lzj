@@ -8,6 +8,7 @@
                autoMapping="false">
         <result column="cust_no" property="custNo"/>
         <result column="cust_name" property="custName"/>
+        <result column="industry_agg" property="industryAgg"/>
     </resultMap>
 
     <resultMap id="findExposuresByCustNoResult"
@@ -24,9 +25,9 @@
         <result column="guar_mode" property="guarMode"/>
     </resultMap>
 
-    <!-- 按行业检索词对 industry_agg 字段做 LIKE 模糊匹配，去重后返回客户号与客户名称 -->
+    <!-- 按行业检索词对 industry_agg 字段做 LIKE 模糊匹配，去重后返回客户号、客户名称与行业集合 -->
     <select id="findByIndustryKeyword" resultMap="findCustomersByIndustryResult">
-        SELECT DISTINCT cust_no, cust_name
+        SELECT DISTINCT cust_no, cust_name, industry_agg
         FROM bsg_news_cust_profile_snapshot
         WHERE industry_agg LIKE CONCAT('%', #{keyword}, '%') and (biz_line !='网金' or biz_line is null or biz_line ='')
         ORDER BY cust_no
@@ -41,7 +42,7 @@
         ORDER BY cust_no
     </select>
 
-    <!-- 按客户号集合批量查询完整画像（cust_no 为主键，一对一），用于 newsSaveData 落表前补齐字段 -->
+    <!-- 按客户号集合批量查询完整画像（cust_no 为主键，一对一），按 cust_no 确定性排序 -->
     <select id="batchQueryByCustNos" resultType="com.hzbank.risk.newsagent.entity.platform.BsgNewsCustProfileSnapshotEntity">
         SELECT cust_no, cust_name, cust_type, industry_agg, node_name, team_name,
                busi_type, used_amt, biz_line, guar_mode
@@ -50,6 +51,7 @@
         <foreach collection="custNos" item="item" open="(" separator="," close=")">
             #{item}
         </foreach>
+        ORDER BY cust_no
     </select>
 
 </mapper>

@@ -60,6 +60,52 @@ public class SkillPackageMaterializer {
     }
 
     /**
+     * 解析并预建当前任务根目录 {@code {nas.readWirte}/{operNo}/{conversationId}/tasks/{sessionId}}，
+     * 供子智能体 OpenSandbox 最小子树挂载（严格隔离在当前任务目录下，无法访问兄弟任务与归档区）。
+     */
+    public Path resolveTaskRootDir(String conversationId, String sessionId, String operNo) {
+        String safeSession = safeComponent(sessionId, "session id");
+        Path root = Path.of(workspaceRoot).toAbsolutePath().normalize();
+        Path target = root;
+        String safeOperNo = safeComponentOrNull(operNo, "operator id");
+        if (safeOperNo != null) {
+            target = target.resolve(safeOperNo);
+        }
+        String safeConversation = safeComponentOrNull(conversationId, "conversation id");
+        if (safeConversation != null) {
+            target = target.resolve(safeConversation);
+        }
+        Path taskRoot = target.resolve("tasks").resolve(safeSession).normalize();
+        ensureContained(root, taskRoot);
+        ensureDirectoryQuietly(root, taskRoot);
+        ensureDirectoryQuietly(root, taskRoot.resolve("input").normalize());
+        ensureDirectoryQuietly(root, taskRoot.resolve("work").normalize());
+        ensureDirectoryQuietly(root, taskRoot.resolve("work").resolve("tool_results").normalize());
+        ensureDirectoryQuietly(root, taskRoot.resolve("work").resolve("ledgers").normalize());
+        ensureDirectoryQuietly(root, taskRoot.resolve("output").normalize());
+        return taskRoot;
+    }
+
+    /**
+     * 计算当前任务根目录相对于 {@code nas.readWirte} 的规范子路径（如 {@code operNo/convId/tasks/sessionId}），
+     * 供内网 K8s PVC {@code subPath} 最小挂载使用。
+     */
+    public String resolveTaskRelativeSubPath(String conversationId, String sessionId, String operNo) {
+        Path root = Path.of(workspaceRoot).toAbsolutePath().normalize();
+        Path taskRoot = resolveTaskRootDir(conversationId, sessionId, operNo);
+        return root.relativize(taskRoot).toString().replace('\\', '/');
+    }
+
+    /**
+     * 解析并预建当前任务隔离工作目录 {@code {nas.readWirte}/{operNo}/{conversationId}/tasks/{sessionId}/work/}，
+     * 供大工具结果落盘中间件与受控分页/台账工具使用（与归档给用户的 {@code output/} 同级隔离）。
+     */
+    public Path resolveTaskWorkDir(String conversationId, String sessionId, String operNo) {
+        Path taskRoot = resolveTaskRootDir(conversationId, sessionId, operNo);
+        return taskRoot.resolve("work").normalize();
+    }
+
+    /**
      * 为单次 agent run 直接物化隔离的 Skill 快照（含 SKILL.md 与 .py 等资源附件），
      * 原子落位到 {@code {nas.readWirte}/{operNo}/{conversationId}/tasks/{sessionId}/skills/}，
      * 供 OpenSandbox 挂载执行；同时预建四级目录 {@code supervisor/}、{@code input/}、{@code work/}、{@code output/}。

@@ -23,40 +23,27 @@
       ]">
         <section v-if="!isMainLoad" class="panel chat-main" :class="{ 'is-empty': emptyConversation }">
           <div class="chat-heading">
-            <nav v-if="activeTask" class="task-result-tabs" aria-label="分析结果视图">
-              <button 
-                v-for="tab in [
-                { id: 'execution', label: '执行阶段', icon: 'spark' }, 
-                { id: 'screening', label: '排查名单', icon: 'search' }, 
-                { id: 'report', label: '分析报告', icon: 'report' }]" 
-                :key="tab.id" 
-                type="button" 
-                :class="{ active: activeView === tab.id }" 
-                :aria-pressed="activeView === tab.id" 
-                :disabled="!viewAvailable(tab.id) || busy || generating || shouldPoll" 
-                :title="resultTabTitle(tab.id)" 
-                @click="selectResultView(tab.id)">
-                <!-- <UiIcon :name="tab.icon" />{{ tab.label }} -->
-                <img
-                  class="agent-task-tab"
-                  :src="iconMap[tab.icon]"
-                  alt=""
-                />
-                {{ tab.label }}
-              </button>
-            </nav>
-            <strong v-else>{{ conversation?.title || '新对话' }}</strong>
-             <button
-              v-if="activeTask"
-              type="button"
-              class="report-download"
-              :disabled="!reportReady"
-              :title="resultTabTitle('report')"
-              @click="downloadReport"
-            >
-              <!-- <UiIcon name="download" />下载报告 -->
-            </button>
-            <small v-else>普通对话 / @ 智能体</small>
+            <div class="chat-heading-left">
+              <strong>{{ conversation?.title || '新对话' }}</strong>
+              <span class="chat-mode-tag">Super-Agent</span>
+            </div>
+            <div class="chat-heading-right">
+              <div v-if="tasks.length" class="chat-head-stats">
+                <span v-if="boardCounts.running" class="claw-stat-badge is-running">运行中 {{ boardCounts.running }}</span>
+                <span v-if="boardCounts.queued" class="claw-stat-badge is-queued">排队 {{ boardCounts.queued }}</span>
+                <span v-if="boardCounts.waitingHuman" class="claw-stat-badge is-waiting">待确认 {{ boardCounts.waitingHuman }}</span>
+                <span v-if="boardCounts.succeeded" class="claw-stat-badge is-done">已完成 {{ boardCounts.succeeded }}</span>
+                <span v-if="boardCounts.failed" class="claw-stat-badge is-failed">失败 {{ boardCounts.failed }}</span>
+                <button
+                  type="button"
+                  class="workbench-toggle-btn"
+                  @click="panelCollapsed = !panelCollapsed"
+                >
+                  {{ panelCollapsed ? `展开工作台 (${tasks.length})` : '收起工作台' }}
+                </button>
+              </div>
+              <small v-else>自由对话 · 复杂排查自动并行调度子智能体</small>
+            </div>
           </div>
           <div ref="messageList" class="chat-messages" aria-live="polite" aria-label="对话消息">
             <div v-if="emptyConversation" class="chat-empty">   
@@ -65,9 +52,9 @@
               src="@/assets/images/modules/agent/icon.png"
               alt=""
             />
-            <h2>有什么可以帮你？</h2><p>直接发送消息开始多轮对话。输入任务目标并选择智能体，可以发起专业分析。</p>
+            <h2>有什么可以帮你？</h2><p>直接发送消息即可对话。涉及复杂风险或舆情分析时，主智能体将自动派发专职子智能体后台并发执行，右侧工作台同步展示执行阶段与工作区产物在线预览。</p>
             </div>
-            <div v-if="!emptyConversation" v-show="activeView === 'execution'" class="chat-transcript">
+            <div v-if="!emptyConversation" class="chat-transcript">
               <article v-for="message in conversation?.messages ?? []" :key="message.id" class="chat-message" :class="message.role">
                 <div class="chat-message-avatar">
                  <img
@@ -101,18 +88,34 @@
                     </template>
                     <template v-else>{{ message.content }}</template>
                   </p>
-                    <AgentTaskCard
-                      v-if="message.task"
-                      :task="message.task"
-                      :tool-name-map="toolNameMap"
-                      :stage-name-map="stageNameMap"
-                      @refresh="refresh()"
-                      @select="selectTask(message.task)"
-                    />
                     <MarkdownContent
                       v-if="displayContent(message)"
                       :content="displayContent(message)"
                     />
+                    <div
+                      v-if="message.role === 'assistant' && message.status === 'pending' && activeToolLabel"
+                      class="supervisor-tool-pill"
+                    >
+                      <el-icon class="is-loading" :size="14">
+                        <Loading />
+                      </el-icon>
+                      <span>{{ activeToolLabel }}…</span>
+                    </div>
+                    <div v-if="messageTasks(message).length" class="message-task-grid">
+                      <AgentTaskCard
+                        v-for="subTask in messageTasks(message)"
+                        :key="subTask.id"
+                        :task="subTask"
+                        :active="activeTask?.id === subTask.id"
+                        :queue-position="taskMetaMap[subTask.id]?.queuePosition || 0"
+                        :agent-name="taskMetaMap[subTask.id]?.agentName || agents.find(a => a.id === subTask.agentId)?.name || ''"
+                        :tool-name-map="toolNameMap"
+                        :stage-name-map="stageNameMap"
+                        @refresh="refresh()"
+                        @select="selectTask(subTask)"
+                        @cancel="handleCancelTask(subTask)"
+                      />
+                    </div>
                     <!-- <details
                       v-if="
                         message.task &&
@@ -140,15 +143,8 @@
               </article>
               <p v-if="busy && !conversation?.messages?.some(message => message.status === 'pending')" class="form-hint" role="status">正在发送…</p>
             </div>
-            <!-- 排查名单tab页 -->
-            <CheckList v-if="activeTask && activeView === 'screening'" :task="activeTask" />
-            <TaskResultPanel
-              v-if="activeTask && activeView === 'report'"
-              :task="activeTask"
-              :mode="activeView"
-            />
           </div>
-          <form v-if="activeView != 'screening'&&activeView != 'report'" class="form chat-composer" aria-label="发送消息" @submit.prevent="send()">
+          <form class="form chat-composer" aria-label="发送消息" @submit.prevent="send()">
             <div v-if="selectedAgent" class="chat-mention">
               @{{ selectedAgent.name }}
               <button
@@ -301,11 +297,11 @@
               <button 
                 class="chat-send-button" 
                 :disabled="!canSend" 
-                :aria-label="`${busy || generating ? '生成中…' : selectedAgent ? '发送并分析' : '发送'} ↑`" 
-                :title="busy || generating || shouldPoll ? '生成中…' : '发送消息（Ctrl / ⌘ + Enter）'"
+                :aria-label="`${busy || generating ? '停止生成' : selectedAgent ? '发送并分析' : '发送'} ↑`" 
+                :title="busy || generating ? '点击停止当前回复' : '发送消息（Ctrl / ⌘ + Enter）'"
               >
                 <img
-                  v-if="busy || generating || shouldPoll"
+                  v-if="busy || generating"
                   class="agent-task-send"
                   src="@/assets/images/modules/agent/stop.svg"
                   alt=""
@@ -345,28 +341,19 @@
               </div>
             </div>
         </section>
-        <div v-if="activeView !== 'execution'?activeTask:activeTaskLast" class="task-progress-cell">
+        <div v-if="activeTask" class="task-progress-cell">
           <TaskProgressPanel
             :id="conversationId"
-            :task="activeView !== 'execution'? activeTask:activeTaskLast"
+            :task="activeTask"
+            :all-tasks="tasks"
+            :task-meta-map="taskMetaMap"
+            :workspace-files="workspaceFiles"
             :tool-name-map="toolNameMap"
             :stage-name-map="stageNameMap"
             :collapsed="panelCollapsed"
             @toggle-collapse="panelCollapsed = !panelCollapsed"
-          />
-          <img
-            v-if="panelCollapsed"
-            class="task-collapse-toggle"
-            src="@/assets/images/modules/menu/expand.svg"
-            title="展开"
-            @click="panelCollapsed = false"
-          />
-          <img
-            v-else
-            class="task-collapse-toggle1"
-            src="@/assets/images/modules/menu/collapse.svg"
-            title="收起"
-            @click="panelCollapsed = true"
+            @select-task="selectTask"
+            @cancel-task="handleCancelTask"
           />
         </div>
       </div>
@@ -375,7 +362,6 @@
 
 <script setup>
 import { computed, nextTick, onMounted, onScopeDispose, ref, watch } from 'vue'
-import { taskReport, taskScreeningSource } from '@/utils/task-results'
 import { useRoute, useRouter } from "vue-router";
 import { storeToRefs } from 'pinia';
 import useAgentStore from "@/stores/base/agent";
@@ -383,13 +369,6 @@ import ErrorNotice from "@/components/common/ErrorNotice.vue";
 import MarkdownContent from "@/components/common/MarkdownContent.vue";
 import AgentTaskCard from "@/components/sessions/AgentTaskCard.vue";
 import TaskProgressPanel from "@/components/sessions/TaskProgressPanel.vue";
-import TaskResultPanel from "@/components/sessions/TaskResultPanel.vue";
-import UiIcon from "@/components/common/UiIcon.vue";
-import BotAvatar from "@/components/common/BotAvatar.vue";
-import CheckList from "./components/checkList.vue";
-import sparkSvg from '@/assets/images/modules/agent/spark.svg';
-import searchSvg from '@/assets/images/modules/agent/search.svg';
-import reportSvg from '@/assets/images/modules/agent/report.svg';
 import { Loading } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
 import {
@@ -403,7 +382,10 @@ import {
   agentStop,
   uploadImage,
   previewFile,
-  imageParserRcognize
+  imageParserRcognize,
+  listConversationTasks,
+  cancelConversationTask,
+  listConversationWorkspaceFiles
 } from "@/apis/agent";
 import { getSelectLists } from "@/apis/common";
 import { v4 as uuidv4 } from 'uuid';
@@ -426,9 +408,11 @@ const editor = ref(null)
 const messageList = ref(null)
 const pendingSend = ref(null)
 const historyQuery = ref('')
-const activeView = ref('execution')
 const selectedTaskId = ref('')
 const selectedAgentId = ref(null);
+const taskBoard = ref(null);
+const workspaceFiles = ref([]);
+const activeToolLabel = ref('');
 const toolNameMap = ref({});
 const stageNameMap = ref({});
 const isWebActive = ref(false);
@@ -437,11 +421,6 @@ const imageInputRef = ref(null);
 const attachedImages = ref([]);
 const fileImagePath = ref('')
 const previewUrlMap = ref({});
-const iconMap = {
-  'spark': sparkSvg,
-  'search': searchSvg,
-  'report': reportSvg
-};
 // 热点数据
 const hotTopics = ref([
   { title: '恒大暴雷事件影响',desc:'' },
@@ -453,7 +432,59 @@ const hotTopics = ref([
 const agentStore = useAgentStore(); 
 const { isNewChat, chatHistoryId, conversations, isMainLoad } = storeToRefs(agentStore);
 const emptyConversation = computed(() => !conversation.value?.messages?.length)
-const tasks = computed(() => (conversation.value?.messages ?? []).filter(message => message.task).map(message => message.task))
+const messageTasks = (message) => {
+  if (!message) {
+    return []
+  }
+  if (Array.isArray(message.tasks) && message.tasks.length > 0) {
+    return message.tasks
+  }
+  return message.task ? [message.task] : []
+}
+const taskMetaMap = computed(() => {
+  const map = {}
+  for (const item of taskBoard.value?.tasks ?? []) {
+    map[item.sessionId] = {
+      queuePosition: item.queuePosition || 0,
+      agentName: item.agentName || '',
+      artifacts: item.artifacts || []
+    }
+  }
+  return map
+})
+const tasks = computed(() => {
+  const seen = new Map()
+  for (const message of conversation.value?.messages ?? []) {
+    for (const t of messageTasks(message)) {
+      if (t?.id) {
+        seen.set(t.id, t)
+      }
+    }
+  }
+  for (const item of taskBoard.value?.tasks ?? []) {
+    if (item?.sessionId && !seen.has(item.sessionId) && item.detail) {
+      seen.set(item.sessionId, item.detail)
+    }
+  }
+  return [...seen.values()]
+})
+const boardCounts = computed(() => {
+  const counts = { running: 0, queued: 0, waitingHuman: 0, succeeded: 0, failed: 0 }
+  for (const t of tasks.value) {
+    if (t.status === 'running') {
+counts.running++
+} else if (t.status === 'queued') {
+counts.queued++
+} else if (t.status === 'waiting_human') {
+counts.waitingHuman++
+} else if (t.status === 'succeeded') {
+counts.succeeded++
+} else if (t.status === 'failed') {
+counts.failed++
+}
+  }
+  return counts
+})
 const activeTask = computed(() => {
   if (selectedTaskId.value) {
     const selected = tasks.value.find(task => task.id === selectedTaskId.value);
@@ -461,61 +492,17 @@ const activeTask = computed(() => {
       return selected;
     }
   }
-
-  const succeededTasks = tasks.value.filter(task => task.status === 'succeeded');
-  if (succeededTasks.length > 0) {
-    return succeededTasks[succeededTasks.length - 1];
-  }
   return tasks.value.length > 0 ? tasks.value[tasks.value.length - 1] : undefined;
 })
-const activeTaskLast = computed(() => tasks.value.find(task => task.id === selectedTaskId.value) || tasks.value[tasks.value.length - 1])
-const report = computed(() => taskReport(activeTask.value))
-const taskFinished = computed(() => activeTask.value?.status === 'succeeded')
-const screeningReady = computed(() => taskFinished.value)
-const reportReady = computed(() => taskFinished.value)
 const conversationId = computed(() => conversation.value?.id)
 
-function viewAvailable(view) {
-  return view === 'execution' || (view === 'screening' ? screeningReady.value : view === 'report' && reportReady.value)
-}
-function selectResultView(view) {
-  if (viewAvailable(view)) {
-    activeView.value = view
-  }
-}
-function resultTabTitle(view) {
-  if (viewAvailable(view)) {
-return undefined
-}
-  if (!taskFinished.value) {
-return '任务分析完成后可查看'
-}
-  return view === 'screening' ? '当前任务尚无排查名单' : '当前任务尚无分析报告'
-}
-watch([activeTask, screeningReady, reportReady], () => {
-  if (!viewAvailable(activeView.value)) {
-activeView.value = 'execution'
-}
-})
-const starters = ['分析一则舆情事件的潜在风险', '梳理企业的关联关系与风险传导', '解读已有分析报告的主要结论']
 function selectTask(task) {
   selectedTaskId.value = task.id
-  activeView.value = 'execution'
+  panelCollapsed.value = false
 }
 function useStarter(text) {
   input.value = text.title+text.desc
   editor.value?.focus()
-}
-function downloadReport() {
-  if (!reportReady.value) {
-return
-}
-  const url = URL.createObjectURL(new Blob([report.value], { type: 'text/markdown;charset=utf-8' }))
-  const link = document.createElement('a')
-  link.href = url
-  link.download = '分析报告.md'
-  link.click()
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 const candidates = computed(() =>
   agents.value.filter((item) =>
@@ -542,10 +529,19 @@ function stopPolling() {
   streamController?.abort()
 }
 function upsert(value) {
-  conversations.value = [
+  if (!value?.id || value.archived || agentStore.historyTab === 'archived') {
+    return;
+  }
+  const merged = [
     value,
     ...conversations.value.filter((item) => item.id !== value.id),
   ];
+  merged.sort((a, b) => {
+    const ta = new Date((a.updatedAtStr || a.updatedAt || '').replace(' ', 'T')).getTime() || 0;
+    const tb = new Date((b.updatedAtStr || b.updatedAt || '').replace(' ', 'T')).getTime() || 0;
+    return tb - ta;
+  });
+  conversations.value = merged;
 }
 function apply(value,type) {
   conversation.value = value
@@ -564,7 +560,50 @@ async function scrollToEnd() {
   });
 }
 function needsPolling(value) {
-  return value?.status === 'running' || value?.messages?.some(item => ['running'].includes(item.task?.status))
+  if (value?.status === 'running') {
+    return true
+  }
+  return (value?.messages ?? []).some(msg =>
+    messageTasks(msg).some(t => ['running', 'queued'].includes(t?.status))
+  )
+}
+async function refreshTaskBoard(id = conversation.value?.id) {
+  if (!id) {
+    taskBoard.value = null
+    workspaceFiles.value = []
+    return
+  }
+  try {
+    const [boardRes, filesRes] = await Promise.allSettled([
+      listConversationTasks(id),
+      listConversationWorkspaceFiles(id)
+    ])
+    if (conversation.value?.id !== id) {
+      return
+    }
+    if (boardRes.status === 'fulfilled' && boardRes.value) {
+      taskBoard.value = boardRes.value
+    }
+    if (filesRes.status === 'fulfilled' && Array.isArray(filesRes.value)) {
+      workspaceFiles.value = filesRes.value
+    }
+  } catch (e) {
+    console.debug('刷新任务看板失败:', e)
+  }
+}
+async function handleCancelTask(task) {
+  const id = conversation.value?.id
+  if (!id || !task?.id) {
+    return
+  }
+  try {
+    const updatedBoard = await cancelConversationTask(id, task.id)
+    taskBoard.value = updatedBoard
+    ElMessage.success(task.status === 'queued' ? '已取消排队任务' : '已停止运行中的子任务')
+    await refresh()
+  } catch (reason) {
+    ElMessage.error(reason?.message || '取消任务失败')
+  }
 }
 const shouldPoll = computed(() => {
   return conversation.value && needsPolling(conversation.value)
@@ -590,6 +629,7 @@ async function refresh(current = generation) {
       return
     }
     apply(value)
+    void refreshTaskBoard(id)
     schedule()
     } catch (reason) {
       if (requestController.signal.aborted || current !== generation) {
@@ -613,13 +653,16 @@ async function open(id) {
   pendingSend.value = null
   conversation.value = null
   selectedTaskId.value = ''
-  activeView.value = 'execution'
+  taskBoard.value = null
+  workspaceFiles.value = []
+  activeToolLabel.value = ''
   try {
     const value = await agentConversationById({id})
     if (current !== generation) {
       return
     }
     apply(value,'open')
+    void refreshTaskBoard(id)
     if (models.value.includes(value.modelName)) {
       modelName.value = value.modelName
     }
@@ -641,7 +684,9 @@ async function newConversation() {
   busy.value = false
   conversation.value = null
   selectedTaskId.value = ''
-  activeView.value = 'execution'
+  taskBoard.value = null
+  workspaceFiles.value = []
+  activeToolLabel.value = ''
   input.value = ''
   attachedImages.value = []
   selectedAgent.value = null
@@ -715,17 +760,19 @@ const clearSelection = () => {
   selectedAgentId.value = null;
 };
 const displayContent = (message) => {
+  if (message.role !== 'assistant') {
+    return null
+  }
+  if (!message.taskSessionId) {
+    return message.content || null
+  }
   const { task: t } = message
-
   if (t?.status === 'succeeded' && t.outputText && !t.currentStage) {
     return t.outputText
   }
-
-  if ((!t && message.role === 'assistant') ||
-      (t?.status === 'succeeded' && !t.agentId)) {
+  if (!t || (t?.status === 'succeeded' && !t.agentId)) {
     return message.content
   }
-
   return null
 }
 function retryTarget(message) {
@@ -744,22 +791,20 @@ async function send(retryMessage) {
   if(loading.value){
     return 
   }
-  if (busy.value || generating.value || shouldPoll.value) {
+  // Claw 模式：后台子任务轮询期间允许继续与主智能体对话；仅主智能体自身正在流式回复时点击按钮才触发停止
+  if (busy.value || generating.value) {
     await stopChat();
     return;
   }
   if (!retryMessage && !canSend.value) {
     return
   }
-  // 
-  if (attachedImages.value.length > 0 && !selectedAgent.value?.id) {
-    ElMessage.warning('请先选择智能体');
-    return;
+  if (!retryMessage && !input.value.trim() && attachedImages.value.length === 0) {
+    return
   }
   busy.value = true
+  activeToolLabel.value = ''
   error.value = ''
-  activeView.value = 'execution'
-  selectedTaskId.value = ''
   stopPolling()
   const current = generation
   try {
@@ -803,12 +848,38 @@ async function send(retryMessage) {
           picker.value = false
         }
       }
+      if (event.type === 'tool_status' && event.data?.request_id === body.requestId) {
+        activeToolLabel.value = event.data.status === 'running' ? (event.data.label || '正在调用工具') : ''
+      }
+      if (event.type === 'task_dispatched' && event.data?.request_id === body.requestId) {
+        const d = event.data
+        const messages = conversation.value?.messages ?? []
+        let reply = messages.find(message => message.role === 'assistant' && message.requestId === body.requestId)
+        if (reply) {
+          if (!Array.isArray(reply.tasks)) {
+            reply.tasks = []
+          }
+          if (!reply.tasks.some(t => t.id === d.task_id)) {
+            reply.tasks.push({
+              id: d.task_id,
+              agentId: d.agent_id,
+              title: d.title || '子智能体任务',
+              status: d.status || 'running',
+              currentStage: null,
+              stageResults: [],
+              events: []
+            })
+          }
+        }
+        void refreshTaskBoard(id)
+        void scrollToEnd()
+      }
       if (event.type === 'delta' && event.data.request_id === body.requestId) {
         const messages = conversation.value.messages
         let reply = messages.find(message => message.role === 'assistant' && message.requestId === body.requestId)
         if (!reply) {
           reply = { id: `stream-${body.requestId}`, role: 'assistant', content: '', requestId: body.requestId,
-            agentId: null, modelName: body.modelName, status: 'pending' }
+            agentId: null, taskSessionId: null, tasks: [], modelName: body.modelName, status: 'pending' }
           messages.push(reply)
           
           reply = messages.length > 0 ? messages[messages.length - 1] : undefined;
@@ -821,7 +892,9 @@ async function send(retryMessage) {
       return
     }
 
+    activeToolLabel.value = ''
     apply(value)
+    void refreshTaskBoard(id)
       if (!retryMessage) {
         input.value = ''
         attachedImages.value = []
@@ -840,6 +913,7 @@ async function send(retryMessage) {
   } finally {
         if (current === generation) {
           busy.value = false
+          activeToolLabel.value = ''
         } 
   }
 }
@@ -982,6 +1056,18 @@ watch(
       console.error('加载错误:', error);
     } finally {
       
+    }
+  }
+);
+watch(
+  conversations,
+  (list) => {
+    if (!conversation.value?.id || !Array.isArray(list)) {
+      return;
+    }
+    const matched = list.find(item => item.id === conversation.value.id);
+    if (matched && matched.title && matched.title !== conversation.value.title) {
+      conversation.value = { ...conversation.value, title: matched.title };
     }
   }
 );
@@ -1309,8 +1395,10 @@ onMounted(async () => {
     padding: 0; 
     min-height: 0; 
     overflow: hidden; 
-    height: 100%; border: 1px solid #fff; 
-    background: #fcfeffdf; 
+    height: 100%;
+    border: 1px solid #e6edf7;
+    border-radius: 12px;
+    background: #ffffff;
   }
   .chat-heading { 
     display: flex; 
@@ -1471,17 +1559,15 @@ onMounted(async () => {
     cursor: pointer; 
   }
   .chat-message-content :deep(.markdown-content) { 
-    max-width: 96%;
+    max-width: 98%;
     font-size: 14px; 
-    padding: 15px;
-    // background: #EEF9FF;
-    border-radius: 6px;
-    // border: 1px solid rgba(230,239,250,1);
-    line-height: 2;
-    // margin: 0 auto;
-    background: #EEF9FF;
+    padding: 2px 0;
+    border-radius: 0;
+    line-height: 1.85;
+    background: transparent;
+    color: #223042;
     :deep(h1){
-      font-size: 22px !important; 
+      font-size: 20px !important; 
     }
     pre{
       white-space: pre-wrap;
@@ -1496,10 +1582,16 @@ onMounted(async () => {
         display: block;
         overflow-x: auto;
         border-collapse: collapse;
+        margin: 8px 0;
+    }
+    th {
+      background: #f7f9fc;
+      font-weight: 600;
+      color: #27384d;
     }
     th,td {
-      padding: 7px 9px;
-      border: 1px solid #dce7f8;
+      padding: 7px 10px;
+      border: 1px solid #e4ecf5;
     }
     .uid-trigger{
       color: #1890ff;
@@ -3193,7 +3285,8 @@ onMounted(async () => {
   }
 
   .agent-task-layout.has-task { 
-    grid-template-columns: minmax(0, 1fr) 370px; 
+    grid-template-columns: minmax(0, 1.05fr) minmax(420px, 0.95fr);
+    gap: 16px;
   }
   .agent-task-layout.isPanelCollapse{
     gap: 0px;
@@ -3356,6 +3449,176 @@ onMounted(async () => {
   .has-task {
     @include toolbar-icon-only;
   }
+}
+
+/* Claw 子任务实时状态栏与多任务并发卡片布局 */
+.claw-task-board-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 8px 20px;
+  background: linear-gradient(90deg, #f4f8ff, #f9fcff);
+  border-bottom: 1px solid #e3edf9;
+  flex-shrink: 0;
+}
+
+.claw-board-stats {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.claw-board-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #365070;
+  margin-right: 4px;
+}
+
+.chat-heading-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.chat-mode-tag {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f0f5ff;
+  color: #2b6be6;
+  flex-shrink: 0;
+}
+
+.chat-heading-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.chat-head-stats {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.workbench-toggle-btn {
+  border: 1px solid #d6e2f2;
+  background: #ffffff;
+  color: #365275;
+  font-size: 12px;
+  padding: 3px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  margin-left: 4px;
+  transition: all 0.15s;
+
+  &:hover {
+    border-color: #3b7eff;
+    color: #1d6fe2;
+    background: #f5f9ff;
+  }
+}
+
+.claw-stat-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+
+  &.is-running { background: #e6f2ff; color: #1a6ce2; }
+  &.is-queued { background: #fff7e6; color: #d46b08; }
+  &.is-waiting { background: #fff0e6; color: #cf5614; }
+  &.is-done { background: #e9f8ef; color: #19874a; }
+  &.is-failed { background: #ffeded; color: #cc2b2b; }
+}
+
+.claw-board-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.claw-task-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 210px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid #d5e4f7;
+  background: #ffffff;
+  color: #374f6b;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.15s;
+
+  &:hover {
+    border-color: #4b8bff;
+    color: #1659c7;
+  }
+  &.active {
+    background: #eaf2ff;
+    border-color: #3b7eff;
+    color: #1659c7;
+    font-weight: 600;
+  }
+}
+
+.claw-chip-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #9aa8bd;
+
+  &.dot-running { background: #2678f3; }
+  &.dot-queued { background: #e68a00; }
+  &.dot-waiting_human { background: #ef6c00; }
+  &.dot-succeeded { background: #1ea85a; }
+  &.dot-failed { background: #df3232; }
+}
+
+.claw-chip-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.claw-chip-pos {
+  font-size: 11px;
+  color: #d46b08;
+  font-weight: 600;
+}
+
+.supervisor-tool-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: #eef5ff;
+  border: 1px solid #d4e6ff;
+  color: #2160c4;
+  font-size: 12px;
+}
+
+.message-task-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+  max-width: 96%;
 }
 </style>
 

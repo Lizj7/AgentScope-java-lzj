@@ -18,25 +18,23 @@ import com.hzbank.risk.newsagent.dto.platform.SessionViews.AgentSessionView;
 // [LEGACY-GENERAL-CHAT] 历史普通流式 LLM 对话依赖，当前统一走智能体链路，暂注释保留
 // import com.hzbank.risk.newsagent.dto.tripartite.bdsearch.BdSearchReference;
 // import com.hzbank.risk.newsagent.dto.tripartite.bdsearch.BdSearchReturnObject;
+import com.hzbank.risk.newsagent.entity.platform.JngChatMessageTaskEntity;
 import com.hzbank.risk.newsagent.mapper.platform.JngChatMessageMapper;
 import com.hzbank.risk.newsagent.repository.platform.ChatRepository;
 import com.hzbank.risk.newsagent.repository.platform.JngAigcImageParseLogRepository;
 import com.hzbank.risk.newsagent.repository.platform.ChatRepository.ChatConversation;
 import com.hzbank.risk.newsagent.repository.platform.ChatRepository.Message;
 import com.hzbank.risk.newsagent.repository.platform.SessionQueryRepository;
+import com.hzbank.risk.newsagent.repository.platform.SupervisorTaskRepository;
+import com.hzbank.risk.newsagent.repository.platform.SupervisorTaskRepository.ActiveTaskCounts;
 import com.hzbank.risk.newsagent.runtime.SessionExecutionCoordinator;
 import com.hzbank.risk.newsagent.storage.ByteArrayMultipartFile;
-// import com.hzbank.risk.newsagent.service.chat.ChatContextAssembler;
-// import com.hzbank.risk.newsagent.service.chat.ChatContextAssembler.Context;
-// import com.hzbank.risk.newsagent.service.chat.ChatModel;
-// import com.hzbank.risk.newsagent.service.common.persistent.BdSearchService;
 import com.hzbank.risk.newsagent.util.LlmSessionContext;
-// import io.agentscope.core.message.Msg;
-// import io.agentscope.core.message.MsgRole;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.context.event.EventListener;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -92,6 +90,9 @@ public class ChatService {
     /** 标题生成服务：首条消息时对长文本做 LLM 标题压缩（≤30 字）。 */
     private final TitleGenerateService titleGenerateService;
 
+    /** 主子智能体多任务关联与产物仓储。 */
+    private final SupervisorTaskRepository supervisorTaskRepository;
+
     /**
      * 会话执行协调器：reserveMessageTurn 创建智能体任务后绑定 sessionId ↔ conversationId，
      * 供 MCP 留痕切面还原对话维度。coordinator 构造链最终依赖本类（经 runtime），故用 @Lazy 字段注入打破顺序约束。
@@ -115,7 +116,8 @@ public class ChatService {
             OperBaseInfo operBaseInfo,
             JngChatMessageMapper chatMessageMapper,
             JngAigcImageParseLogRepository jngAigcImageParseLogRepository,
-            TitleGenerateService titleGenerateService) {
+            TitleGenerateService titleGenerateService,
+            SupervisorTaskRepository supervisorTaskRepository) {
         this.repository = repository;
         this.sessions = sessions;
         this.runtime = runtime;
@@ -125,6 +127,7 @@ public class ChatService {
         this.chatMessageMapper = chatMessageMapper;
         this.jngAigcImageParseLogRepository = jngAigcImageParseLogRepository;
         this.titleGenerateService = titleGenerateService;
+        this.supervisorTaskRepository = supervisorTaskRepository;
     }
 
     /** 创建新的对话会话。 */
@@ -136,38 +139,163 @@ public class ChatService {
         return getConversationDetail(id, operNo);
     }
 
-    /** 查询当前操作员的对话会话列表。 */
-    public List<ConversationView> listConversations() {
+    /** 查询当前操作员的对话会话列表（支持归档筛选、标题关键词检索、严格按修改时间降序，并批量聚合后台子任务状态）。 */
+    public List<ConversationView> listConversations(boolean archived, String keyword) {
         String operNo = operBaseInfo.getOperNo();
-        return repository.list(operNo).stream().map(item -> buildConversationView(item, List.of())).toList();
+        List<ChatConversation> list = repository.list(operNo, archived, keyword);
+        if (list.isEmpty()) {
+            return List.of();
+        }
+        List<String> convIds = list.stream().map(ChatConversation::id).toList();
+        Map<String, ActiveTaskCounts> countsMap =
+                supervisorTaskRepository.countActiveTasksByConversationIds(convIds);
+        return list.stream()
+                .map(
+                        item ->
+                                buildConversationView(
+                                        item,
+                                        List.of(),
+                                        countsMap.getOrDefault(item.id(), ActiveTaskCounts.ZERO)))
+                .toList();
     }
 
-    /** 读取当前操作员的会话详情（带 operNo 过滤防越权，并将未读会话置为已读）。 */
+    /** 兼容旧调用：查询未归档的会话列表。 */
+    public List<ConversationView> listConversations() {
+        return listConversations(false, null);
+    }
+
+    /** 归档指定对话会话（同时清除未读提醒）。 */
+    public ConversationView archiveConversation(String id, String operNo) {
+        transactions.executeWithoutResult(status -> repository.setArchived(id, operNo, true));
+        ChatConversation updated = repository.findUser(id, operNo);
+        ActiveTaskCounts counts =
+                supervisorTaskRepository
+                        .countActiveTasksByConversationIds(List.of(id))
+                        .getOrDefault(id, ActiveTaskCounts.ZERO);
+        return buildConversationView(updated, List.of(), counts);
+    }
+
+    /** 取消归档指定对话会话（还原回正常会话列表并刷新修改时间）。 */
+    public ConversationView unarchiveConversation(String id, String operNo) {
+        transactions.executeWithoutResult(status -> repository.setArchived(id, operNo, false));
+        ChatConversation updated = repository.findUser(id, operNo);
+        ActiveTaskCounts counts =
+                supervisorTaskRepository
+                        .countActiveTasksByConversationIds(List.of(id))
+                        .getOrDefault(id, ActiveTaskCounts.ZERO);
+        return buildConversationView(updated, List.of(), counts);
+    }
+
+    /** 重命名指定对话会话标题。 */
+    public ConversationView renameConversation(String id, String operNo, String rawTitle) {
+        String trimmed = rawTitle == null ? "" : rawTitle.strip();
+        if (trimmed.isEmpty()) {
+            throw new ApiRequestException(HttpStatus.BAD_REQUEST, "会话标题不能为空。");
+        }
+        transactions.executeWithoutResult(status -> repository.renameConversation(id, operNo, trimmed));
+        ChatConversation updated = repository.findUser(id, operNo);
+        ActiveTaskCounts counts =
+                supervisorTaskRepository
+                        .countActiveTasksByConversationIds(List.of(id))
+                        .getOrDefault(id, ActiveTaskCounts.ZERO);
+        return buildConversationView(updated, List.of(), counts);
+    }
+
+    /**
+     * 【事件驱动 | Spring @EventListener(SubagentSlotReleasedEvent.class)】
+     * 监听子智能体运行结束或进入待人工确认事件：当子任务自动完成（succeeded）、失败（failed）或待确认（waiting_human）时，
+     * 点亮所属会话的未读结果提醒（read_status=1）并刷新 updated_at，使其自动按修改时间降序浮到侧栏顶部；
+     * 用户主动停止/取消（stopped/cancelled）不触发未读红点。
+     */
+    @EventListener(SubagentSlotReleasedEvent.class)
+    public void onSubagentTaskSettled(SubagentSlotReleasedEvent event) {
+        String st = event.terminalOrPausedStatus();
+        if (!RecordStatus.SUCCEEDED.equals(st)
+                && !RecordStatus.FAILED.equals(st)
+                && !RecordStatus.WAITING_HUMAN.equals(st)) {
+            return;
+        }
+        try {
+            String conversationId = supervisorTaskRepository.findConversationIdBySessionId(event.sessionId());
+            if (conversationId == null || conversationId.isBlank()) {
+                conversationId = repository.findConversationIdBySessionId(event.sessionId());
+            }
+            if (conversationId != null && !conversationId.isBlank()) {
+                repository.markUnreadCompletion(conversationId);
+                LOGGER.debug(
+                        "[CONVERSATION-UNREAD] 已标记未读提醒 conversationId={} sessionId={} status={}",
+                        conversationId,
+                        event.sessionId(),
+                        st);
+            }
+        } catch (Exception e) {
+            LOGGER.warn(
+                    "[CONVERSATION-UNREAD] 标记未读提醒失败 sessionId={}: {}",
+                    event.sessionId(),
+                    e.getMessage());
+        }
+    }
+
+    /** 读取当前操作员的会话详情（带 operNo 过滤防越权；前端用户查看时自动将未读提醒置为已读）。 */
     public ConversationView getConversationDetail(String id, String operNo) {
 
         return transactions.execute(
                 status -> {
                     ChatConversation conversation = repository.findUser(id, operNo);
                     repository.expire(conversation);
+                    // 用户主动打开或轮询查看会话详情时自动消未读提醒（不改动 updated_at）
+                    if (operNo != null
+                            && !operNo.isBlank()
+                            && Integer.valueOf(1).equals(conversation.readStatus())) {
+                        repository.markRead(id, operNo);
+                    }
+                    List<Message> rawMessages = repository.listChatMsgByConversationId(id);
                     // 批量查 user 消息对应的 aigc_image_parse_log.file_path（一次 IN 查询，避免 N+1）
-                    List<String> userRequestIds = repository.listChatMsgByConversationId(id).stream()
+                    List<String> userRequestIds = rawMessages.stream()
                             .filter(m -> MessageRoles.USER.equals(m.role()))
                             .map(Message::requestId)
                             .toList();
                     Map<String, String> filePathMap = jngAigcImageParseLogRepository.findFilePathsByConversationAndRequestIds(id, userRequestIds);
 
+                    // 批量查主子智能体架构下每条 assistant 消息派发的多任务关联（jng_chat_message_task）
+                    List<String> messageIds = rawMessages.stream().map(Message::id).toList();
+                    Map<String, List<JngChatMessageTaskEntity>> msgTaskLinks =
+                            supervisorTaskRepository.findTasksByMessageIds(messageIds);
+                    Map<String, AgentSessionView> sessionCache = new java.util.HashMap<>();
+
                     List<ChatMessageView> messages = new ArrayList<>();
-                    for (Message message : repository.listChatMsgByConversationId(id)) {
+                    for (Message message : rawMessages) {
                         String content = message.content();
 
-                        //task中有当前这条会话关联的agent处理内容的所有记录
-                        AgentSessionView task = 
-                            message.taskSessionId() == null ? null : sessions.findById(message.taskSessionId()).orElse(null);
-                        
-                        if (task != null) {
-                            content = taskResult(task);
-                            repository.updateTaskResult(id, message, content);
+                        // 兼容历史单任务字段 message.taskSessionId
+                        AgentSessionView legacyTask = null;
+                        if (message.taskSessionId() != null) {
+                            legacyTask = sessionCache.computeIfAbsent(
+                                    message.taskSessionId(),
+                                    sid -> sessions.findById(sid).orElse(null));
+                            if (legacyTask != null) {
+                                content = taskResult(legacyTask);
+                                repository.updateTaskResult(id, message, content);
+                            }
                         }
+
+                        // 聚合本条消息关联的全部子任务（主智能体一轮可派发多笔并发子任务）
+                        List<AgentSessionView> linkedTasks = new ArrayList<>();
+                        List<JngChatMessageTaskEntity> links = msgTaskLinks.getOrDefault(message.id(), List.of());
+                        for (JngChatMessageTaskEntity link : links) {
+                            AgentSessionView view = sessionCache.computeIfAbsent(
+                                    link.getTaskSessionId(),
+                                    sid -> sessions.findById(sid).orElse(null));
+                            if (view != null) {
+                                linkedTasks.add(view);
+                            }
+                        }
+                        if (linkedTasks.isEmpty() && legacyTask != null) {
+                            linkedTasks.add(legacyTask);
+                        }
+                        AgentSessionView primaryTask =
+                                legacyTask != null ? legacyTask : (linkedTasks.isEmpty() ? null : linkedTasks.get(0));
+
                         LocalDateTime messageCreatedAt = message.createdAt();
                         messages.add(
                                 new ChatMessageView(
@@ -183,11 +311,16 @@ public class ChatService {
                                         message.errorMessage(),
                                         messageCreatedAt,
                                         messageCreatedAt == null ? null : messageCreatedAt.format(DATE_TIME_FORMATTER),
-                                        task,
+                                        primaryTask,
+                                        List.copyOf(linkedTasks),
                                         // user 消息从 aigc_image_parse_log 取 file_path，assistant 为 null
                                         MessageRoles.USER.equals(message.role()) ? filePathMap.get(message.requestId()) : null));
                     }
-                    return buildConversationView(repository.findInternal(id, false), messages);
+                    ActiveTaskCounts activeCounts =
+                            supervisorTaskRepository
+                                    .countActiveTasksByConversationIds(List.of(id))
+                                    .getOrDefault(id, ActiveTaskCounts.ZERO);
+                    return buildConversationView(repository.findInternal(id, false), messages, activeCounts);
                 });
     }
 
@@ -563,7 +696,10 @@ public class ChatService {
                 c.activeSince(),
                 c.createdAt(),
                 c.updatedAt(),
-                c.readStatus());
+                c.readStatus(),
+                c.archived(),
+                c.archivedAt(),
+                c.lastViewedAt());
     }
 
     /** 检查模型生成期间任务报告是否被轮询更新，避免覆盖新的历史摘要。 */
@@ -657,13 +793,18 @@ public class ChatService {
         return selected;
     }
 
-    /** 组装对话视图对象（包含近一周活跃标记与格式化时间）。 */
+    /** 组装对话视图对象（包含近一周活跃标记、归档状态、未读完成提醒与后台子任务计数）。 */
     private ConversationView buildConversationView(
-            ChatConversation conversation, List<ChatMessageView> messages) {
+            ChatConversation conversation,
+            List<ChatMessageView> messages,
+            ActiveTaskCounts activeCounts) {
         LocalDateTime createdAt = conversation.createdAt();
         LocalDateTime updatedAt = conversation.updatedAt();
+        LocalDateTime archivedAt = conversation.archivedAt();
+        ActiveTaskCounts counts = activeCounts == null ? ActiveTaskCounts.ZERO : activeCounts;
         // 近一周标记：updatedAt 在最近 7 天内视为近期数据，供前端打“新”角标
         boolean recentWeek = updatedAt != null && !updatedAt.isBefore(LocalDateTime.now().minusDays(7));
+        boolean hasUnread = Integer.valueOf(1).equals(conversation.readStatus());
         return new ConversationView(
                 conversation.id(),
                 conversation.title(),
@@ -675,7 +816,13 @@ public class ChatService {
                 updatedAt == null ? null : updatedAt.format(DATE_TIME_FORMATTER),
                 List.copyOf(messages),
                 conversation.readStatus(),
-                recentWeek);
+                recentWeek,
+                conversation.archived(),
+                archivedAt == null ? null : archivedAt.format(DATE_TIME_FORMATTER),
+                hasUnread,
+                counts.running(),
+                counts.queued(),
+                counts.waitingHuman());
     }
 
     /* [LEGACY-GENERAL-CHAT] 以下普通问答联网检索增强（百度千帆）代码仅服务于普通 LLM 分支，暂注释保留待主子 Agent 上线后删除

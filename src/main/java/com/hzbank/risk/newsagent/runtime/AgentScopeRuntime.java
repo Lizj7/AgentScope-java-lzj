@@ -19,6 +19,14 @@ import com.hzbank.risk.newsagent.runtime.RuntimeModels.PlatformEvent;
 import com.hzbank.risk.newsagent.runtime.RuntimeModels.RuntimeCheckpoint;
 import com.hzbank.risk.newsagent.runtime.RuntimeModels.RuntimeResult;
 import com.hzbank.risk.newsagent.runtime.RuntimeModels.SkillPackage;
+import com.hzbank.risk.newsagent.runtime.taskworkspace.StructuredToolResultOffloadMiddleware;
+import com.hzbank.risk.newsagent.runtime.taskworkspace.TaskFilterJsonTool;
+import com.hzbank.risk.newsagent.runtime.taskworkspace.TaskListWorkFilesTool;
+import com.hzbank.risk.newsagent.runtime.taskworkspace.TaskReadJsonPageTool;
+import com.hzbank.risk.newsagent.runtime.taskworkspace.TaskRecordScreeningDecisionsTool;
+import com.hzbank.risk.newsagent.runtime.taskworkspace.TaskVerifyScreeningLedgerTool;
+import com.hzbank.risk.newsagent.runtime.taskworkspace.TaskWorkspaceDataService;
+import com.hzbank.risk.newsagent.runtime.taskworkspace.TaskWorkspaceToolSupport;
 import com.hzbank.risk.newsagent.service.platform.RuntimeJournalService;
 import com.hzbank.risk.newsagent.service.sandbox.opensandbox.OpenSandboxFilesystemSpec;
 import com.hzbank.risk.newsagent.workflow.platform.WorkflowGuard;
@@ -31,6 +39,7 @@ import io.agentscope.core.event.AgentResultEvent;
 import io.agentscope.core.event.ExceedMaxItersEvent;
 import io.agentscope.core.event.RequireExternalExecutionEvent;
 import io.agentscope.core.event.TextBlockDeltaEvent;
+import io.agentscope.core.event.ThinkingBlockDeltaEvent;
 import io.agentscope.core.event.ToolCallDeltaEvent;
 import io.agentscope.core.event.ToolCallStartEvent;
 import io.agentscope.core.event.ToolResultDataDeltaEvent;
@@ -51,8 +60,9 @@ import io.agentscope.core.tool.Toolkit;
 import io.agentscope.extensions.model.openai.OpenAIChatModel;
 import io.agentscope.extensions.model.openai.exception.OpenAIException;
 import io.agentscope.harness.agent.HarnessAgent;
-
 import io.agentscope.harness.agent.IsolationScope;
+import io.agentscope.harness.agent.filesystem.spec.LocalFilesystemSpec;
+import io.agentscope.harness.agent.workspace.LocalFsMode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -63,6 +73,7 @@ import reactor.util.retry.Retry;
 import java.io.IOException;
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -92,9 +103,16 @@ public class AgentScopeRuntime {
     /** 重试退避上限秒数。 */
     private static final long STREAM_RETRY_MAX_DELAY_SECONDS = 15L;
 
-    /** 沙箱开启时需要保留的内置文件/命令执行工具名集合。 */
+    /** 沙箱开启时需要保留的内置文件/命令执行工具名集合（仅对子智能体生效，主智能体绝不开放沙箱）。 */
     private static final java.util.Set<String> SANDBOX_BUILTIN_TOOLS =
-            java.util.Set.of("execute", "read_file", "write_file", "list_directory");
+            java.util.Set.of(
+                    "execute",
+                    "read_file",
+                    "write_file",
+                    "edit_file",
+                    "grep_files",
+                    "glob_files",
+                    "list_files");
 
     private final PlatformProperties properties;
 
@@ -185,6 +203,20 @@ public class AgentScopeRuntime {
         // 拼在 conversation 段之前实现操作员级隔离
         skillMaterializer.materializeRun(
                 checkpoint.conversationId(), checkpoint.sessionId(), checkpoint.operNo(), definition.skills());
+        Path taskRootDir =
+                (properties.isToolOffloadEnabled() || sandboxProperties.isEnabled())
+                        ? skillMaterializer.resolveTaskRootDir(
+                                checkpoint.conversationId(), checkpoint.sessionId(), checkpoint.operNo())
+                        : null;
+        String taskRelativeSubPath =
+                sandboxProperties.isEnabled()
+                        ? skillMaterializer.resolveTaskRelativeSubPath(
+                                checkpoint.conversationId(), checkpoint.sessionId(), checkpoint.operNo())
+                        : null;
+        Path taskWorkDir =
+                properties.isToolOffloadEnabled() && taskRootDir != null
+                        ? taskRootDir.resolve("work").normalize()
+                        : null;
 
         // === 3. 反序列化工作流定义与状态 ===
         WorkflowManifestValidator.WorkflowSpec workflowSpec =
@@ -248,7 +280,12 @@ public class AgentScopeRuntime {
                                 workflowSpec,
                                 toolkit,
                                 checkpoint.sessionId(),
-                                checkpoint.runId())) {
+                                checkpoint.runId(),
+                                checkpoint.conversationId(),
+                                checkpoint.operNo(),
+                                taskRootDir,
+                                taskRelativeSubPath,
+                                taskWorkDir)) {
 
             // === 9. agent 就绪回调 ===
             // agent 构建完成即注册到协调器，使 stop() 可通过 agent.interrupt() 触发 SDK 中断；
@@ -408,13 +445,18 @@ public class AgentScopeRuntime {
         return toolkit;
     }
 
-    /** 装配标准会话使用的 HarnessAgent，并按工具白名单裁剪未审批内置工具。 */
+    /** 装配标准会话使用的子智能体 HarnessAgent，并按工具白名单裁剪未审批内置工具。 */
     private HarnessAgent buildAgent(
             AgentDefinition definition,
             WorkflowManifestValidator.WorkflowSpec spec,
             Toolkit toolkit,
             String sessionId,
-            String runId) {
+            String runId,
+            String conversationId,
+            String operNo,
+            Path taskRootDir,
+            String taskRelativeSubPath,
+            Path taskWorkDir) {
         // 自由模式移除 workflow 专属工具：guard 为 null 时这些工具必然 NPE，
         // 裁剪后模型无法误调，避免无效重试。buildRuntimeToolkit() 每次新建实例，remove 不影响其它会话。
         if (spec == null) {
@@ -422,12 +464,23 @@ public class AgentScopeRuntime {
             toolkit.removeTool("PublishStageResult");
             toolkit.removeTool("RequestHumanInput");
         }
+        boolean offloadActive = properties.isToolOffloadEnabled() && taskWorkDir != null;
+        if (offloadActive) {
+            registerTaskWorkspaceTools(toolkit, taskWorkDir);
+        }
         Set<String> allowedTools = new LinkedHashSet<>(toolkit.getToolNames());
         HarnessAgent.Builder builder =
                 HarnessAgent.builder()
                         .agentId(definition.id())
                         .name(definition.name())
-                        .sysPrompt(buildSystemPrompt(definition, spec, sessionId, runId))
+                        .sysPrompt(
+                                buildSystemPrompt(
+                                        definition,
+                                        spec,
+                                        sessionId,
+                                        runId,
+                                        offloadActive,
+                                        sandboxProperties.isEnabled()))
                         .model(buildChatModel(definition))
                         .toolkit(toolkit)
                         .permissionContext(buildWorkflowPermissionContext())
@@ -446,8 +499,35 @@ public class AgentScopeRuntime {
                         .disableToolsConfig()
                         .disableCompaction()
                         .disableToolResultEviction();
+        if (offloadActive) {
+            builder.middleware(
+                    new StructuredToolResultOffloadMiddleware(
+                            taskWorkDir,
+                            objectMapper,
+                            properties.getToolOffloadMaxChars(),
+                            properties.getToolOffloadMaxArrayItems(),
+                            properties.getToolOffloadPreviewItems()));
+        }
         if (sandboxProperties.isEnabled()) {
-            builder.filesystem(buildSandboxFilesystemSpec());
+            builder.filesystem(
+                    buildSandboxFilesystemSpec(
+                            taskRootDir,
+                            taskRelativeSubPath,
+                            sessionId,
+                            conversationId,
+                            operNo,
+                            definition.name()));
+        } else if (offloadActive) {
+            // 复用 AgentScope 原生 LocalFilesystemSpec(SANDBOXED)，将 project 与 workspace 严格锁死在当前任务 work/，
+            // 禁用 shell，并仅在白名单放行只读检索工具（read_file/grep_files/glob_files/list_files）。
+            builder.workspace(taskWorkDir)
+                    .filesystem(
+                            new LocalFilesystemSpec()
+                                    .mode(LocalFsMode.SANDBOXED)
+                                    .project(taskWorkDir)
+                                    .projectWritable(false))
+                    .disableShellTool();
+            allowedTools.addAll(TaskWorkspaceToolSupport.NATIVE_READONLY_FS_TOOLS);
         } else {
             builder.disableFilesystemTools().disableShellTool();
         }
@@ -466,6 +546,18 @@ public class AgentScopeRuntime {
         }
         
         return agent;
+    }
+
+    /** 向子智能体注册路径受限在当前任务 {@code work/} 目录内的结构化 JSON 分页与排查台账核对工具。 */
+    private void registerTaskWorkspaceTools(Toolkit toolkit, Path taskWorkDir) {
+        TaskWorkspaceDataService dataService = new TaskWorkspaceDataService(objectMapper);
+        toolkit.registerAgentTool(new TaskListWorkFilesTool(taskWorkDir, dataService, objectMapper));
+        toolkit.registerAgentTool(new TaskReadJsonPageTool(taskWorkDir, dataService, objectMapper));
+        toolkit.registerAgentTool(new TaskFilterJsonTool(taskWorkDir, dataService, objectMapper));
+        toolkit.registerAgentTool(
+                new TaskRecordScreeningDecisionsTool(taskWorkDir, dataService, objectMapper));
+        toolkit.registerAgentTool(
+                new TaskVerifyScreeningLedgerTool(taskWorkDir, dataService, objectMapper));
     }
 
     /**
@@ -487,6 +579,28 @@ public class AgentScopeRuntime {
                                     PermissionBehavior.ALLOW,
                                     "workflow-guard"));
                 }
+            }
+        }
+        // 子智能体开启容器沙箱时，放行容器内全部受隔离的文件与命令工具（主智能体绝不进入此路径）。
+        if (sandboxProperties.isEnabled()) {
+            for (String sandboxTool : SANDBOX_BUILTIN_TOOLS) {
+                builder.addAllowRule(
+                        sandboxTool,
+                        new PermissionRule(
+                                sandboxTool,
+                                null,
+                                PermissionBehavior.ALLOW,
+                                "subagent-sandbox"));
+            }
+        } else if (properties.isToolOffloadEnabled()) {
+            for (String roTool : TaskWorkspaceToolSupport.NATIVE_READONLY_FS_TOOLS) {
+                builder.addAllowRule(
+                        roTool,
+                        new PermissionRule(
+                                roTool,
+                                null,
+                                PermissionBehavior.ALLOW,
+                                "task-workspace-readonly"));
             }
         }
         return builder.build();
@@ -522,7 +636,7 @@ public class AgentScopeRuntime {
                         .disableCompaction()
                         .disableToolResultEviction();
         if (sandboxProperties.isEnabled()) {
-            builder.filesystem(buildSandboxFilesystemSpec());
+            builder.filesystem(buildSandboxFilesystemSpec(null, null, null, null, null, definition.name()));
         } else {
             builder.disableFilesystemTools().disableShellTool();
         }
@@ -531,29 +645,113 @@ public class AgentScopeRuntime {
         return agent;
     }
 
-    /** 根据 SandboxProperties 构建 OpenSandbox 文件系统规格。 */
-    private OpenSandboxFilesystemSpec buildSandboxFilesystemSpec() {
-        if (LOGGER.isDebugEnabled()) {
-            LOGGER.debug(
-                    "OpenSandbox 配置: enabled={}, domain={}, image={}, apiKeyConfigured={}",
-                    sandboxProperties.isEnabled(),
-                    sandboxProperties.getDomain(),
-                    sandboxProperties.getImage(),
-                    sandboxProperties.getApiKey() != null && !sandboxProperties.getApiKey().isBlank());
-        }
-        
+    /**
+     * 根据 SandboxProperties 构建子智能体专属 OpenSandbox 文件系统规格。
+     *
+     * <p>最小挂载隔离：容器内工作区固定为 {@code workspaceRoot}（默认 {@code /workspace}），
+     * 仅挂载当前子任务目录 {@code tasks/<sessionId>}（host 模式按宿主机绝对路径挂载，pvc 模式按 PVC + subPath 挂载），
+     * 严禁暴露兄弟任务、其他用户或归档区目录。
+     */
+    OpenSandboxFilesystemSpec buildSandboxFilesystemSpec(
+            Path taskRootDir,
+            String taskRelativeSubPath,
+            String sessionId,
+            String conversationId,
+            String operNo,
+            String agentName) {
+        String containerRoot =
+                sandboxProperties.getWorkspaceRoot() != null
+                                && !sandboxProperties.getWorkspaceRoot().isBlank()
+                        ? sandboxProperties.getWorkspaceRoot().trim()
+                        : "/workspace";
         OpenSandboxFilesystemSpec spec = new OpenSandboxFilesystemSpec();
         spec.getOptions().setDomain(sandboxProperties.getDomain());
         spec.getOptions().setProtocol(sandboxProperties.getProtocol());
-        spec.getOptions().setWorkspaceRoot(sandboxProperties.getWorkspaceRoot());
+        spec.getOptions().setWorkspaceRoot(containerRoot);
         if (sandboxProperties.getImage() != null && !sandboxProperties.getImage().isBlank()) {
-            spec.getOptions().setImage(sandboxProperties.getImage());
+            spec.getOptions().setImage(sandboxProperties.getImage().trim());
         }
         if (sandboxProperties.getApiKey() != null && !sandboxProperties.getApiKey().isBlank()) {
-            spec.getOptions().setApiKey(sandboxProperties.getApiKey());
+            spec.getOptions().setApiKey(sandboxProperties.getApiKey().trim());
         }
         spec.getOptions().setUseServerProxy(sandboxProperties.isUseServerProxy());
-        spec.getOptions().setExtensions(sandboxProperties.getExtensions());
+        String mode =
+                sandboxProperties.getMountMode() == null
+                        ? "none"
+                        : sandboxProperties.getMountMode().trim().toLowerCase();
+        if (sandboxProperties.getExtensions() != null && !sandboxProperties.getExtensions().isEmpty()) {
+            Map<String, String> filteredExt = new LinkedHashMap<>();
+            sandboxProperties.getExtensions().forEach(
+                    (k, v) -> {
+                        if (k == null || k.isBlank() || v == null || v.isBlank()) {
+                            return;
+                        }
+                        // Docker provider 不支持 K8s BatchSandbox 专属的 poolRef 扩展参数；host 模式自动剔除避免 400
+                        if ("host".equals(mode) && "poolRef".equalsIgnoreCase(k.trim())) {
+                            return;
+                        }
+                        filteredExt.put(k, v.trim());
+                    });
+            if (!filteredExt.isEmpty()) {
+                spec.getOptions().setExtensions(filteredExt);
+            }
+        }
+        if (sandboxProperties.getTimeoutSeconds() > 0) {
+            spec.getOptions().setTimeoutSeconds(sandboxProperties.getTimeoutSeconds());
+        }
+        Map<String, String> resource = new LinkedHashMap<>();
+        if (sandboxProperties.getCpu() != null && !sandboxProperties.getCpu().isBlank()) {
+            resource.put("cpu", sandboxProperties.getCpu().trim());
+        }
+        if (sandboxProperties.getMemory() != null && !sandboxProperties.getMemory().isBlank()) {
+            resource.put("memory", sandboxProperties.getMemory().trim());
+        }
+        if (!resource.isEmpty()) {
+            spec.getOptions().setResource(resource);
+        }
+        Map<String, String> metadata = new LinkedHashMap<>();
+        if (sessionId != null && !sessionId.isBlank()) {
+            metadata.put("session_id", sessionId);
+        }
+        if (conversationId != null && !conversationId.isBlank()) {
+            metadata.put("conversation_id", conversationId);
+        }
+        if (operNo != null && !operNo.isBlank()) {
+            metadata.put("oper_no", operNo);
+        }
+        if (agentName != null && !agentName.isBlank()) {
+            metadata.put("agent_name", agentName);
+        }
+        if (!metadata.isEmpty()) {
+            spec.getOptions().setMetadata(metadata);
+        }
+
+        // 最小任务子树挂载配置
+        if ("host".equals(mode) && taskRootDir != null) {
+            spec.getOptions().setVolumeMountMode("host");
+            spec.getOptions().setHostMountPath(taskRootDir.toAbsolutePath().normalize().toString());
+        } else if ("pvc".equals(mode)
+                && sandboxProperties.getPvcClaimName() != null
+                && !sandboxProperties.getPvcClaimName().isBlank()
+                && taskRelativeSubPath != null
+                && !taskRelativeSubPath.isBlank()) {
+            spec.getOptions().setVolumeMountMode("pvc");
+            spec.getOptions().setPvcClaimName(sandboxProperties.getPvcClaimName().trim());
+            spec.getOptions().setPvcSubPath(taskRelativeSubPath);
+        } else {
+            spec.getOptions().setVolumeMountMode("none");
+        }
+
+        LOGGER.info(
+                "[SANDBOX] 装配子智能体沙箱规格: session={}, domain={}, image={}, mountMode={}, hostPath={}, pvcSubPath={}, containerRoot={}, ttl={}s",
+                sessionId,
+                spec.getOptions().getDomain(),
+                spec.getOptions().getImage(),
+                spec.getOptions().getVolumeMountMode(),
+                spec.getOptions().getHostMountPath(),
+                spec.getOptions().getPvcSubPath(),
+                containerRoot,
+                spec.getOptions().getTimeoutSeconds());
         spec.setIsolationScope(IsolationScope.SESSION);
         return spec;
     }
@@ -720,19 +918,18 @@ public class AgentScopeRuntime {
                         batch -> {
                             List<PlatformEvent> updates = new ArrayList<>();
                             for (AgentEvent event : batch) {
-                                // Keep tool details for expandable execution records; private
-                                // reasoning is excluded.
-                                if (event instanceof TextBlockDeltaEvent
+                                // 仅保留模型推理文本(Thinking/Text)、工具起止状态及关键控制事件；
+                                // 剔除逐字 TOOL_CALL_DELTA / TOOL_RESULT_*_DELTA 大体积碎片，避免单次运行产生数万条无效日志。
+                                if (event instanceof ThinkingBlockDeltaEvent
+                                        || event instanceof TextBlockDeltaEvent
                                         || event instanceof ToolCallStartEvent
-                                        || event instanceof ToolCallDeltaEvent
-                                        || event instanceof ToolResultTextDeltaEvent
-                                        || event instanceof ToolResultDataDeltaEvent
                                         || event instanceof ToolResultEndEvent
                                         || event.getType().name().equals("MODEL_CALL_START")
                                         || event instanceof AgentResultEvent
                                         || event instanceof RequireExternalExecutionEvent) {
                                     PlatformEvent update = normalizeAgentEvent(event);
-                                    if (event instanceof TextBlockDeltaEvent
+                                    if ((event instanceof TextBlockDeltaEvent
+                                                    || event instanceof ThinkingBlockDeltaEvent)
                                             && !updates.isEmpty()) {
                                         PlatformEvent previous = updates.get(updates.size() - 1);
                                         if (previous.type().equals(update.type())
@@ -769,7 +966,11 @@ public class AgentScopeRuntime {
         payload.put("sdk_event_type", event.getType().name());
         payload.put("event_id", event.getId());
         payload.put("source", event.getSource());
-        if (event instanceof TextBlockDeltaEvent delta) {
+        if (event instanceof ThinkingBlockDeltaEvent delta) {
+            payload.put("block_id", delta.getBlockId());
+            payload.put("reply_id", delta.getReplyId());
+            payload.put("text", delta.getDelta());
+        } else if (event instanceof TextBlockDeltaEvent delta) {
             payload.put("block_id", delta.getBlockId());
             payload.put("reply_id", delta.getReplyId());
             payload.put("text", delta.getDelta());
@@ -811,7 +1012,9 @@ public class AgentScopeRuntime {
             AgentDefinition definition,
             WorkflowManifestValidator.WorkflowSpec spec,
             String sessionId,
-            String runId) {
+            String runId,
+            boolean offloadActive,
+            boolean sandboxActive) {
         SkillPackage orchestrator =
                 definition.skills().stream()
                         .filter(skill -> SkillTypes.ORCHESTRATOR.equals(skill.role()))
@@ -823,7 +1026,24 @@ public class AgentScopeRuntime {
         // tool arguments 是唯一可靠通道）。
         sb.append("\n\n<runtime-context>\ncurrent_session_id: ")
                 .append(sessionId == null ? "" : sessionId)
-                .append("\nWhen calling ANY tool, ALWAYS include this value as the \"sessionId\" argument in the tool call parameters.\n</runtime-context>\n\n");
+                .append("\nWhen calling ANY tool, ALWAYS include this value as the \"sessionId\" argument in the tool call parameters.\n");
+        if (offloadActive) {
+            sb.append(
+                    "Large tool outputs are automatically saved as formatted JSON under your isolated task work directory "
+                            + "(tool_results/...) and replaced with a compact summary containing file_ref, array counts, and sample_items.\n"
+                            + "Whenever a tool output has \"offloaded\": true, NEVER draw conclusions from sample_items alone. "
+                            + "Use task_read_json_page(file_ref, array_path, offset, limit) to iterate through ALL records page by page "
+                            + "(or task_filter_json / read_file), record every item's decision via task_record_screening_decisions, "
+                            + "and call task_verify_screening_ledger to guarantee 100% coverage with zero missing records.\n");
+        }
+        if (sandboxActive) {
+            sb.append(
+                    "An isolated Python/Shell execution sandbox is enabled for this subagent task at /workspace "
+                            + "(mounted exclusively to this task's directory: /workspace/skills, /workspace/work/tool_results, "
+                            + "/workspace/work/ledgers, /workspace/output). You may use execute/read_file/write_file when Python "
+                            + "data processing, SKILL scripts, or chart/file generation into /workspace/output is helpful.\n");
+        }
+        sb.append("</runtime-context>\n\n");
         sb.append("<orchestrator-skill>\n");
         if (spec != null) {
             // 受控模式：仅注入平台通用的工作流阶段流转与产物发布管控指引（领域业务规则由各 SKILL 定义）

@@ -1,0 +1,443 @@
+package com.hzbank.risk.newsagent.service.platform;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.hzbank.risk.newsagent.common.platform.constant.ErrorMessages;
+import com.hzbank.risk.newsagent.common.platform.constant.RecordStatus;
+import com.hzbank.risk.newsagent.common.platform.constant.SkillTypes;
+import com.hzbank.risk.newsagent.common.platform.exception.ApiRequestException;
+import com.hzbank.risk.newsagent.common.platform.exception.ResourceNotFoundException;
+import com.hzbank.risk.newsagent.common.platform.exception.WorkflowDefinitionException;
+import com.hzbank.risk.newsagent.config.platform.SupervisorProperties;
+import com.hzbank.risk.newsagent.entity.platform.JngAgentRunEntity;
+import com.hzbank.risk.newsagent.entity.platform.JngAgentSessionEntity;
+import com.hzbank.risk.newsagent.entity.platform.JngTaskArtifactEntity;
+import com.hzbank.risk.newsagent.mapper.platform.JngAgentRunMapper;
+import com.hzbank.risk.newsagent.repository.platform.RuntimeConfigurationRepository;
+import com.hzbank.risk.newsagent.repository.platform.SessionCommandRepository;
+import com.hzbank.risk.newsagent.repository.platform.SessionCommandRepository.CreatedSession;
+import com.hzbank.risk.newsagent.repository.platform.SessionCommandRepository.LockedSession;
+import com.hzbank.risk.newsagent.repository.platform.SupervisorTaskRepository;
+import com.hzbank.risk.newsagent.runtime.RuntimeModels.AgentDefinition;
+import com.hzbank.risk.newsagent.runtime.RuntimeModels.RuntimeCheckpoint;
+import com.hzbank.risk.newsagent.runtime.RuntimeModels.SkillPackage;
+import com.hzbank.risk.newsagent.runtime.RuntimeStateCodec;
+import com.hzbank.risk.newsagent.runtime.SessionExecutionCoordinator;
+import com.hzbank.risk.newsagent.workflow.platform.WorkflowManifestValidator;
+import com.hzbank.risk.newsagent.workflow.platform.WorkflowState;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.event.EventListener;
+import org.springframework.http.HttpStatus;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+
+/**
+ * 子智能体三级并发限流与持久化排队调度器（Claw 模式核心调度组件）。
+ *
+ * <p>核心职责：
+ * <ol>
+ *   <li>接收主智能体 {@code dispatch_subagent} 派发请求，执行单轮幂等检查、白名单/依赖校验与引用产物安全拷贝至任务 {@code input/}；</li>
+ *   <li>先落库为 {@code queued} 持久化状态并写入 {@code jng_chat_message_task} 多任务关联；</li>
+ *   <li>执行三级并发限流（单对话 / 单操作员 / 平台全局）：有空余槽位立即原子提升为 {@code running} 并投递至执行器，超限时保持 {@code queued} 并返回精确排队位次；</li>
+ *   <li>监听 {@link SubagentSlotReleasedEvent} 事件并辅以定时兜底扫描，在任务结束或进入 {@code waiting_human} 释放槽位时自动拉起下一条高优排队任务。</li>
+ * </ol>
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class SubagentTaskDispatcher {
+
+    private static final int DEFAULT_PRIORITY = 0;
+    private static final int HUMAN_RESUME_PRIORITY = 10;
+
+    private final SupervisorProperties supervisorProperties;
+    private final SupervisorTaskRepository supervisorTaskRepository;
+    private final RuntimeConfigurationRepository configurationRepository;
+    private final SessionCommandRepository sessionCommandRepository;
+    private final SessionExecutionCoordinator executionCoordinator;
+    private final RuntimeJournalService journalService;
+    private final CutoverService cutoverService;
+    private final ModelCatalogService modelCatalog;
+    private final WorkflowManifestValidator workflowValidator;
+    private final RuntimeStateCodec stateCodec;
+    private final JngAgentRunMapper agentRunMapper;
+    private final TransactionTemplate transactions;
+    private final ApplicationEventPublisher eventPublisher;
+
+    @Value("${nas.read}")
+    private String archiveRoot;
+
+    @Value("${nas.readWirte}")
+    private String workspaceRoot;
+
+    /** 进程内并发互斥锁，配合数据库原子条件更新保证三级配额校验准确。 */
+    private final Object dispatchLock = new Object();
+
+    /**
+     * 派发一个子智能体任务（幂等落库为 queued，并立即尝试按三级并发配额调度执行）。
+     */
+    public DispatchResult dispatchSubagent(DispatchCommand cmd) {
+        // 1. 幂等校验：同一 (conversationId, dispatchRequestId, dispatchSeq) 不重复建任务
+        Optional<JngAgentSessionEntity> existing =
+                supervisorTaskRepository.findByDispatchKey(
+                        cmd.conversationId(), cmd.dispatchRequestId(), cmd.dispatchSeq());
+        if (existing.isPresent()) {
+            JngAgentSessionEntity session = existing.get();
+            int pos = RecordStatus.QUEUED.equals(session.getStatus())
+                    ? supervisorTaskRepository.computeQueuePosition(session.getId())
+                    : 0;
+            return new DispatchResult(
+                    session.getId(),
+                    session.getAgentId(),
+                    cmd.agentName(),
+                    session.getTitle(),
+                    session.getStatus(),
+                    pos,
+                    true);
+        }
+
+        // 2. 校验目标子智能体定义、SKILL 编排与工作流定义
+        cutoverService.requireSessionCreationAllowed();
+        AgentDefinition agent =
+                modelCatalog.forTask(
+                        configurationRepository
+                                .findCurrentAgent(cmd.agentId())
+                                .orElseThrow(() -> new ResourceNotFoundException(ErrorMessages.AGENT_NOT_FOUND)),
+                        cmd.modelName());
+        String orchestrator =
+                agent.skills().stream()
+                        .filter(skill -> SkillTypes.ORCHESTRATOR.equals(skill.role()))
+                        .map(SkillPackage::markdown)
+                        .filter(Objects::nonNull)
+                        .findFirst()
+                        .orElseThrow(
+                                () ->
+                                        new ApiRequestException(
+                                                HttpStatus.UNPROCESSABLE_ENTITY,
+                                                "目标子智能体缺少已发布的 orchestrator SKILL"));
+        WorkflowManifestValidator.WorkflowSpec spec = null;
+        if (workflowValidator.hasWorkflowManifest(orchestrator)) {
+            try {
+                spec = workflowValidator.parse(orchestrator);
+            } catch (WorkflowDefinitionException exception) {
+                throw new ApiRequestException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        Map.of("code", "invalid_workflow", "errors", exception.getErrors()));
+            }
+        }
+        WorkflowState workflowState = (spec == null) ? null : new WorkflowState();
+
+        // 3. 在事务内落库为 queued 并绑定 jng_chat_message_task
+        final WorkflowManifestValidator.WorkflowSpec finalSpec = spec;
+        String sessionId =
+                transactions.execute(
+                        status -> {
+                            CreatedSession created =
+                                    sessionCommandRepository.insertSession(
+                                            agent.id(),
+                                            agent.modelName(),
+                                            cmd.taskBrief(),
+                                            cmd.taskTitle(),
+                                            finalSpec,
+                                            workflowState,
+                                            configurationRepository.bindingSnapshot(agent),
+                                            stateCodec.emptyEnvelope(cutoverService.currentMode()),
+                                            cmd.operNo(),
+                                            cmd.nodeNo());
+                            supervisorTaskRepository.updateDispatchMetadata(
+                                    created.sessionId(),
+                                    cmd.conversationId(),
+                                    cmd.chatMessageId(),
+                                    cmd.dispatchRequestId(),
+                                    cmd.dispatchSeq(),
+                                    cmd.priority() > 0 ? cmd.priority() : DEFAULT_PRIORITY,
+                                    RecordStatus.QUEUED);
+                            if (cmd.chatMessageId() != null && !cmd.chatMessageId().isBlank()) {
+                                supervisorTaskRepository.bindMessageTask(
+                                        cmd.conversationId(),
+                                        cmd.chatMessageId(),
+                                        created.sessionId(),
+                                        agent.id(),
+                                        cmd.dispatchSeq());
+                            }
+                            return created.sessionId();
+                        });
+
+        // 4. 若携带 referenceArtifactIds，校验归属后受控拷贝到新任务 input/ 目录
+        stageReferenceArtifacts(
+                sessionId, cmd.operNo(), cmd.conversationId(), cmd.referenceArtifactIds());
+
+        // 5. 立即尝试抢占槽位调度执行；若满额则保持 queued
+        tryDispatchPending();
+
+        // 6. 读取最新状态与排队位次返回给主智能体
+        JngAgentSessionEntity current =
+                supervisorTaskRepository
+                        .findOwnedSession(sessionId, cmd.conversationId(), cmd.operNo())
+                        .orElseThrow();
+        int queuePos =
+                RecordStatus.QUEUED.equals(current.getStatus())
+                        ? supervisorTaskRepository.computeQueuePosition(sessionId)
+                        : 0;
+        log.info(
+                "[DISPATCHER] 派发完成 sessionId={} agent={} status={} queuePos={}",
+                sessionId,
+                agent.name(),
+                current.getStatus(),
+                queuePos);
+        return new DispatchResult(
+                sessionId,
+                agent.id(),
+                agent.name(),
+                current.getTitle(),
+                current.getStatus(),
+                queuePos,
+                false);
+    }
+
+    /**
+     * 取消子任务：queued 直接置为 cancelled；running 触发 SDK 中断并标记终态，最后发布槽位释放事件。
+     */
+    public CancelResult cancelSubagentTask(
+            String sessionId, String conversationId, String operNo, String reason) {
+        JngAgentSessionEntity session =
+                supervisorTaskRepository
+                        .findOwnedSession(sessionId, conversationId, operNo)
+                        .orElseThrow(() -> new ResourceNotFoundException("未找到属于当前对话的子任务: " + sessionId));
+        String status = session.getStatus();
+        if (RecordStatus.SUCCEEDED.equals(status)
+                || RecordStatus.FAILED.equals(status)
+                || RecordStatus.STOPPED.equals(status)
+                || RecordStatus.CANCELLED.equals(status)) {
+            return new CancelResult(sessionId, status, false, "任务已处于终态(" + status + ")，无需取消");
+        }
+        if (RecordStatus.QUEUED.equals(status)) {
+            boolean cancelled = supervisorTaskRepository.cancelQueuedSession(sessionId);
+            if (cancelled) {
+                log.info("[DISPATCHER] 已取消排队中子任务 sessionId={} reason={}", sessionId, reason);
+                return new CancelResult(sessionId, RecordStatus.CANCELLED, true, "已从排队队列取消");
+            }
+        }
+        // running 或 waiting_human：先中断活跃线程再更新 DB 终态
+        boolean interrupted = executionCoordinator.stop(sessionId);
+        journalService.stopSession(sessionId);
+        eventPublisher.publishEvent(new SubagentSlotReleasedEvent(sessionId, RecordStatus.STOPPED));
+        log.info(
+                "[DISPATCHER] 已停止子任务 sessionId={} interrupted={} reason={}",
+                sessionId,
+                interrupted,
+                reason);
+        return new CancelResult(sessionId, RecordStatus.STOPPED, true, "已停止运行中的子任务并释放槽位");
+    }
+
+    /**
+     * 【事件驱动 | Spring @EventListener(SubagentSlotReleasedEvent.class)】
+     * 当任意子任务释放执行槽位（终态或 waiting_human）时立即尝试拉起下一条排队任务。
+     */
+    @EventListener(SubagentSlotReleasedEvent.class)
+    public void onSlotReleased(SubagentSlotReleasedEvent event) {
+        log.debug(
+                "[DISPATCHER] 收到槽位释放事件 sessionId={} status={}，尝试调度排队任务",
+                event.sessionId(),
+                event.terminalOrPausedStatus());
+        tryDispatchPending();
+    }
+
+    /**
+     * 【定时异步调度 | Spring @Scheduled(fixedDelayString)】
+     * 低频兜底扫描 queued 队列，确保多实例部署或重启恢复场景下不漏拉排队任务。
+     */
+    @Scheduled(fixedDelayString = "${platform.supervisor.concurrency.poll-interval-ms:5000}")
+    public void pollQueuedTasks() {
+        try {
+            tryDispatchPending();
+        } catch (Exception e) {
+            log.warn("[DISPATCHER] 定时扫描 queued 队列异常: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * 按三级并发配额（全局 → 单操作员 → 单对话）批量提升可执行的 {@code queued} 任务至 {@code running} 并投递执行器。
+     */
+    public int tryDispatchPending() {
+        synchronized (dispatchLock) {
+            SupervisorProperties.Concurrency limits = supervisorProperties.getConcurrency();
+            long globalRunning = supervisorTaskRepository.countGlobalRunning();
+            if (globalRunning >= limits.getGlobalMax()) {
+                return 0;
+            }
+            List<JngAgentSessionEntity> candidates = supervisorTaskRepository.listQueuedSessions(32);
+            if (candidates.isEmpty()) {
+                return 0;
+            }
+            int dispatched = 0;
+            for (JngAgentSessionEntity candidate : candidates) {
+                if (globalRunning >= limits.getGlobalMax()) {
+                    break;
+                }
+                if (candidate.getOperNo() != null
+                        && !candidate.getOperNo().isBlank()
+                        && supervisorTaskRepository.countOperatorRunning(candidate.getOperNo())
+                                >= limits.getPerOperator()) {
+                    continue;
+                }
+                if (candidate.getConversationId() != null
+                        && !candidate.getConversationId().isBlank()
+                        && supervisorTaskRepository.countConversationRunning(candidate.getConversationId())
+                                >= limits.getPerConversation()) {
+                    continue;
+                }
+                if (!supervisorTaskRepository.promoteQueuedToRunning(candidate.getId())) {
+                    continue;
+                }
+                try {
+                    launchPromotedSession(candidate.getId(), candidate.getConversationId());
+                    globalRunning++;
+                    dispatched++;
+                } catch (RuntimeException e) {
+                    log.error("[DISPATCHER] 启动已提升子任务失败 sessionId={}", candidate.getId(), e);
+                }
+            }
+            return dispatched;
+        }
+    }
+
+    /** 将已从 queued 提升为 running 的会话构建检查点并投递给执行协调器。 */
+    private void launchPromotedSession(String sessionId, String conversationId) {
+        RuntimeCheckpoint checkpoint =
+                transactions.execute(
+                        status -> {
+                            LockedSession locked =
+                                    sessionCommandRepository.lockSession(sessionId).orElseThrow();
+                            JngAgentRunEntity latestRun =
+                                    agentRunMapper.selectOne(
+                                            new LambdaQueryWrapper<JngAgentRunEntity>()
+                                                    .eq(JngAgentRunEntity::getSessionId, sessionId)
+                                                    .orderByDesc(JngAgentRunEntity::getCreatedAt)
+                                                    .last("LIMIT 1"));
+                            if (latestRun == null) {
+                                throw new IllegalStateException("找不到子任务的运行记录: " + sessionId);
+                            }
+                            return sessionCommandRepository.checkpoint(
+                                    locked,
+                                    latestRun.getId(),
+                                    latestRun.getInputText(),
+                                    conversationId,
+                                    null);
+                        });
+        if (conversationId != null && !conversationId.isBlank()) {
+            executionCoordinator.bindConversation(sessionId, conversationId);
+        }
+        executionCoordinator.submitCheckpointAsync(checkpoint);
+    }
+
+    /** 校验引用产物归属当前操作员与对话后，将其受控拷贝至新任务的 input/ 目录。 */
+    private void stageReferenceArtifacts(
+            String sessionId,
+            String operNo,
+            String conversationId,
+            List<String> referenceArtifactIds) {
+        if (referenceArtifactIds == null || referenceArtifactIds.isEmpty()) {
+            return;
+        }
+        Path inputDir =
+                Path.of(
+                                workspaceRoot,
+                                sanitizeSegment(operNo),
+                                sanitizeSegment(conversationId),
+                                "tasks",
+                                sanitizeSegment(sessionId),
+                                "input")
+                        .toAbsolutePath()
+                        .normalize();
+        Path archiveBase = Path.of(archiveRoot).toAbsolutePath().normalize();
+        try {
+            Files.createDirectories(inputDir);
+        } catch (IOException e) {
+            log.warn("[DISPATCHER] 创建任务 input 目录失败: {}", inputDir, e);
+            return;
+        }
+        for (String artifactId : referenceArtifactIds) {
+            Optional<JngTaskArtifactEntity> owned =
+                    supervisorTaskRepository.findOwnedArtifact(artifactId, conversationId, operNo);
+            if (owned.isEmpty()) {
+                log.warn("[DISPATCHER] 忽略无权访问或不存在的引用产物 artifactId={}", artifactId);
+                continue;
+            }
+            JngTaskArtifactEntity art = owned.get();
+            Path source = archiveBase.resolve(art.getArchiveRelPath()).normalize();
+            if (!source.startsWith(archiveBase) || !Files.isRegularFile(source)) {
+                log.warn("[DISPATCHER] 引用产物源文件不存在或路径越界: {}", source);
+                continue;
+            }
+            Path dest = inputDir.resolve(art.getId() + "_" + art.getFileName()).normalize();
+            if (!dest.startsWith(inputDir)) {
+                continue;
+            }
+            try {
+                Files.copy(source, dest, StandardCopyOption.REPLACE_EXISTING);
+                log.info("[DISPATCHER] 已注入引用产物到子任务 input/: {} -> {}", art.getId(), dest);
+            } catch (IOException e) {
+                log.warn("[DISPATCHER] 拷贝引用产物失败 artifactId={}", artifactId, e);
+            }
+        }
+    }
+
+    private String sanitizeSegment(String value) {
+        if (value == null || value.isBlank()) {
+            return "default";
+        }
+        return value.replaceAll("[^A-Za-z0-9._-]", "_");
+    }
+
+    /** 派发命令入参。 */
+    public record DispatchCommand(
+            String conversationId,
+            String chatMessageId,
+            String dispatchRequestId,
+            int dispatchSeq,
+            String agentId,
+            String agentName,
+            String modelName,
+            String taskTitle,
+            String taskBrief,
+            String operNo,
+            String nodeNo,
+            int priority,
+            List<String> referenceArtifactIds) {
+        public DispatchCommand {
+            referenceArtifactIds =
+                    referenceArtifactIds == null ? List.of() : new ArrayList<>(referenceArtifactIds);
+        }
+    }
+
+    /** 派发结果回执。 */
+    public record DispatchResult(
+            String taskId,
+            String agentId,
+            String agentName,
+            String title,
+            String status,
+            int queuePosition,
+            boolean alreadyExisted) {}
+
+    /** 取消子任务结果回执。 */
+    public record CancelResult(String taskId, String status, boolean cancelled, String message) {}
+
+    public static int humanResumePriority() {
+        return HUMAN_RESUME_PRIORITY;
+    }
+}

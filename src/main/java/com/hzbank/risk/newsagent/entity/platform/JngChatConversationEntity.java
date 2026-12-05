@@ -58,9 +58,21 @@ public class JngChatConversationEntity {
     @TableField("node_no")
     private String nodeNo;
 
-    /** 阅读状态：0-已读，1-未读。 */
+    /** 阅读状态：0-已读，1-有未读任务结果提醒。 */
     @TableField("read_status")
     private Integer readStatus;
+
+    /** 是否已归档：0-正常，1-已归档。 */
+    @TableField("is_archived")
+    private Integer isArchived;
+
+    /** 归档时间。 */
+    @TableField("archived_at")
+    private java.time.LocalDateTime archivedAt;
+
+    /** 用户最后查看该会话详情时间。 */
+    @TableField("last_viewed_at")
+    private java.time.LocalDateTime lastViewedAt;
 
     /** 对话工作区状态：active/cleaning/cleaned。 */
     @TableField("workspace_status")

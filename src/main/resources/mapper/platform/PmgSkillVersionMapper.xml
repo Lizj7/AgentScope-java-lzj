@@ -59,4 +59,15 @@
         LIMIT 1
     </select>
 
+    <select id="findLatestPublishedMarkdownBySkillName" resultType="java.lang.String">
+        SELECT version.markdown
+        FROM pmg_skill_version version
+        JOIN pmg_skill skill ON skill.id = version.skill_id
+        WHERE skill.name = #{skillName}
+          AND skill.status &lt;&gt; 'deleted'
+          AND version.status = 'published'
+        ORDER BY version.version_no DESC
+        LIMIT 1
+    </select>
+
 </mapper>

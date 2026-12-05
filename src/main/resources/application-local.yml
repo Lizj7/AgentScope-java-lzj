@@ -56,16 +56,41 @@ platform:
   runtime-queue-capacity: ${PLATFORM_RUNTIME_QUEUE_CAPACITY:32}
   runtime-lease-seconds: ${PLATFORM_RUNTIME_LEASE_SECONDS:900}
 
-  # OpenSandbox 本地配置（Phase 0 默认关闭，Phase 1 接入本地 Docker OpenSandbox）
+  # 主子智能体（Super-Agent / Claw 模式）与三级并发限流配置
+  supervisor:
+    enabled: ${PLATFORM_SUPERVISOR_ENABLED:true}
+    temperature: 0.3
+    max-iterations: 12
+    history-window-messages: 20
+    web-search-enabled: true
+    # 主智能体系统提示词对应的数据库 SKILL 名称（可在前端 SKILL 工作台直接修改并发布新版本实时生效）
+    system-prompt-skill-name: ${PLATFORM_SUPERVISOR_PROMPT_SKILL:supervisor-system-prompt}
+    # 外网本地回归环境白名单（保留白名单配置项，新增子智能体按需追加至此）
+    allowed-subagents:
+      - ext-news-analyst
+      - python-sandbox-runner
+    concurrency:
+      per-conversation: 2
+      per-operator: 4
+      global-max: 8
+      poll-interval-ms: 5000
+
+  # OpenSandbox 本地子智能体沙箱配置（仅对子智能体生效，主智能体绝不开放沙箱）
   sandbox:
     enabled: ${PLATFORM_SANDBOX_ENABLED:false}
-    domain: ${PLATFORM_SANDBOX_DOMAIN:http://127.0.0.1:8080}
+    domain: ${PLATFORM_SANDBOX_DOMAIN:http://127.0.0.1:8099}
     protocol: http
-    image: ${PLATFORM_SANDBOX_IMAGE:opensandbox/code-interpreter:v1.0.1}
+    image: ${PLATFORM_SANDBOX_IMAGE:opensandbox/code-interpreter:v1.0.2}
     api-key: ${PLATFORM_SANDBOX_API_KEY:}
-    workspace-root: ${LOCAL_NAS_ROOT:${user.dir}/data/nas-data}
-    use-server-proxy: false
-    extensions: {}
+    workspace-root: /workspace
+    mount-mode: ${PLATFORM_SANDBOX_MOUNT_MODE:host}
+    pvc-claim-name: ${PLATFORM_SANDBOX_PVC_CLAIM:}
+    timeout-seconds: ${PLATFORM_SANDBOX_TIMEOUT_SECONDS:1800}
+    cpu: ${PLATFORM_SANDBOX_CPU:1}
+    memory: ${PLATFORM_SANDBOX_MEMORY:2Gi}
+    use-server-proxy: ${PLATFORM_SANDBOX_USE_SERVER_PROXY:true}
+    extensions:
+      poolRef: ""
 
   data-cleanup-retention-days: ${PLATFORM_DATA_CLEANUP_RETENTION_DAYS:15}
   application-root: ${PLATFORM_APPLICATION_ROOT:.}

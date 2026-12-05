@@ -16,6 +16,11 @@
         <result column="oper_no" property="operNo"/>
         <result column="node_no" property="nodeNo"/>
         <result column="read_status" property="readStatus"/>
+        <result column="is_archived" property="isArchived"/>
+        <result column="archived_at" property="archivedAt"/>
+        <result column="last_viewed_at" property="lastViewedAt"/>
+        <result column="workspace_status" property="workspaceStatus"/>
+        <result column="workspace_updated_at" property="workspaceUpdatedAt"/>
     </resultMap>
 
     <select id="findConversation" resultMap="conversationResultMap">
