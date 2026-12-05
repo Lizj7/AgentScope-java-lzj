@@ -77,7 +77,7 @@ platform:
 
   # OpenSandbox 本地子智能体沙箱配置（仅对子智能体生效，主智能体绝不开放沙箱）
   sandbox:
-    enabled: ${PLATFORM_SANDBOX_ENABLED:false}
+    enabled: ${PLATFORM_SANDBOX_ENABLED:true}
     domain: ${PLATFORM_SANDBOX_DOMAIN:http://127.0.0.1:8099}
     protocol: http
     image: ${PLATFORM_SANDBOX_IMAGE:opensandbox/code-interpreter:v1.0.2}
