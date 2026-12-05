@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<configuration>
+
+    <property name="OS_NAME" value="${os.name}"/>
+    <property name="APP_NAME" value="micro-client-example"/>
+    <property name="LOG_HOME" value="${user.dir}/logs"/>
+    <property name="TRACE_ENCODE_PATTERN"
+              value="%d{yyyy-MM-dd HH:mm:ss.SSS} [${APP_NAME},%X{traceId:-},%X{spanId:-}] [%thread] %-5level %logger{80} - %msg%n"/>
+
+    <!-- 按照每天生成日志文件 -->
+    <appender name="FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+        <file>${LOG_HOME}/output.log</file>
+        <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+            <!--日志文件输出的文件名-->
+            <fileNamePattern>${LOG_HOME}/output.log.%d{yyyy-MM-dd}.%i.log.zip</fileNamePattern>
+            <maxFileSize>100MB</maxFileSize>
+            <maxHistory>30</maxHistory>
+            <totalSizeCap>10GB</totalSizeCap>
+        </rollingPolicy>
+        <encoder class="ch.qos.logback.classic.encoder.PatternLayoutEncoder">
+            <pattern>${TRACE_ENCODE_PATTERN}</pattern>
+        </encoder>
+    </appender>
+
+    <!-- 异步输出 ASYNC_FILE -->
+    <appender name="ASYNC_FILE" class="ch.qos.logback.classic.AsyncAppender">
+        <!-- 默认的队列的深度为256，该值会影响性能 -->
+        <queueSize>8192</queueSize>
+        <!-- 默认 discardingThreshold = queueSize × 20% -->
+        <!-- 当 队列剩余容量 <= discardingThreshold 时，丢弃 TRACE/DEBUG/INFO 日志-->
+        <!-- 当 discardingThreshold = 0 时，不丢弃任何日志，可能阻塞或OOM-->
+        <discardingThreshold>0</discardingThreshold>
+        <!-- 默认 false ，设为 true 则队列满立即丢弃，不阻塞，但丢失日志风险高 -->
+        <neverBlock>false</neverBlock>
+        <!-- 添加附加的 appender ，最多只能添加一个 -->
+        <appender-ref ref="FILE"/>
+    </appender>
+
+    <root level="INFO">
+        <appender-ref ref="ASYNC_FILE"/>
+    </root>
+    <logger name="com.alibaba" level="WARN" additivity="false">
+        <appender-ref ref="ASYNC_FILE"/>
+    </logger>
+    <logger name="com.hzbank" level="DEBUG" additivity="false">
+        <appender-ref ref="ASYNC_FILE"/>
+    </logger>
+    <logger name="com.netflix" level="WARN" additivity="false">
+        <appender-ref ref="ASYNC_FILE"/>
+    </logger>
+    <logger name="com.tongtech" level="WARN" additivity="false">
+        <appender-ref ref="ASYNC_FILE"/>
+    </logger>
+    <logger name="com.ulisesbocchio" level="WARN" additivity="false">
+        <appender-ref ref="ASYNC_FILE"/>
+    </logger>
+    <logger name="com.xxl" level="WARN" additivity="false">
+        <appender-ref ref="ASYNC_FILE"/>
+    </logger>
+    <logger name="com.yomahub" level="WARN" additivity="false">
+        <appender-ref ref="ASYNC_FILE"/>
+    </logger>
+    <logger name="com.zaxxer" level="WARN" additivity="false">
+        <appender-ref ref="ASYNC_FILE"/>
+    </logger>
+    <logger name="org.apache" level="WARN" additivity="false">
+        <appender-ref ref="ASYNC_FILE"/>
+    </logger>
+    <logger name="org.mybatis" level="WARN" additivity="false">
+        <appender-ref ref="ASYNC_FILE"/>
+    </logger>
+    <logger name="org.springframework" level="WARN" additivity="false">
+        <appender-ref ref="ASYNC_FILE"/>
+    </logger>
+    <logger name="springfox.documentation" level="WARN" additivity="false">
+        <appender-ref ref="ASYNC_FILE"/>
+    </logger>
+
+</configuration>

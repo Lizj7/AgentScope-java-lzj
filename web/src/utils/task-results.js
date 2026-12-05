@@ -3,27 +3,46 @@ import { latestStageResults } from './display'
 export function resultText(item, keys) {
   for (const key of keys) {
     const value = item?.[key]
-    if (['string', 'number'].includes(typeof value) && String(value).trim()) return String(value)
+    if (['string', 'number'].includes(typeof value) && String(value).trim()) {
+      return String(value)
+    }
   }
   return ''
 }
 
 export function taskReport(task) {
-  const stage = latestStageResults(task?.stage_results ?? []).find(item => item.stage_code === 'report_generation')
-  return resultText(stage, ['content_markdown']) || resultText(task, ['output_text'])
+  const stage = latestStageResults(task?.stageResults ?? []).find(item => item.stageCode === 'report_generation')
+  return resultText(stage, ['contentMarkdown']) || resultText(task, ['output_text'])
 }
 
 // An explicitly empty latest list is a result; never revive an older list in its place.
 export function taskScreeningSource(task) {
-  for (const stage of latestStageResults(task?.stage_results ?? []).reverse()) {
-    const data = stage.data_json
-    if (!data || typeof data !== 'object') continue
-    for (const key of ['screening_results', 'risk_assessments', 'risk_list', 'ratings', 'customers']) {
+  for (const stage of latestStageResults(task?.stageResults ?? []).reverse()) {
+    const data = stage.dataJson
+    if (!data || typeof data !== 'object') {
+      continue
+    }
+    for (const key of ['screening_results', 'risk_assessments', 'risk_list', 'ratings', 'customers','customer_list']) {
       if (Array.isArray(data[key])) {
-        const rows = data[key].filter(row => row && typeof row === 'object' && resultText(row, ['customer_name', 'entity_name', 'name']))
+        const rows = data[key].filter(row => row && typeof row === 'object' && resultText(row, ['customer_name', 'entity_name', 'name','custName']))
         return { stage, rows }
       }
     }
   }
   return null
+}
+
+export function taskScreeningGetId(task) {
+  if (!task?.stageResults) {
+    return null;
+  }
+  
+  for (let i = task.stageResults.length - 1; i >= 0; i--) {
+    const uid = task.stageResults[i]?.dataJson?.uid;
+    if (uid) {
+      return uid;
+    }
+  }
+
+  return null;
 }

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hzbank.risk.newsagent.mapper.po.ApproveCustMainBizMapper">
+
+    <resultMap id="BaseResultMap" type="com.hzbank.risk.newsagent.entity.po.ApproveCustMainBiz">
+        <result column="DATA_DT" property="dataDt"/>
+        <result column="OBJ_NO" property="objNo"/>
+        <result column="AGREEMENT_NO" property="agreementNo"/>
+        <result column="INDEX_KEY" property="indexKey"/>
+        <result column="INDEX_VALUES" property="indexValues"/>
+        <result column="ROW_DATE" property="rowDate"/>
+    </resultMap>
+
+    <select id="selectByDateRange" resultMap="BaseResultMap">
+        SELECT 
+            DATA_DT,
+            OBJ_NO,
+            AGREEMENT_NO,
+            INDEX_KEY,
+            INDEX_VALUES,
+            ROW_DATE
+        FROM APPROVE_CUST_MAIN_BIZ 
+        <where>
+            <if test="startDate != null and endDate != null">
+                AND DATA_DT BETWEEN #{startDate} AND #{endDate}
+            </if>
+        </where>
+    </select>
+
+    <select id="selectByAgreementAndObj" resultMap="BaseResultMap">
+        SELECT 
+            DATA_DT,
+            OBJ_NO,
+            AGREEMENT_NO,
+            INDEX_KEY,
+            INDEX_VALUES,
+            ROW_DATE
+        FROM APPROVE_CUST_MAIN_BIZ 
+        WHERE AGREEMENT_NO = #{agreementNo} 
+          AND OBJ_NO = #{objNo}
+    </select>
+
+</mapper>

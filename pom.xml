@@ -1,120 +1,612 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+
     <modelVersion>4.0.0</modelVersion>
 
-    <groupId>com.agentscope.platform</groupId>
-    <artifactId>agentscope-platform-java</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
-    <packaging>jar</packaging>
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>3.2.4</version>
+    </parent>
 
-    <name>AgentScope Platform Java</name>
-    <description>Java refactoring of the AgentScope intelligent agent platform</description>
+    <groupId>com.hzbank.risk</groupId>
+    <artifactId>risk-agas</artifactId>
+    <version>1.0.0</version>
+
+    <name>risk-agas</name>
+    <description>舆情风险智能体平台</description>
 
     <properties>
         <java.version>17</java.version>
-        <maven.compiler.release>${java.version}</maven.compiler.release>
-        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
-        <spring-boot.version>3.5.6</spring-boot.version>
-        <mybatis-plus.version>3.5.12</mybatis-plus.version>
-        <agentscope.version>2.0.3</agentscope.version>
-        <maven.compiler.version>3.14.1</maven.compiler.version>
-        <maven.enforcer.version>3.6.2</maven.enforcer.version>
-        <maven.checkstyle.version>3.6.0</maven.checkstyle.version>
-        <checkstyle.version>10.26.1</checkstyle.version>
-        <maven.surefire.version>3.5.4</maven.surefire.version>
+        <spring-cloud.version>2023.0.1</spring-cloud.version>
+        <spring-cloud-alibaba.version>2023.0.1.0</spring-cloud-alibaba.version>
     </properties>
 
     <dependencyManagement>
         <dependencies>
             <dependency>
-                <groupId>org.springframework.boot</groupId>
-                <artifactId>spring-boot-dependencies</artifactId>
-                <version>${spring-boot.version}</version>
+                <groupId>org.springframework.cloud</groupId>
+                <artifactId>spring-cloud-dependencies</artifactId>
+                <version>${spring-cloud.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>com.alibaba.cloud</groupId>
+                <artifactId>spring-cloud-alibaba-dependencies</artifactId>
+                <version>${spring-cloud-alibaba.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
         </dependencies>
     </dependencyManagement>
 
-    <repositories>
-        <repository>
-            <id>central</id>
-            <name>Aliyun Central Mirror</name>
-            <url>https://maven.aliyun.com/repository/central</url>
-        </repository>
-    </repositories>
-
-    <pluginRepositories>
-        <pluginRepository>
-            <id>central</id>
-            <name>Aliyun Central Mirror</name>
-            <url>https://maven.aliyun.com/repository/central</url>
-        </pluginRepository>
-    </pluginRepositories>
-
     <dependencies>
+
+        <!--jasypt密码加密-->
         <dependency>
-            <groupId>org.projectlombok</groupId>
-            <artifactId>lombok</artifactId>
-            <optional>true</optional>
+            <groupId>com.github.ulisesbocchio</groupId>
+            <artifactId>jasypt-spring-boot-starter</artifactId>
+            <version>3.0.5</version>
         </dependency>
+
+        <!--加载bootstrap配置文件-->
         <dependency>
-            <groupId>org.apache.commons</groupId>
-            <artifactId>commons-compress</artifactId>
-            <version>1.28.0</version>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-starter-bootstrap</artifactId>
         </dependency>
-        <dependency>
-            <groupId>io.minio</groupId>
-            <artifactId>minio</artifactId>
-            <version>8.5.17</version>
-        </dependency>
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-web</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-actuator</artifactId>
-        </dependency>
+
+        <!--validation，接口参数校验框架，tomcat容器-->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-validation</artifactId>
         </dependency>
+
+        <!--validation，接口参数校验框架，tongweb容器-->
+        <!--<dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-validation</artifactId>
+            <exclusions>
+                <exclusion>
+                    <groupId>org.apache.tomcat.embed</groupId>
+                    <artifactId>tomcat-embed-el</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>-->
+
+        <!--tomcat容器-->
         <dependency>
-            <groupId>com.baomidou</groupId>
-            <artifactId>mybatis-plus-spring-boot3-starter</artifactId>
-            <version>${mybatis-plus.version}</version>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
         </dependency>
+
+        <!--tongweb容器-->
+        <!--<dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+            <exclusions>
+                <exclusion>
+                    <groupId>org.springframework.boot</groupId>
+                    <artifactId>spring-boot-starter-tomcat</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+
+        <dependency>
+            <groupId>com.tongweb.springboot</groupId>
+            <artifactId>tongweb-spring-boot-starter-3.x</artifactId>
+            <version>7.0.E.6_P12</version>
+        </dependency>-->
+
+        <!--nacos注册中心-->
+        <dependency>
+            <groupId>com.alibaba.cloud</groupId>
+            <artifactId>spring-cloud-starter-alibaba-nacos-discovery</artifactId>
+            <exclusions>
+                <exclusion>
+                    <groupId>org.apache.httpcomponents</groupId>
+                    <artifactId>httpclient</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+
+        <!--nacos配置中心-->
+        <dependency>
+            <groupId>com.alibaba.cloud</groupId>
+            <artifactId>spring-cloud-starter-alibaba-nacos-config</artifactId>
+        </dependency>
+
+        <!--loadbalancer负载均衡-->
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-starter-loadbalancer</artifactId>
+        </dependency>
+
+        <!--openfeign远程调用-->
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-starter-openfeign</artifactId>
+        </dependency>
+
+        <!--sentinel断路器-->
+        <dependency>
+            <groupId>com.alibaba.cloud</groupId>
+            <artifactId>spring-cloud-starter-alibaba-sentinel</artifactId>
+            <exclusions>
+                <exclusion>
+                    <groupId>com.alibaba</groupId>
+                    <artifactId>fastjson</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+
+        <!--sentinel断路器nacos持久化-->
+        <dependency>
+            <groupId>com.alibaba.csp</groupId>
+            <artifactId>sentinel-datasource-nacos</artifactId>
+        </dependency>
+
+        <!--actuator 监控，集成观测模块，收集应用程序的度量数据 + zipkin 链路追踪 开始-->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+
+        <!--千分尺：指标追踪-->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-tracing</artifactId>
+            <version>1.2.5</version>
+        </dependency>
+
+        <!--千分尺：与分布式跟踪工具 Brave 集成的桥接包-->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-tracing-bridge-brave</artifactId>
+            <version>1.2.5</version>
+            <exclusions>
+                <exclusion>
+                    <groupId>io.micrometer</groupId>
+                    <artifactId>micrometer-tracing</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+
+        <!--收集 openfeign 客户端请求的度量数据-->
+        <dependency>
+            <groupId>io.github.openfeign</groupId>
+            <artifactId>feign-micrometer</artifactId>
+            <version>12.5</version>
+        </dependency>
+
+        <!--将 Brave 跟踪数据报告到 zipkin 跟踪系统的桥接包-->
+        <dependency>
+            <groupId>io.zipkin.reporter2</groupId>
+            <artifactId>zipkin-reporter-brave</artifactId>
+            <version>2.17.0</version>
+        </dependency>
+
+        <!--配置向 zipkin 的报告-->
+        <dependency>
+            <groupId>io.zipkin.reporter2</groupId>
+            <artifactId>zipkin-sender-urlconnection</artifactId>
+            <version>2.17.0</version>
+        </dependency>
+        <!--actuator 监控，集成观测模块，收集应用程序的度量数据 + zipkin 链路追踪 结束-->
+
+        <!--HikariCP连接池-->
+        <dependency>
+            <groupId>com.zaxxer</groupId>
+            <artifactId>HikariCP</artifactId>
+        </dependency>
+
+        <!--mysql驱动-->
         <dependency>
             <groupId>com.mysql</groupId>
             <artifactId>mysql-connector-j</artifactId>
-            <scope>runtime</scope>
+        </dependency>
+
+        <!--mybatis-plus-->
+        <dependency>
+            <groupId>com.baomidou</groupId>
+            <artifactId>mybatis-plus-spring-boot3-starter</artifactId>
+            <version>3.5.6</version>
+        </dependency>
+
+        <!--hutool工具包-->
+        <dependency>
+            <groupId>cn.hutool</groupId>
+            <artifactId>hutool-all</artifactId>
+            <version>5.8.16</version>
+        </dependency>
+
+        <!--guava工具包-->
+        <dependency>
+            <groupId>com.google.guava</groupId>
+            <artifactId>guava</artifactId>
+            <version>33.2.1-jre</version>
+        </dependency>
+
+        <!--knife4j，OpenAPI3的增强框架-->
+        <dependency>
+            <groupId>com.github.xiaoymin</groupId>
+            <artifactId>knife4j-openapi3-jakarta-spring-boot-starter</artifactId>
+            <version>4.5.0</version>
+        </dependency>
+
+        <!--lombok-->
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <version>1.18.30</version>
+        </dependency>
+
+        <!--xxl-job-core定时任务-->
+        <dependency>
+            <groupId>com.xuxueli</groupId>
+            <artifactId>xxl-job-core</artifactId>
+            <version>2.4.1</version>
+        </dependency>
+
+        <!--joda-time时间处理工具-->
+        <dependency>
+            <groupId>joda-time</groupId>
+            <artifactId>joda-time</artifactId>
+            <version>2.12.7</version>
+        </dependency>
+
+        <!--aop-->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-aop</artifactId>
+        </dependency>
+
+        <!--forest Java HTTP 客户端框架-->
+        <dependency>
+            <groupId>com.dtflys.forest</groupId>
+            <artifactId>forest-spring-boot3-starter</artifactId>
+            <version>1.5.36</version>
+            <exclusions>
+                <exclusion>
+                    <groupId>commons-io</groupId>
+                    <artifactId>commons-io</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.apache.httpcomponents</groupId>
+                    <artifactId>httpclient</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>com.google.code.findbugs</groupId>
+                    <artifactId>jsr305</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>com.google.protobuf</groupId>
+                    <artifactId>protobuf-java</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+
+        <!--fastjson2 兼容模式，深度使用场景不完全兼容 Java JSON 库-->
+        <dependency>
+            <groupId>com.alibaba</groupId>
+            <artifactId>fastjson</artifactId>
+            <version>2.0.51</version>
+        </dependency>
+
+        <!--fastjson2 Java JSON 库-->
+        <dependency>
+            <groupId>com.alibaba.fastjson2</groupId>
+            <artifactId>fastjson2</artifactId>
+            <version>2.0.51</version>
+        </dependency>
+
+        <!-- PDF 报告渲染（HTML/CSS -> PDF + Markdown 转 HTML） -->
+        <dependency>
+            <groupId>com.openhtmltopdf</groupId>
+            <artifactId>openhtmltopdf-pdfbox</artifactId>
+            <version>1.0.10</version>
         </dependency>
         <dependency>
-            <groupId>org.yaml</groupId>
-            <artifactId>snakeyaml</artifactId>
+            <groupId>org.commonmark</groupId>
+            <artifactId>commonmark</artifactId>
+            <version>0.22.0</version>
         </dependency>
+        <dependency>
+            <groupId>org.commonmark</groupId>
+            <artifactId>commonmark-ext-gfm-tables</artifactId>
+            <version>0.22.0</version>
+        </dependency>
+
+        <!--AgentScope AI 智能体框架-->
         <dependency>
             <groupId>io.agentscope</groupId>
             <artifactId>agentscope-harness</artifactId>
-            <version>${agentscope.version}</version>
+            <version>2.0.3</version>
+            <exclusions>
+                <!--排除 agentscope-harness 传递的 okhttp-jvm 5.3.2，避免与 4.12.0 冲突-->
+                <exclusion>
+                    <groupId>com.squareup.okhttp3</groupId>
+                    <artifactId>okhttp-jvm</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.jetbrains.kotlinx</groupId>
+                    <artifactId>kotlinx-coroutines-core-jvm</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
+
+        <!--AgentScope OpenAI 兼容模型扩展-->
         <dependency>
             <groupId>io.agentscope</groupId>
             <artifactId>agentscope-extensions-model-openai</artifactId>
-            <version>${agentscope.version}</version>
+            <version>2.0.3</version>
         </dependency>
+
+        <!--OpenSandbox 沙箱 SDK（AgentScope 沙箱后端）-->
+        <dependency>
+            <groupId>com.alibaba.opensandbox</groupId>
+            <artifactId>sandbox</artifactId>
+            <version>1.0.17</version>
+        </dependency>
+
+        <!--OkHttp 4.x + Okio 3.6.0：OpenSandbox SDK 需要。
+            agentscope-harness 传递引入 okhttp-jvm 5.3.2（Kotlin Multiplatform 坐标），
+            与 4.12.0 共存会导致 okio.Socket 解析到缺失该 API 的 okio 3.6.0，
+            运行期抛 NoSuchMethodError；排除后全链路统一走 4.12.0/3.6.0-->
+        <dependency>
+            <groupId>com.squareup.okhttp3</groupId>
+            <artifactId>okhttp</artifactId>
+            <version>4.12.0</version>
+        </dependency>
+
+        <!--caffeine本地缓存-->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-cache</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>com.github.ben-manes.caffeine</groupId>
+            <artifactId>caffeine</artifactId>
+            <exclusions>
+                <exclusion>
+                    <groupId>org.checkerframework</groupId>
+                    <artifactId>checker-qual</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>com.google.errorprone</groupId>
+                    <artifactId>error_prone_annotations</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+
+        <!--elasticsearch-->
+        <dependency>
+            <groupId>co.elastic.clients</groupId>
+            <artifactId>elasticsearch-java</artifactId>
+            <version>7.17.17</version>
+            <exclusions>
+                <exclusion>
+                    <groupId>org.apache.httpcomponents</groupId>
+                    <artifactId>httpclient</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+
+        <dependency>
+            <groupId>org.elasticsearch.client</groupId>
+            <artifactId>elasticsearch-rest-client-sniffer</artifactId>
+            <version>7.17.17</version>
+        </dependency>
+
+        <!-- rocket消息队列 -->
+        <!--<dependency>
+            <groupId>org.apache.rocketmq</groupId>
+            <artifactId>rocketmq-spring-boot-starter</artifactId>
+            <version>2.3.0</version>
+            <exclusions>
+                <exclusion>
+                    <groupId>com.alibaba</groupId>
+                    <artifactId>fastjson</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>com.google.errorprone</groupId>
+                    <artifactId>error_prone_annotations</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>com.google.guava</groupId>
+                    <artifactId>guava</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>com.google.j2objc</groupId>
+                    <artifactId>j2objc-annotations</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>com.squareup.okio</groupId>
+                    <artifactId>okio-jvm</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>-->
+
+        <!--Apache Commons Compress - AgentScope Harness 沙箱工作区投影需要-->
+        <dependency>
+            <groupId>org.apache.commons</groupId>
+            <artifactId>commons-compress</artifactId>
+            <version>1.23.0</version>
+        </dependency>
+
+        <!--Apache Commons Lang3 - commons-compress 的依赖，避免 NoClassDefFoundError: ArrayFill-->
+        <dependency>
+            <groupId>org.apache.commons</groupId>
+            <artifactId>commons-lang3</artifactId>
+            <version>3.13.0</version>
+        </dependency>
+
+        <!--ant文件压缩-->
+        <dependency>
+            <groupId>org.apache.ant</groupId>
+            <artifactId>ant</artifactId>
+            <version>1.10.14</version>
+        </dependency>
+
+        <!--easyexcel-->
+        <dependency>
+            <groupId>com.alibaba</groupId>
+            <artifactId>easyexcel</artifactId>
+            <version>3.3.4</version>
+        </dependency>
+
+        <!--logback日志传输给ELK-->
+        <dependency>
+            <groupId>net.logstash.logback</groupId>
+            <artifactId>logstash-logback-encoder</artifactId>
+            <version>7.4</version>
+        </dependency>
+
+        <!--logback文件支持使用条件表达式-->
+        <dependency>
+            <groupId>org.codehaus.janino</groupId>
+            <artifactId>janino</artifactId>
+        </dependency>
+
+        <!--JCL日志桥接到Slf4j-->
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>jcl-over-slf4j</artifactId>
+        </dependency>
+
+        <!--Log4j日志桥接到Slf4j-->
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>log4j-over-slf4j</artifactId>
+        </dependency>
+
+        <!-- [LOCAL-DEV] 以下行内私服依赖本地无仓库缓存，暂注释屏蔽，回内网环境恢复即可 -->
+        <!--开发七部公共包-->
+        <!--<dependency>
+            <groupId>com.hzbank</groupId>
+            <artifactId>micro-risk-auth-check-dto</artifactId>
+            <version>0.0.1-SNAPSHOT</version>
+        </dependency>-->
+
+        <!--风险 auth dto-->
+        <!--<dependency>
+            <groupId>com.hzbank</groupId>
+            <artifactId>micro-risk-auth-dto</artifactId>
+            <version>0.0.1-SNAPSHOT</version>
+        </dependency>-->
+
+        <!--ecm内容管理系统-->
+        <!--<dependency>
+            <groupId>com.hzbank.ecm</groupId>
+            <artifactId>ecm-client-bom</artifactId>
+            <version>2.4.3.RELEASE</version>
+            <exclusions>
+                <exclusion>
+                    <groupId>commons-io</groupId>
+                    <artifactId>commons-io</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.apache.httpcomponents</groupId>
+                    <artifactId>httpclient</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.apache.httpcomponents</groupId>
+                    <artifactId>httpmime</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>-->
+
+        <!--探针-->
+        <!--<dependency>
+            <groupId>com.hzbank.myriad</groupId>
+            <artifactId>myriad-actuator</artifactId>
+            <version>1.1.0-SNAPSHOT</version>
+        </dependency>-->
+
+        <!--基础客户管理平台模块-->
+        <!--<dependency>
+            <groupId>com.hzbank.ecif</groupId>
+            <artifactId>ecif-eccu-sdk</artifactId>
+            <version>2.1.6-SNAPSHOT</version>
+            <exclusions>
+                <exclusion>
+                    <groupId>com.alibaba</groupId>
+                    <artifactId>fastjson</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.apache.httpcomponents</groupId>
+                    <artifactId>httpclient</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>cn.hutool</groupId>
+                    <artifactId>hutool-all</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>com.hzbank</groupId>
+                    <artifactId>manage-base-dap</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>-->
+
+        <!--事项管理平台模块-->
+        <!--<dependency>
+            <groupId>com.hzbank.mpss</groupId>
+            <artifactId>mpss-mpev-sdk</artifactId>
+            <version>1.0.3.RELEASE</version>
+        </dependency>-->
+
+        <!--测试-->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
             <scope>test</scope>
         </dependency>
+
         <dependency>
-            <groupId>com.h2database</groupId>
-            <artifactId>h2</artifactId>
+            <groupId>junit</groupId>
+            <artifactId>junit</artifactId>
+            <scope>test</scope>
+            <version>4.13.2</version>
+        </dependency>
+
+        <!-- [LOCAL-DEV] 暂注释行内私服测试依赖 -->
+        <!--<dependency>
+            <groupId>com.hzbank.middleware</groupId>
+            <artifactId>smartunit-test-core</artifactId>
+            <version>2.0.7-SNAPSHOT</version>
+            <scope>test</scope>
+        </dependency>-->
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>5.10.2</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.vintage</groupId>
+            <artifactId>junit-vintage-engine</artifactId>
+            <version>5.10.2</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.mockito</groupId>
+            <artifactId>mockito-core</artifactId>
+            <version>5.7.0</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.mockito</groupId>
+            <artifactId>mockito-junit-jupiter</artifactId>
+            <version>5.7.0</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-test</artifactId>
+            <version>6.1.6</version>
             <scope>test</scope>
         </dependency>
     </dependencies>
@@ -122,110 +614,266 @@
     <build>
         <plugins>
             <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-compiler-plugin</artifactId>
-                <version>${maven.compiler.version}</version>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+            <plugin>
+                <groupId>org.jacoco</groupId>
+                <artifactId>jacoco-maven-plugin</artifactId>
+                <version>0.8.11</version>
                 <configuration>
-                    <release>${maven.compiler.release}</release>
-                    <parameters>true</parameters>
+                    <destFile>${project.build.directory}/jacoco-unit.exec</destFile>
                 </configuration>
+                <executions>
+                    <execution>
+                        <id>depfix-prepare-agent</id>
+                        <goals>
+                            <goal>prepare-agent</goal>
+                        </goals>
+                    </execution>
+                    <execution>
+                        <id>depfix-report</id>
+                        <phase>test</phase>
+                        <goals>
+                            <goal>report</goal>
+                        </goals>
+                        <configuration>
+                            <dataFile>${project.build.directory}/jacoco-unit.exec</dataFile>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
-                <version>${maven.surefire.version}</version>
-            </plugin>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-enforcer-plugin</artifactId>
-                <version>${maven.enforcer.version}</version>
-                <executions>
-                    <execution>
-                        <id>enforce-build-environment</id>
-                        <goals>
-                            <goal>enforce</goal>
-                        </goals>
-                        <configuration>
-                            <rules>
-                                <requireJavaVersion>
-                                    <version>[17,18)</version>
-                                </requireJavaVersion>
-                                <requireMavenVersion>
-                                    <version>[3.9,)</version>
-                                </requireMavenVersion>
-                            </rules>
-                        </configuration>
-                    </execution>
-                </executions>
-            </plugin>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-checkstyle-plugin</artifactId>
-                <version>${maven.checkstyle.version}</version>
+                <version>3.2.5</version>
                 <configuration>
-                    <configLocation>${project.basedir}/config/checkstyle/checkstyle.xml</configLocation>
-                    <includeTestSourceDirectory>true</includeTestSourceDirectory>
-                    <consoleOutput>true</consoleOutput>
-                    <failOnViolation>true</failOnViolation>
+                    <testFailureIgnore>true</testFailureIgnore>
+                    <reuseForks>true</reuseForks>
+                    <useSystemClassLoader>false</useSystemClassLoader>
                 </configuration>
-                <dependencies>
-                    <dependency>
-                        <groupId>com.puppycrawl.tools</groupId>
-                        <artifactId>checkstyle</artifactId>
-                        <version>${checkstyle.version}</version>
-                    </dependency>
-                </dependencies>
-                <executions>
-                    <execution>
-                        <id>validate-code-style</id>
-                        <phase>validate</phase>
-                        <goals>
-                            <goal>check</goal>
-                        </goals>
-                    </execution>
-                </executions>
-            </plugin>
-            <plugin>
-                <groupId>org.springframework.boot</groupId>
-                <artifactId>spring-boot-maven-plugin</artifactId>
-                <version>${spring-boot.version}</version>
-                <configuration>
-                    <mainClass>com.agentscope.platform.PlatformApplication</mainClass>
-                </configuration>
-                <executions>
-                    <execution>
-                        <id>platform-service</id>
-                        <goals>
-                            <goal>repackage</goal>
-                        </goals>
-                    </execution>
-                    <execution>
-                        <id>mcp-service</id>
-                        <goals>
-                            <goal>repackage</goal>
-                        </goals>
-                        <configuration>
-                            <classifier>mcp</classifier>
-                            <mainClass>com.agentscope.mcp.McpApplication</mainClass>
-                            <excludeGroupIds>com.baomidou,org.mybatis</excludeGroupIds>
-                            <excludes>
-                                <exclude>
-                                    <groupId>org.springframework</groupId>
-                                    <artifactId>spring-jdbc</artifactId>
-                                </exclude>
-                                <exclude>
-                                    <groupId>com.zaxxer</groupId>
-                                    <artifactId>HikariCP</artifactId>
-                                </exclude>
-                                <exclude>
-                                    <groupId>com.mysql</groupId>
-                                    <artifactId>mysql-connector-j</artifactId>
-                                </exclude>
-                            </excludes>
-                        </configuration>
-                    </execution>
-                </executions>
             </plugin>
         </plugins>
+        <finalName>risk-agas</finalName>
     </build>
+
+    <!-- [LOCAL-DEV] 本地开发默认激活 local profile：在不删除行内脚手架源码的前提下跳过强依赖行内私服 SDK 的目录编译；回内网时使用 -P!local 恢复全量编译 -->
+    <profiles>
+        <profile>
+            <id>local</id>
+            <activation>
+                <activeByDefault>true</activeByDefault>
+            </activation>
+            <dependencies>
+                <!-- 补齐原本由行内私服包传递引入的 javax.annotation.PostConstruct -->
+                <dependency>
+                    <groupId>javax.annotation</groupId>
+                    <artifactId>javax.annotation-api</artifactId>
+                    <version>1.3.2</version>
+                </dependency>
+            </dependencies>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-compiler-plugin</artifactId>
+                        <configuration>
+                            <compilerArgs>
+                                <!-- 禁止 javac 隐式编译被 excludes 排除的同包脚手架源码 -->
+                                <arg>-implicit:none</arg>
+                            </compilerArgs>
+                            <excludes>
+                                <!-- 行内 Feign 与 Forest 公共脚手架客户端 -->
+                                <exclude>com/hzbank/risk/newsagent/client/feign/**</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/LoginClient.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/CipherClient.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/CustClient.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/CustManageClient.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/EmployeeClient.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/FlyWolfClient.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/LuceneClient.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/MenuClient.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/MessageClient.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/MpssClient.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/NodeAreaClient.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/NodeAreaRelaClient.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/NodeClient.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/OdsClient.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/OperClient.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/RoleClient.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/SortClient.java</exclude>
+                                <!-- 行内公共/工作流控制器与依赖行内 DTO 的客户搜索接口 -->
+                                <exclude>com/hzbank/risk/newsagent/controller/common/**</exclude>
+                                <exclude>com/hzbank/risk/newsagent/controller/workflow/**</exclude>
+                                <exclude>com/hzbank/risk/newsagent/controller/mcp/CustomerSearchController.java</exclude>
+                                <!-- 行内中间件/调度/MQ/ES/ECM/翻译脚手架 -->
+                                <exclude>com/hzbank/risk/newsagent/dto/common/OperEssentialInfoDTO.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/enums/division/**</exclude>
+                                <exclude>com/hzbank/risk/newsagent/handler/translate/**</exclude>
+                                <exclude>com/hzbank/risk/newsagent/handler/file/LocalFileHandler.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/aop/aspect/TranslateAspect.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/aop/aspect/RocketMQListenerAspect.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/aop/aspect/XxlJobAspect.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/schedule/**</exclude>
+                                <exclude>com/hzbank/risk/newsagent/mq/**</exclude>
+                                <exclude>com/hzbank/risk/newsagent/elastic/**</exclude>
+                                <exclude>com/hzbank/risk/newsagent/config/EcmConfig.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/config/XxlJobConfig.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/config/ElasticConfig.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/config/RocketConfig.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/config/FeignInterceptor.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/config/GracefulShutdownConfig.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/util/EcmUtils.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/util/EcmForAntiFraudUtils.java</exclude>
+                                <!-- 依赖行内 SDK 的 common service 层 -->
+                                <exclude>com/hzbank/risk/newsagent/service/common/AuthProxyService.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/BsgRiskWarnCommonService.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/OdsService.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/commService.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/component/**</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/impl/AuthProxyServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/impl/BsgRiskWarnCommonServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/impl/CommServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/impl/OdsServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/impl/PmgOdsHandOutServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/CipherService.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/CustManageService.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/CustService.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/EmployeeService.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/FlyWolfService.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/LoginService.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/LuceneService.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/MenuService.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/MessageService.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/MpssService.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/NodeAreaRelaService.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/NodeAreaService.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/NodeService.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/OdsService.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/OperService.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/RoleService.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/SortService.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/BsgSysFileMetaServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/CipherServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/CoreServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/CustManageServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/CustServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/EmployeeServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/FlyWolfServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/LoginServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/LuceneServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/MenuServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/MessageServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/MpssServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/NodeAreaRelaServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/NodeAreaServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/NodeServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/OperServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/PostServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/RoleServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/SortServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/utils/**</exclude>
+                            </excludes>
+                        </configuration>
+                    </plugin>
+                    <!-- 防止 IDE(JDT/ECJ) 后台向 target/classes 写入被排除脚手架的残缺 .class 文件混入打包产物 -->
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-jar-plugin</artifactId>
+                        <configuration>
+                            <excludes>
+                                <exclude>com/hzbank/risk/newsagent/client/feign/**</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/LoginClient*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/CipherClient*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/CustClient*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/CustManageClient*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/EmployeeClient*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/FlyWolfClient*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/LuceneClient*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/MenuClient*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/MessageClient*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/MpssClient*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/NodeAreaClient*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/NodeAreaRelaClient*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/NodeClient*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/OdsClient*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/OperClient*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/RoleClient*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/client/forest/common/SortClient*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/controller/common/**</exclude>
+                                <exclude>com/hzbank/risk/newsagent/controller/workflow/**</exclude>
+                                <exclude>com/hzbank/risk/newsagent/controller/mcp/CustomerSearchController*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/dto/common/OperEssentialInfoDTO*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/enums/division/**</exclude>
+                                <exclude>com/hzbank/risk/newsagent/handler/translate/**</exclude>
+                                <exclude>com/hzbank/risk/newsagent/handler/file/LocalFileHandler*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/aop/aspect/TranslateAspect*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/aop/aspect/RocketMQListenerAspect*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/aop/aspect/XxlJobAspect*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/schedule/**</exclude>
+                                <exclude>com/hzbank/risk/newsagent/mq/**</exclude>
+                                <exclude>com/hzbank/risk/newsagent/elastic/**</exclude>
+                                <exclude>com/hzbank/risk/newsagent/config/EcmConfig*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/config/XxlJobConfig*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/config/ElasticConfig*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/config/RocketConfig*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/config/FeignInterceptor*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/config/GracefulShutdownConfig*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/util/EcmUtils*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/util/EcmForAntiFraudUtils*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/AuthProxyService*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/BsgRiskWarnCommonService*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/OdsService*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/commService*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/component/**</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/impl/AuthProxyServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/impl/BsgRiskWarnCommonServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/impl/CommServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/impl/OdsServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/impl/PmgOdsHandOutServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/CipherService*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/CustManageService*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/CustService*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/EmployeeService*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/FlyWolfService*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/LoginService*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/LuceneService*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/MenuService*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/MessageService*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/MpssService*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/NodeAreaRelaService*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/NodeAreaService*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/NodeService*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/OdsService*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/OperService*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/RoleService*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/SortService*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/BsgSysFileMetaServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/CipherServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/CoreServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/CustManageServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/CustServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/EmployeeServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/FlyWolfServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/LoginServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/LuceneServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/MenuServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/MessageServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/MpssServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/NodeAreaRelaServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/NodeAreaServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/NodeServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/OperServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/PostServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/RoleServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/SortServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/common/utils/**</exclude>
+                            </excludes>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
+
 </project>

@@ -1,0 +1,76 @@
+# [LOCAL-DEV] 本地开发运行配置：对接本地 TiDB、本地 NAS 目录与 .env.local 中的 DeepSeek 模型配置
+# 启动方式：加载 .env.local 后以 --spring.profiles.active=local 启动
+
+spring:
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.elasticsearch.ElasticsearchRestClientAutoConfiguration
+      - com.alibaba.cloud.nacos.discovery.NacosDiscoveryAutoConfiguration
+      - com.alibaba.cloud.nacos.NacosConfigAutoConfiguration
+  jackson:
+    time-zone: Asia/Shanghai
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://${TIDB_HOST:127.0.0.1}:${TIDB_PORT:4000}/${TIDB_DATABASE:agentscope_platform}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&connectionTimeZone=Asia/Shanghai&forceConnectionTimeZoneToSession=true&rewriteBatchedStatements=true
+    username: ${TIDB_USER:agentscope_app}
+    password: ${TIDB_PASSWORD:}
+    type: com.zaxxer.hikari.HikariDataSource
+    hikari:
+      auto-commit: true
+      minimum-idle: 2
+      maximum-pool-size: 10
+      idle-timeout: 30000
+      max-lifetime: 180000
+      connection-timeout: 30000
+      pool-name: risk-agent-local-hikari
+      connection-test-query: select 1
+      connection-init-sql: SET time_zone = '+08:00'
+
+# 本地关闭链路追踪上报，避免连接不存在的 Zipkin
+management:
+  tracing:
+    enabled: false
+
+# 本地 NAS 模拟目录（对应内网 /home/app/nas-data）
+nas:
+  read: ${LOCAL_NAS_ROOT:${user.dir}/data/nas-data}/archives
+  readWirte: ${LOCAL_NAS_ROOT:${user.dir}/data/nas-data}/workspaces
+
+platform:
+  # 本地免行内 SSO 兜底（仅 local profile 启用）
+  local-auth-bypass: true
+  local-default-oper-no: ${LOCAL_DEFAULT_OPER_NO:local-dev}
+  local-default-node-no: ${LOCAL_DEFAULT_NODE_NO:000000}
+
+  data-api:
+    token: ${PLATFORM_DATA_API_TOKEN:}
+  database-name: ${TIDB_DATABASE:agentscope_platform}
+
+  # 复用本地 .env.local 中的 DeepSeek 模型配置
+  llm-api-key: ${LLM_API_KEY:}
+  llm-base-url: ${LLM_BASE_URL:https://api.deepseek.com}
+  llm-model: ${LLM_MODEL:deepseek-chat}
+  llm-models: ${LLM_MODELS:deepseek-chat}
+
+  runtime-workers: ${PLATFORM_RUNTIME_WORKERS:4}
+  runtime-queue-capacity: ${PLATFORM_RUNTIME_QUEUE_CAPACITY:32}
+  runtime-lease-seconds: ${PLATFORM_RUNTIME_LEASE_SECONDS:900}
+
+  # OpenSandbox 本地配置（Phase 0 默认关闭，Phase 1 接入本地 Docker OpenSandbox）
+  sandbox:
+    enabled: ${PLATFORM_SANDBOX_ENABLED:false}
+    domain: ${PLATFORM_SANDBOX_DOMAIN:http://127.0.0.1:8080}
+    protocol: http
+    image: ${PLATFORM_SANDBOX_IMAGE:opensandbox/code-interpreter:v1.0.1}
+    api-key: ${PLATFORM_SANDBOX_API_KEY:}
+    workspace-root: ${LOCAL_NAS_ROOT:${user.dir}/data/nas-data}
+    use-server-proxy: false
+    extensions: {}
+
+  data-cleanup-retention-days: ${PLATFORM_DATA_CLEANUP_RETENTION_DAYS:15}
+  application-root: ${PLATFORM_APPLICATION_ROOT:.}
+  application-jar: ${PLATFORM_APPLICATION_JAR:target/risk-agas.jar}
+
+agent:
+  default-model-name: ${LLM_MODEL:deepseek-chat}
+  intent-recognition-enabled: ${INTENT_RECOGNITION_ENABLED:true}

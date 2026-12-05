@@ -19,3 +19,14 @@ web/coverage/
 web/.vite/
 web/.cache/
 .pnpm-store/
+
+# Intranet environment configs, licenses, and exported SQL data (kept locally only)
+src/main/resources/application-dev.yml
+src/main/resources/application-sit.yml
+src/main/resources/application-uat.yml
+src/main/resources/application-lp.yml
+src/main/resources/bootstrap-sit.yml
+src/main/resources/bootstrap-st.yml
+src/main/resources/bootstrap-lp.yml
+embed/
+scripts/sql/intranet-risk-agent/

@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hzbank.risk.newsagent.mapper.platform.PmgSkillVersionMapper">
+
+    <resultMap id="findSkillVersionsResult" type="com.hzbank.risk.newsagent.mapper.platform.projection.SkillVersionBindingProjection" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="skill_id" property="skillId"/>
+        <result column="version_no" property="versionNo"/>
+        <result column="skill_name" property="skillName"/>
+        <result column="skill_type" property="skillType"/>
+    </resultMap>
+
+    <resultMap id="loadSkillsResult" type="com.hzbank.risk.newsagent.mapper.platform.projection.PinnedSkillProjection" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="skill_id" property="skillId"/>
+        <result column="version_no" property="versionNo"/>
+        <result column="markdown" property="markdown"/>
+        <result column="checksum" property="checksum"/>
+        <result column="status" property="status"/>
+        <result column="name" property="name"/>
+        <result column="description" property="description"/>
+        <result column="skill_type" property="skillType"/>
+    </resultMap>
+
+    <select id="findSkillVersionsByIds" resultMap="findSkillVersionsResult">
+        SELECT version.id, version.skill_id, version.version_no,
+               skill.name AS skill_name, skill.skill_type
+        FROM pmg_skill_version version
+        JOIN pmg_skill skill ON skill.id = version.skill_id
+        WHERE version.id IN
+        <foreach collection="versionIds" item="item" open="(" separator="," close=")">#{item}</foreach>
+          AND version.status &lt;&gt; 'deleted'
+          AND skill.status &lt;&gt; 'deleted'
+    </select>
+
+    <select id="loadPinnedSkillsByVersionIds" resultMap="loadSkillsResult">
+        SELECT version.id, version.skill_id, version.version_no, version.markdown,
+               version.checksum, version.status, skill.name, skill.description,
+               skill.skill_type
+        FROM pmg_skill_version version
+        JOIN pmg_skill skill ON skill.id = version.skill_id
+        WHERE version.id IN
+        <foreach collection="ids" item="item" open="(" separator="," close=")">#{item}</foreach>
+    </select>
+
+    <select id="findLatestVersionNumber" resultType="java.lang.Integer">
+        SELECT COALESCE(MAX(version_no), 0)
+        FROM pmg_skill_version
+        WHERE skill_id = #{skillId}
+    </select>
+
+    <select id="findPromptMarkdownBySkillType" resultType="java.lang.String">
+        SELECT markdown
+        FROM pmg_skill_version
+        WHERE skill_id = (
+            SELECT id FROM pmg_skill WHERE skill_type = #{skillType}
+        ) AND status &lt;&gt; 'deleted'
+        LIMIT 1
+    </select>
+
+</mapper>

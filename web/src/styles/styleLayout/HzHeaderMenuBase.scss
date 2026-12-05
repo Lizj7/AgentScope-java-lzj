@@ -1,0 +1,187 @@
+@use "sass:list";
+$blue: #689BFF;
+$font-theme-color: #3992BC, #F39C12, #2F9688, #287EFF;
+$theme-arr: default, yellow, green, lightblue;
+@mixin prefix($stylename, $value, $options: webkit moz o ms) {
+  #{$stylename}: $value;
+  @each $option in $options {
+    @if $option == webkit {
+      -webkit-#{$stylename}: $value;
+    } @else if $option == moz {
+      -moz-#{$stylename}: #{$value};
+    } @else if $option == o {
+      -o-#{$stylename}: #{$value};
+    } @else if $option == ms {
+      -ms-#{$stylename}: #{$value};
+    }
+  }
+}
+
+@mixin color($color, $name) {
+ 
+  @for $i from 1 through list.length($theme-arr) {
+    $theme: list.nth($theme-arr, $i);
+    
+    $themeSelector: "[data-theme=" + #{$theme} + "]";
+    
+    #{$themeSelector} & {
+      #{$name}: list.nth($color, $i);
+    }
+  }
+}
+
+
+
+.userWrap.el-dropdown {
+  color: #6b8cae;
+}
+
+// .topMenuPop {
+//   margin-top: 0 !important;
+//   width: auto !important;
+//   z-index: 1000;
+//   & > ul {
+//     padding: 8px;
+//     & > li {
+//       /* width: 100px; */
+//       font-size: 14px;
+//       font-weight: bold;
+//       margin-right: 30px;
+//       color: #1f2b44;
+//       min-width: 120px;
+
+//       div {
+//         margin-bottom: 16px;
+//       }
+
+//       hr {
+//         background: #e8eaef;
+//         margin: 8px 0;
+//       }
+
+//       & li {
+//         font-size: 13px;
+//         font-weight: normal;
+//         margin: 8px;
+//         color: #445c86;
+//         cursor: pointer;
+//         overflow: hidden;
+//         text-overflow: ellipsis;
+//         white-space: nowrap;
+//         &:hover {
+//           font-weight: bold;
+//         }
+
+//         &.active {
+//           font-weight: bold;
+//           @include color($font-theme-color, 'color');
+//         }
+//       }
+
+//     }
+
+//     & > li:last-child {
+//       margin-right: 0;
+//     }
+//   }
+// }
+.topMenuPop {
+  max-height: calc(100vh - 160px);
+  margin-top: 0 !important;
+  width: auto !important;
+  z-index: 1200;
+  overflow-y: auto;
+  & > ul {
+    padding: 8px;
+    // 二级
+    & > li {
+      font-size: 14px;
+      padding: 6px 0;
+      color: var(--top-menu-text-color);
+      min-width: 120px;
+      cursor: pointer;
+
+      & > ul {
+        padding-left: 20px;
+        // 三级
+        & > li {
+          padding: 8px 0 0;
+          font-size: 14px;
+          color: var(--top-sub-menu-text-color);
+          cursor: pointer;
+          & > ul {
+            padding-left: 20px;
+            // 四级
+            & > li {
+              padding: 6px 0 0;
+              font-size: 13px;
+              color: var(--top-sub-menu-text-color);
+              cursor: pointer;
+              &.active {
+                font-weight: bold;
+                color: var(--top-menu-active-text-color);
+              }
+            }
+          }
+          &.active {
+            font-weight: bold;
+            color: var(--top-menu-active-text-color);
+          }
+        }
+      }
+      &.active {
+        font-weight: bold;
+        color: var(--top-menu-active-text-color);
+      }
+    }
+  }
+  .ellipsis {
+    overflow: hidden;
+    word-wrap: normal;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+}
+
+.userPop {
+  width:220px;
+  margin-top: 0 !important;
+  padding: 0 !important;
+  z-index: 1000;
+  .el-dropdown-menu__item {
+    font-size: 13px;
+    line-height:30px;
+    color: #445C86;
+    text-align:left;
+    padding:0 12px;
+    display:flex;
+    align-items:baseline;
+    &:focus, &:not(.is-disabled):hover{
+      background:transparent;
+      color:#445C86;
+    }
+    span{
+      color: #444;
+    }
+    span:last-child{
+      color: #445C86;
+      flex:1;
+      line-height:20px;
+    }
+  }
+
+  .el-dropdown-menu__item--divided {
+    margin-top: 0;
+    justify-content:center;
+    line-height:36px;
+    @include color($font-theme-color, 'color');
+    &:focus, &:not(.is-disabled):hover{
+      background-color:#ecf5ff;
+      color:#66b1ff;
+    }
+    &:before {
+      height: 0;
+      display:none;
+    }
+  }
+}

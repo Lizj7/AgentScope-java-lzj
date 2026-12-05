@@ -1,0 +1,28 @@
+.error-box {
+  width: 100%;
+  height: calc(100vh - 124px);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  background: url("../../assets/images/modules/error/404bg.png") no-repeat center;
+  background-size: 100% auto;
+
+  .error-type {
+    margin-bottom: 40px;
+  }
+
+  .error-explain {
+    font-size: 20px;
+    color: #8799AA;
+    margin-bottom: 35px;
+  }
+
+  &.error-box-403 {
+    background: url("../../assets/images/modules/error/403bg.png") no-repeat center;
+  }
+
+  &.error-box-500 {
+    background: url("../../assets/images/modules/error/500bg.png") no-repeat center;
+  }
+}

@@ -1,75 +1,416 @@
 spring:
-  application:
-    name: agentscope-platform-java
-  config:
-    import:
-      - classpath:bootstrap.yml
-  profiles:
-    default: dev
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.elasticsearch.ElasticsearchRestClientAutoConfiguration
+  transaction:
+    rollback-on-commit-failure: true
   datasource:
-    url: jdbc:mysql://${TIDB_HOST:127.0.0.1}:${TIDB_PORT:4000}/${TIDB_DATABASE:agentscope_platform}?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&useSSL=false&allowPublicKeyRetrieval=true
-    username: ${TIDB_USER:agentscope_app}
-    password: ${TIDB_PASSWORD:}
     driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://158.1.9.10:4000/riskagent?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&rewriteBathedStatements=true
+    username: ${DB_USERNAME:riskagent}
+    password: ${DB_PASSWORD:}
+    type: com.zaxxer.hikari.HikariDataSource
     hikari:
-      pool-name: platform-tidb-pool
-      connection-timeout: 5000
-      validation-timeout: 3000
-      maximum-pool-size: 10
-      minimum-idle: 1
-      max-lifetime: 1800000
-  sql:
-    init:
-      mode: never
+      auto-commit: true
+      minimum-idle: 15
+      maximum-pool-size: 15
+      idle-timeout: 30000
+      max-lifetime: 180000
+      connection-timeout: 3000
+      pool-name: risk-agent-hikari
+      connection-test-query: select 1 from dual
+  # 缓存配置文件配置方式
+  cache:
+    cache-names: risk-agent
+    caffeine:
+      spec: initialCapacity=3000,maximumSize=10000,expireAfterWrite=3600s
+    type: CAFFEINE
+  # 文件上传配置
   servlet:
     multipart:
-      max-file-size: 120MB
-      max-request-size: 128MB
-  jackson:
-    property-naming-strategy: SNAKE_CASE
+      max-file-size: 200MB
+      max-request-size: 200MB
 
-server:
-  address: ${APP_HOST:127.0.0.1}
-  port: ${APP_PORT:8000}
-  shutdown: graceful
+springdoc:
+  swagger-ui:
+    path: /index.html
+    tags-sorter: alpha
+    operations-sorter: alpha
+  api-docs:
+    path: /v3/api-docs
+    version: openapi_3_1
+  default-flat-param-object: true
+  packages-to-scan:
+    - com.hzbank.risk.newsagent.controller
+
+knife4j:
+  # 是否开启Knife4j增强模式
+  enable: true
+  # 前端Ui的个性化配置属性
+  setting:
+    # Ui默认显示语言,目前主要有两种:中文(zh-CN)、英文(en-US)
+    language: zh-CN
+    # 是否显示界面中SwaggerModel功能
+    enable-swagger-models: true
+    # 重命名SwaggerModel名称,默认
+    swagger-model-name: 模型结构
+    # 是否显示界面中"文档管理"功能
+    enable-document-manage: true
+    # 是否开启界面中对某接口的版本控制，如果开启，后端变化后Ui界面会存在小蓝点
+    enable-version: false
+    # 是否在每个Debug调试栏后显示刷新变量按钮，默认不显示
+    enable-reload-cache-parameter: false
+    # 调试Tab是否显示AfterScript功能，默认开启
+    enable-after-script: true
+    # 具体接口的过滤类型
+    enable-filter-multipart-api-method-type: POST
+    # 针对RequestMapping的接口请求类型，在不指定参数类型的情况下，如果不过滤，默认会显示7个类型的接口地址参数，如果开启此配置，默认展示一个Post类型的接口地址
+    enable-filter-multipart-apis: false
+    # 是否开启请求参数缓存
+    enable-request-cache: true
+    # 是否启用Host
+    enable-host: false
+    # HOST地址
+    #enable-host-text: IP:PORT
+    # 是否开启自定义主页内容
+    enable-home-custom: false
+    # 主页内容Markdown文件路径
+    #home-custom-path: classpath:markdown/home.md
+    # 是否禁用Ui界面中的搜索框
+    enable-search: false
+    # 是否显示Footer
+    enable-footer: true
+    # 是否开启自定义Footer
+    enable-footer-custom: true
+    # 自定义Footer内容
+    footer-custom-content: Apache License 2.0 | Copyright © 2025 杭州银行股份有限公司
+    # 是否开启动态参数调试功能
+    enable-dynamic-parameter: false
+    # 启用调试
+    enable-debug: true
+    # 显示OpenAPI规范
+    enable-open-api: true
+    # 显示服务分组
+    enable-group: true
+  # 是否开启一个默认的跨域配置，该功能配合自定义Host使用
+  cors: false
+  # 是否开启生产环境保护策略
+  production: false
+  # 对Knife4j提供的资源提供BasicHttp校验，保护文档
+  basic:
+    # 是否开启BasicHttp功能
+    enable: false
+    # basic用户名
+    username: ${KNIFE4J_USERNAME:admin}
+    # basic密码
+    password: ${KNIFE4J_PASSWORD:}
+    # 自定义文档集合，该属性是数组
+    #documents:
+    # 所属分组
+    #- group:
+    # 类似于接口中的tag，对于自定义文档的分组
+    #name:
+    # markdown文件路径，可以是一个文件夹(classpath:markdowns/*)，也可以是单个文件(classpath:md/sign.md)
+    #locations:
+
+mybatis-plus:
+  type-aliases-package: com.hzbank.risk.newsagent.entity
+  mapper-locations: classpath:mapper/**/*Mapper.xml
+  configuration:
+    log-impl: org.apache.ibatis.logging.slf4j.Slf4jImpl
+  global-config:
+    banner: false
+    db-config:
+      id-type: input
 
 management:
+  server:
+    port: 19999
+  endpoint:
+    shutdown:
+      enabled: true
+    health: #本身springboot提供了readiness和liveness
+      probes:
+        enabled: true
   endpoints:
     web:
       exposure:
-        include: health,info
-  endpoint:
-    health:
-      show-details: never
+        include: health,shutdown,info
+      path-mapping:
+        health: ready #由于dap改了本身springboot的规范，因此这里就转义了
+        info: live #由于dap改了本身springboot的规范，因此这里就转义了
+        shutdown: stopservice #由于dap改了本身springboot的规范，因此这里就转义了
+  # 链路追踪
+  zipkin:
+    tracing:
+      endpoint: http://158.1.8.98:9411/api/v2/spans
+  tracing:
+    sampling:
+      probability: 1.0
+    propagation:
+      type: w3c
 
-skill-storage:
-  endpoint: ${RUSTFS_ENDPOINT:http://127.0.0.1:9000}
-  access-key: ${RUSTFS_ACCESS_KEY:}
-  secret-key: ${RUSTFS_SECRET_KEY:}
-  region: ${RUSTFS_REGION:us-east-1}
-  bucket: ${RUSTFS_BUCKET:agentscope-skills}
+# 发送 OpenZipkin 的服务名，使用巨象系统中应用子系统的子系统编码
+zipkin:
+  service:
+    name: SUBSYS_RISK_AGAS
 
+xxl:
+  job:
+    admin:
+      # 集群负载均衡只需要配代理地址
+      #addresses: http://197.68.6.246:8099/xxl-job-admin
+      # 不使用 nginx 负载均衡配置，多个地址配置使用 “,” 隔开
+      addresses: http://197.68.6.246:8099/xxl-job-admin,http://197.68.6.247:8099/xxl-job-admin,http://197.68.6.248:8099/xxl-job-admin
+    executor:
+      # 执行器名称，根据执行器名称注册到调度中心
+      appname: ${spring.application.name:risk-agent}
+      address:
+      # 自动注册不需要配，只需配置端口就行
+      ip:
+      # 两个实例同个机器端口不能重复
+      port: 8511
+      # 日志路径地址
+      logPath: ${user.dir}/logs/${spring.application.name:risk-agent}/xxl-job-logs/
+      # 执行器日志保留天数
+      logRetentionDays: 7
+    # accessToken: ${XXL_JOB_ACCESS_TOKEN:}
+
+# forest配置
+forest:
+  # 在spring上下文中bean的id（默认为 forestConfiguration）
+  #bean-id: forestConfiguration
+  # 后端HTTP框架（默认为 okhttp3）
+  #backend: okhttp3
+  # 连接池最大连接数（默认为 500）
+  #max-connections: 500
+  # 每个路由的最大连接数（默认为 500）
+  #max-route-connections: 500
+  # [自v1.5.22版本起可用] 最大请求等待队列大小（默认为 200）
+  #max-request-queue-size: 200
+  # [自v1.5.21版本起可用] 最大异步线程数（默认为 200）
+  #max-async-thread-size: 200
+  # [自v1.5.22版本起可用] 最大异步线程池队列大小（默认为 100）
+  #max-async-queue-size: 100
+  # [已不推荐使用] 请求超时时间，单位为毫秒（默认为 3000）
+  #timeout: 3000
+  # 连接超时时间，单位为毫秒（默认为 timeout）
+  connect-timeout: 30000
+  # 数据读取超时时间，单位为毫秒（默认为 timeout）
+  read-timeout: 30000
+  # 请求失败后重试次数（默认为 0 次不重试）
+  #max-retry-count: 0
+  # 单向验证的HTTPS的默认SSL协议（默认为 TLSv1.2）
+  #ssl-protocol: TLSv1.2
+  # 打开/关闭日志（默认为 true）
+  #log-enabled: true
+  # 打开/关闭Forest请求日志（默认为 true）
+  log-request: true
+  # 打开/关闭Forest响应状态日志（默认为 true）
+  log-response-status: true
+  # 打开/关闭Forest响应内容日志（默认为 false）
+  log-response-content: true
+  # 自定义全局变量
+  variables:
+    gateway.url: xxx/xxx/xxx
+    # 百度千帆AI智能搜索地址，测试环境：http://158.1.9.196:9080 ，生产环境：http://www.mgmgw.hzb:9080
+    baidu.search.url: http://158.1.9.196:9080
+    # 关联图谱查询地址，测试环境：http://www.risksit.hzbtest:8080/riskRelaAtlas ，生产环境：http://www.risk.hzb:8080/riskRelaAtlas
+    rela.atlas.url: http://www.risksit.hzbtest:8080/riskRelaAtlas
+    # 慧眼（finchinaPC）地址，可配置；当前为测试环境地址
+    huiyan.url: http://197.68.14.110:8080
+    # 消息推送
+    mpss.url: http://158.1.9.197:9080
+  # 自定义全局拦截器
+  interceptors:
+    - com.hzbank.risk.newsagent.config.ForestInterceptor
+
+# elastic配置
+#elastic:
+#  host: 197.68.17.79
+#  port: 9200
+#  scheme: http
+#  mapping:
+#    path: /home/micro/apps/risk-agent/mapping
+#  settings:
+#    - index: xxx-xxx-xxx
+#      shardsNumber: 1
+#      replicasNumber: 1
+#      refreshInterval: 1s
+
+# ecm配置
+ecm:
+  subsysCode: SUBSYS_ATFR_DATASEARCH
+  bmId: '001403'
+  accessKey: ${ECM_ACCESS_KEY:}
+  secretKey: ${ECM_SECRET_KEY:}
+  msUa: http://www.necmcmn.hzb:7002/ecm/ms-ua
+  fileUa: http://www.necmcmn.hzb:7003/ecm/file-ua
+
+# 舆情 ECM 配置
+opi-ecm:
+  model-id: '001403'
+
+# 结构化数据分析接口配置
+structure:
+  analyze:
+    url: http://158.3.71.45:8062/diligence_report/structure_analyze
+
+# 文件分析接口配置
+fileType:
+  analyze:
+    url: http://158.3.71.45:8062/diligence_report/file_analyze
+
+# AIGC 文件中间站配置
+aigc:
+  baseUrl: http://158.1.85.196:9080
+  upload:
+    channelCode: "0097"
+    sceneCode: W0490
+    transCode: AIGCQ009
+  imageparse:
+    channelCode: "0285"
+    sceneCode: W0584
+    userId: "221588"
+    prompt: "识别图中文本并输出 不输出多余解释"
+    modelName: Qwen3.8-27B
+  riskqa:
+    channelCode: "0280"
+    sceneCode: W0629
+    qaMode: 智能模式
+    appNo: "1"
+    loginChannel: "1"
+    userId: "221588"
+
+# 文件上传配置
+file:
+  uploadHandler:
+    - handlerNo: localFileHandler
+      module: common
+      maxUploadSize: 104857600
+    - handlerNo: customFileHandler
+      module: common
+      maxUploadSize: 10485760
+
+# 服务器IP
+serverIps:
+
+app-no:
+app-name: risk-agent
+
+# 翻译配置
+translation:
+  enableLog: false
+  enableDebug: false
+  labelForAutoTrimSuffix: Cn
+
+# 危险字符，敏感词
+input-parameters:
+  dangerousCharacters:
+    - "<"
+    - ">"
+    - "'"
+    - "%"
+    - "("
+    - ")"
+    - "&"
+    - "+"
+    - "/"
+    - "\\"
+  sensitiveWords:
+    - '傻子'
+    - '蠢蛋'
+
+heagle:
+  app_no: '向SSO获取sit或uat编号'
+  # sit
+  sso_url: http://158.1.12.229/heagle/mobile/login
+  # uat
+  #sso_url: http://197.78.1.13/heagle/mobile/login
+  cookie_path: heagle
+
+# ## rocketmq配置（相关 RocketConfig/生产/消费/切面均已注释停用，此处一并注释）
+# rocketmq:
+#   name-server: 197.68.17.79:9876
+#   # 生产者
+#   producer:
+#     group: producer_group
+#     # 消息发送超时时间
+#     send-message-timeout: 3000
+#     # 消息最大长度4M
+#     max-message-size: 4096
+#     # 消息发送失败重试次数
+#     retry-times-when-send-failed: 3
+#     # 异步消息发送失败重试次数
+#     retry-times-when-send-async-failed: 2
+#   # 消费者
+#   consumer:
+#     group: consumer_group
+
+# ============================================
+# Platform 模块配置（AI 智能体平台）
+# ============================================
+
+
+nas:
+  read: /home/app/nas-data/archives  #skill内文件存到该目录下
+  readWirte: /home/app/nas-data/workspaces
+
+# 百度千帆AI智能搜索 - 准入约定字段（与申请准入时填写值保持一致）
+baidu-search:
+  actual-app-name: riskwarn
+  app-id: riskwarn
+  biz-type: "1087"
+  depart: "00190000"
+  scene: "1087"
+
+# 慧眼（finchinaPC）配置
+huiyan:
+  # header dataId，可配置；测试环境为 953
+  data-id: "953"
+  # 固定查询参数 root_type
+  root-type: securities
+
+# Platform 核心配置
 platform:
+  # 数据 API Token
   data-api:
     token: ${PLATFORM_DATA_API_TOKEN:}
-  database-name: ${TIDB_DATABASE:agentscope_platform}
+  # 数据库名称
+  database-name: riskwarndb
+  # LLM 配置
   llm-api-key: ${LLM_API_KEY:}
-  llm-base-url: ${LLM_BASE_URL:}
-  llm-model: ${LLM_MODEL:}
-  llm-models: ${LLM_MODELS:}
-  super-agent-subagent-ids: ${PLATFORM_SUPER_AGENT_SUBAGENT_IDS:}
-  deepseek-api-key: ${DEEPSEEK_API_KEY:}
-  deepseek-base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
-  deepseek-model: ${DEEPSEEK_MODEL:deepseek-chat}
-  runtime-workers: ${PLATFORM_RUNTIME_WORKERS:4}
+  llm-base-url: http://197.68.36.198:9080/aigc/qa/AIGCQ099/v1
+  llm-model: deepseek-chat-v4
+  llm-models: deepseek-chat-v4,qwen-chat-3.8
+  # AgentScope Runtime 配置
+  runtime-workers: ${PLATFORM_RUNTIME_WORKERS:16}
   runtime-queue-capacity: ${PLATFORM_RUNTIME_QUEUE_CAPACITY:32}
   runtime-lease-seconds: ${PLATFORM_RUNTIME_LEASE_SECONDS:900}
+  # OpenSandbox 沙箱服务配置
+  sandbox:
+    enabled: false
+    domain: "http://aigw.agent.hzbdev:8099/sbse/server"
+    protocol: http
+    image: "harbor.kubewave.hzbtest/hzbank-kaiyang-agent-docker/opensandbox-code-interpreter:v1.0.1"
+    api-key: "${PLATFORM_SANDBOX_API_KEY:}"
+    workspace-root: /home/app/nas-data
+    use-server-proxy: true
+    extensions: {
+      "poolRef": "opsb-riskpool-pool"
+    }
+  # Skill 缓存和运行目录
   skill-cache-root: ${PLATFORM_SKILL_CACHE_ROOT:data/skill-cache}
   runtime-run-root: ${PLATFORM_RUNTIME_RUN_ROOT:data/runtime-runs}
+  # skill-cache-root: ${PLATFORM_SKILL_CACHE_ROOT:/home/app/nas-data/workspaces/skill-cache}
+  # runtime-run-root: ${PLATFORM_RUNTIME_RUN_ROOT:/home/app/nas-data/workspaces}
+  # 数据清理保留天数（超过该天数的 session/run/event/NAS tmp 将被清理）
+  data-cleanup-retention-days: ${PLATFORM_DATA_CLEANUP_RETENTION_DAYS:15}
   application-root: ${PLATFORM_APPLICATION_ROOT:.}
-  application-jar: ${PLATFORM_APPLICATION_JAR:target/agentscope-platform-java-0.1.0-SNAPSHOT.jar}
-  cutover-mode: ${PLATFORM_CUTOVER_MODE:DRAIN}
-  cutover-enforce-readiness: ${PLATFORM_CUTOVER_ENFORCE_READINESS:true}
+  application-jar: ${PLATFORM_APPLICATION_JAR:target/risk-agas.jar}
+  # 切换控制配置
+  cutover-mode: ${PLATFORM_CUTOVER_MODE:CANARY}
+  cutover-enforce-readiness: ${PLATFORM_CUTOVER_ENFORCE_READINESS:false}
   cutover-database-backup-verified: ${PLATFORM_CUTOVER_DATABASE_BACKUP_VERIFIED:false}
   cutover-data-backup-verified: ${PLATFORM_CUTOVER_DATA_BACKUP_VERIFIED:false}
   cutover-shadow-verified: ${PLATFORM_CUTOVER_SHADOW_VERIFIED:false}
@@ -77,12 +418,12 @@ platform:
   cutover-security-verified: ${PLATFORM_CUTOVER_SECURITY_VERIFIED:false}
   legacy-worker-enabled: ${PLATFORM_LEGACY_WORKER_ENABLED:false}
 
-mybatis-plus:
-  mapper-locations: classpath*:/mapper/**/*.xml
-  configuration:
-    map-underscore-to-camel-case: false
-    log-impl: org.apache.ibatis.logging.slf4j.Slf4jImpl
-  global-config:
-    banner: false
-    db-config:
-      id-type: input
+# 智能体配置
+agent:
+  # 默认使用的模型名称
+  default-model-name: ${DEFAULT_MODEL_NAME:deepseek-chat-v4}
+  # 是否启用意图识别
+  intent-recognition-enabled: ${INTENT_RECOGNITION_ENABLED:true}
+  
+  # ========== 意图识别配置（100% AI 识别）==========
+  # 当前无配置项，保留结构以便未来扩展

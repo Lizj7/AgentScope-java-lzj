@@ -1,8 +1,32 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
 import MarkdownContent from '../common/MarkdownContent.vue'
-import { stageLabel } from '../../utils/display'
-const props = defineProps({ events: { type: Array, default: () => [] }, running: Boolean, currentStage: { type: [String, null], default: null }, finalTexts: { type: Array, default: () => [] } })
+import { stageLabel } from '@/utils/display'
+import { SuccessFilled, MoreFilled, CircleCloseFilled, WarnTriangleFilled } from "@element-plus/icons-vue";
+import { ElMessage } from 'element-plus';
+const props = defineProps(
+  { 
+    events: { 
+    type: Array, default: () => [] 
+  }, 
+  running: Boolean, 
+  currentStage: { 
+    type: [String, null], 
+    default: null 
+  }, 
+  finalTexts: { 
+    type: Array, 
+    default: () => [] 
+  },
+  toolNameMap: {
+    type: Object,
+      default: () => ({})
+  },
+  stageNameMap: {
+    type: Object,
+      default: () => ({})
+  }
+})
 const viewport = ref(null)
 const followOutput = ref(true)
 const entries = computed(() => {
@@ -10,33 +34,49 @@ const entries = computed(() => {
   const blocks = new Map()
   const tools = new Map()
   for (const event of props.events) {
-    const payload = event.payload_json ?? {}
-    if (event.event_type === 'TEXT_BLOCK_DELTA') {
-      const key = `${event.run_id}:${payload.reply_id}:${payload.block_id}`
+    const payload = event.payloadJson ?? {}
+    if (event.eventType === 'TEXT_BLOCK_DELTA') {
+      const key = `${event.runId}:${payload.reply_id}:${payload.block_id}`
       if (!blocks.has(key)) {
         const entry = { id: event.id, kind: 'text', text: '' }
         blocks.set(key, entry)
-        result.push(entry)
+        const currentText = payload.text ?? ''
+        const isValidContent = currentText.trim().length > 0
+        
+        if (isValidContent) {
+          result.push(entry)
+        }
+        entry.text += currentText
+      }else{
+        const entry = blocks.get(key)
+        const currentText = payload.text ?? ''
+        entry.text += currentText
       }
-      blocks.get(key).text += payload.text ?? ''
-    }
-    else if (['TOOL_CALL_START', 'TOOL_CALL_DELTA', 'TOOL_RESULT_TEXT_DELTA', 'TOOL_RESULT_DATA_DELTA', 'TOOL_RESULT_END'].includes(event.event_type)) {
-      const key = `${event.run_id}:${payload.tool_call_id}`
+      // blocks.get(key).text += payload.text ?? ''
+    } else if (['TOOL_CALL_START', 'TOOL_CALL_DELTA', 'TOOL_RESULT_TEXT_DELTA', 'TOOL_RESULT_DATA_DELTA', 'TOOL_RESULT_END'].includes(event.eventType)) {
+      const key = `${event.runId}:${payload.tool_call_id}`
       if (!tools.has(key)) {
         const entry = { id: event.id, kind: 'tool', name: payload.tool_name, callId: payload.tool_call_id, state: 'RUNNING', arguments: '', output: '', data: [] }
         tools.set(key, entry)
         result.push(entry)
       }
       const tool = tools.get(key)
-      if (event.event_type === 'TOOL_CALL_DELTA') tool.arguments += payload.delta ?? ''
-      if (event.event_type === 'TOOL_RESULT_TEXT_DELTA') tool.output += payload.delta ?? ''
-      if (event.event_type === 'TOOL_RESULT_DATA_DELTA') tool.data.push(payload.data)
-      if (event.event_type === 'TOOL_RESULT_END')
-        tools.get(key).state = payload.state
+      if (event.eventType === 'TOOL_CALL_DELTA') {
+      tool.arguments += payload.delta ?? ''
+      }
+            if (event.eventType === 'TOOL_RESULT_TEXT_DELTA') {
+      tool.output += payload.delta ?? ''
+      }
+            if (event.eventType === 'TOOL_RESULT_DATA_DELTA') {
+      tool.data.push(payload.data)
+      }
+            if (event.eventType === 'TOOL_RESULT_END') {
+      tools.get(key).state = payload.state
+      }
     }
   }
   // Match whole responses, never keywords: intermediate reasoning must remain available.
-  const finalTexts = [...props.finalTexts, ...props.events.filter(event => event.event_type === 'FINAL_MESSAGE').map(event => event.payload_json?.text)].filter(Boolean).map(text => text.trim())
+  const finalTexts = [...props.finalTexts, ...props.events.filter(event => event.eventType === 'FINAL_MESSAGE').map(event => event.payloadJson?.text)].filter(Boolean).map(text => text.trim())
   return result.filter(entry => entry.kind !== 'text' || !finalTexts.includes(entry.text.trim()))
 })
 function onScroll() {
@@ -45,28 +85,153 @@ function onScroll() {
 }
 watch(() => [props.events.length, props.running], async () => {
   await nextTick()
-  if (followOutput.value && viewport.value)
+  if (followOutput.value && viewport.value) {
     viewport.value.scrollTop = viewport.value.scrollHeight
+  }
 }, { immediate: true })
 function formatDetail(value) {
-  try { return JSON.stringify(JSON.parse(value), null, 2) }
-  catch { return value }
+  try {
+    return JSON.stringify(JSON.parse(value), null, 2) 
+  } catch {
+    return value 
+  }
 }
 const toolState = (state) => ({ RUNNING: props.running ? '执行中' : '已结束', SUCCESS: '已完成', ERROR: '执行失败', INTERRUPTED: '已中断', DENIED: '未执行' })[state] ?? state
+const getStateIcon = (state) => {
+  if (state === 'RUNNING') {
+    return props.running ? MoreFilled : SuccessFilled; 
+  }
+  switch (state) {
+    case 'SUCCESS':
+      return SuccessFilled;
+    case 'ERROR':
+      return CircleCloseFilled;
+    case 'INTERRUPTED':
+    case 'DENIED':
+      return WarnTriangleFilled; 
+    default:
+      return MoreFilled;
+  }
+};
+const getStateColor = (state) => {
+  if (state === 'RUNNING') {
+    if (props.running) {
+      return '#31B6AF'; 
+    } 
+      return '#31B6AF'; 
+  }
+  const colors = {
+    SUCCESS: '#31B6AF',    
+    ERROR: '#FF5454',      
+    INTERRUPTED: '#909399',
+    DENIED: '#909399'     
+  };
+  if (colors[state]) {
+    return colors[state];
+  }
+  return '#445C86';
+};
+const copyContent = async () => {
+  // 
+  const lines = entries.value.map(entry => {
+    if (entry.kind === 'text') {
+      // 
+      return entry.text.replace(/^[\r\n]+|[\r\n]+$/g, '').trim();
+    }
+    return props.toolNameMap[entry.name] || entry.name;
+  });
+  const text = lines.filter(Boolean).join('\n');
+  if (!text) {
+    ElMessage.warning('暂无可复制内容');
+    return;
+  }
+  try {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
+    }
+    ElMessage.success('复制成功');
+  } catch (err) {
+    console.error('Failed to copy text: ', err);
+    ElMessage.error('复制失败');
+  }
+};
 </script>
 
 <template>
   <section v-if="running || entries.length" class="run-progress" aria-label="分析进展" :aria-busy="running">
-    <div class="progress-heading"><h3>分析进展</h3><span v-if="running" class="live-indicator"><i />正在分析 · {{ stageLabel(currentStage) }}</span><span v-else>本轮执行记录</span></div>
+    <div class="progress-heading">
+      <div class="progress-heading-left">
+        <img
+          class="agent-task-img"
+          src="@/assets/images/modules/agent/progress.svg"
+          alt=""
+        />
+        <h3>分析进展</h3>
+        <span>本轮执行记录</span>
+      </div>
+      <span v-if="running" class="live-indicator">
+      <i />正在分析 · {{ stageNameMap[currentStage]||stageLabel(currentStage) }}</span>
+      <span v-else class="copy-btn" @click.stop="copyContent()">一键复制</span>
+    </div>
     <div ref="viewport" class="progress-viewport" @scroll="onScroll">
       <article v-for="entry in entries" :key="entry.id" :class="['progress-entry', entry.kind]">
         <MarkdownContent v-if="entry.kind === 'text'" :content="entry.text" />
         <details v-else class="tool-details">
-          <summary><span>{{ entry.name }}</span><small :class="entry.state">{{ toolState(entry.state) }}</small></summary>
+          <summary>
+            <span class="tool-details-bg" :title="toolState(entry.state)">
+              <img
+                v-if="entry.name == 'bd_search'"
+                src="@/assets/images/modules/agent/webSearch.svg"
+                alt=""
+              />
+              <img
+                v-if="entry.name == 'load_skill_through_path'"
+                src="@/assets/images/modules/agent/loadSkill.svg"
+                alt=""
+              />
+              <img
+                v-if="entry.name == 'UpdateStage'"
+                src="@/assets/images/modules/agent/update.svg"
+                alt=""
+              />
+              {{ toolNameMap[entry.name]||entry.name }}
+              <div class="arrow-icons">
+                <img
+                  src="@/assets/images/modules/agent/right.svg"
+                  alt="展开"
+                  class="arrow-icon icon-closed"
+                />
+                <img
+                  src="@/assets/images/modules/agent/open.svg"
+                  alt="收起"
+                  class="arrow-icon icon-opened"
+                />
+              </div>
+              <!-- <img
+                src="@/assets/images/modules/agent/right.svg"
+                alt=""
+              /> -->
+            </span>
+            <!-- <small :class="entry.state">{{ toolState(entry.state) }}</small> -->
+            <span :title="toolState(entry.state)" class="tool-icon">
+              <HzIcon :color="getStateColor(entry.state)">
+                <component :is="getStateIcon(entry.state)" />
+              </HzIcon>
+            </span>
+          </summary>
           <div class="tool-detail-body">
-            <p>调用 ID：{{ entry.callId }}</p>
-            <strong>调用参数</strong><pre v-if="entry.arguments">{{ formatDetail(entry.arguments) }}</pre><p v-else>此执行记录未保存调用参数。</p>
-            <strong>工具返回</strong><pre v-if="entry.output">{{ formatDetail(entry.output) }}</pre><pre v-if="entry.data.length">{{ JSON.stringify(entry.data, null, 2) }}</pre><p v-if="!entry.output && !entry.data.length">{{ running && entry.state === 'RUNNING' ? '等待工具返回…' : '此执行记录未保存工具返回内容。' }}</p>
+            <div class="tool-body-entry">
+              <p>调用 ID：{{ entry.callId }}</p>
+              <strong>调用参数</strong><pre v-if="entry.arguments">{{ formatDetail(entry.arguments) }}</pre><p v-else>此执行记录未保存调用参数。</p>
+              <strong>工具返回</strong><pre v-if="entry.output">{{ formatDetail(entry.output) }}</pre><pre v-if="entry.data.length">{{ JSON.stringify(entry.data, null, 2) }}</pre><p v-if="!entry.output && !entry.data.length">{{ running && entry.state === 'RUNNING' ? '等待工具返回…' : '此执行记录未保存工具返回内容。' }}</p>
+            </div>
           </div>
         </details>
       </article>

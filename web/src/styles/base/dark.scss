@@ -1,0 +1,97 @@
+html.dark{
+  // 公共颜色
+  --el-color-primary: #0093E8;
+  --el-text-color: #fff;
+  --el-main-bg-color: #25495A;
+  --el-border-color: #507C93 !important;
+  --el-fill-color-blank: rgba(255,255,255,0.10) !important;
+  // chexkbox
+  .el-checkbox{
+    --el-checkbox-text-color: rgba(41,170,201,0.90);
+  }
+  // input
+  .el-input{
+    --el-input-hover-border-color: #507C93 !important;
+    --el-input-placeholder-color: rgba(112,199,216,0.45) !important;
+    --el-input-focus-border-color: #3992BC !important;
+  }
+  // menu
+  --el-aside-bg-color: rgba(37,73,90,0.25);
+  --el-aside-box-shadow: 0px 2px 10px 0px rgba(11,29,46,1);
+
+  // 框架标题
+  --aside-title-text-color: #70C7D8;
+  // header部分
+  --header-text-color: #70C7D8;
+  // 用户弹窗部分
+  --user-popover-text-color: rgba(41,170,201,0.90);
+  --user-popover-label-text-color: rgba(112,199,216,0.85);
+  --user-popover-value-text-color: #29AAC9;
+  --user-popover-box-shadow: 1px solid rgba(80,124,147,1);
+  // 顶部导航栏部分
+  --nav-bar-box-shadow: inset -1px 0px 0px 0px rgba(11, 29, 47, 1);
+  --nav-bar-border-color: rgba(37,73,90,0.25);
+  --nav-bar-bg-color: rgba(37,73,90,0.25);
+  --nav-bar-hover-bg-color: #1C3A4B;
+  --nav-bar-text-color: #70C7D8;
+  --nav-bar-active-text-color: #fff;
+  --nav-bar-close-hover-bg-color: #507C93;
+
+  // 顶部菜单不同级菜单标题
+  --top-menu-text-color: #4294BD;
+  --top-sub-menu-level3-text-color: #70C7D8;
+  --top-menu-active-text-color: #fff;
+  --header-avatar-bg-color: rgba(249, 251, 253, 0.1);
+  --header-avatar-text-color: rgba(112,199,216,0.85);
+  --other-wrap-box-shadow-color: none;
+  --prev-wrap-bg-hover-color:transparent;
+  --nav-wrap-active-bg-color: #1C3A4B;
+  --nav-wrap-box-shadow-color: none;
+  --nav-wrap-li-border-color: 1px solid #1C3A4B;
+  --nav-wrap-li-text-color: #70C7D8;
+  --nav-wrap-active-text-color: #70C7D8;
+  .el-menu{
+    --el-menu-bg-color: transparent !important;
+    --el-menu-text-color: #70C7D8 !important;
+    --el-menu-hover-bg-color: var(--el-color-primary) !important;
+    --el-menu-is-active-bg-color: var(--el-color-primary) !important;
+    --el-menu-active-color: #fff !important;
+  }
+  // container
+  --el-container-bg-color: #0B1D2E;
+
+  // popover
+  .el-popper {
+    --el-bg-color-overlay: rgba(11,29,47,0.85);
+  }
+
+  // dialog
+  .el-dialog {
+    --el-dialog-bg-color: #112839;
+  }
+  //table
+  --hz-list-content-bg-color: #25495A;
+  --hz-list-content-box-shadow: 0px 1px 4px 0px rgba(0,0,0,0.45);
+  --el-text-color-regular: #29AAC9 !important;
+  .el-table{
+    --el-table-header-bg-color: rgba(227,243,243,0.15);;
+    --el-table-header-text-color:#70C7D8;
+    --el-table-row-hover-bg-color: rgba(11,29,46,0.45);;
+    --el-table-text-color: rgba(41,170,201,0.90);;
+    --el-table-border-color: rgba(31,43,68,0.15);
+    --el-table-striped-bg-color: rgba(227,243,243,0.05);;
+    --el-table-tr-bg-color: rgba(11,29,46,0.35);
+    --el-color-red: #FF5454;
+    
+  }
+  // steps
+  --hz-steps-color: rgba(41,170,201,0.90);
+  // tabs
+  --hz-tabs-bg-color: rgba(11,29,46,0.35);
+  --hz-tabs-active-color: #2A7AFF;
+  --hz-tabs-box-shadow: inset 0 -1px 0 0 #1C3A4B;
+  // card
+  --hz-card-header-color: #70C7D8;
+  // select
+  --hz-select-placeholder-color: rgba(112,199,216,0.45);
+}

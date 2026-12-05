@@ -1,0 +1,91 @@
+:root{
+  // 公共颜色
+  --el-color-primary: #3992BC;
+  --el-text-color: #333;
+  --el-main-bg-color: #fff;
+  --el-border-color: #CDDBEE !important;
+  --el-border-radius-base: 6px;
+  // chexkbox
+  .el-checkbox{
+    --el-checkbox-text-color: #445C86;
+  }
+  // input颜色
+  .el-input{
+    --el-input-hover-border-color: #CDDBEE !important;
+    --el-input-placeholder-color: #8695B0 !important;
+    --el-input-focus-border-color: #3992BC !important;
+  }
+  // menu颜色
+  --el-aside-bg-color: #fff;
+  --el-aside-box-shadow: 0px 2px 10px 0px rgba(31,43,68,0.1);
+
+  // 框架标题
+  --aside-title-text-color: #3992BC;
+  // header部分
+  --header-text-color: #1F2B44;
+  // 用户弹窗部分
+  --user-popover-text-color: #445C86;
+  --user-popover-label-text-color: #8695B0;
+  --user-popover-value-text-color: #445C86;
+  --user-popover-box-shadow: 1px solid rgba(181,197,227,1);
+  // 顶部导航栏部分
+  --nav-bar-box-shadow: inset -1px 0px 0px 0px rgba(230,239,250,1);
+  --nav-bar-border-color: rgba(230,239,250,1);
+  --nav-bar-bg-color: #FFFFFF;
+  --nav-bar-hover-bg-color: #f4fbff;
+  --nav-bar-text-color: #1F2B44;
+  --nav-bar-active-text-color: #3992BC;
+  --nav-bar-close-hover-bg-color: #cddbee;
+
+  // 顶部菜单不同级菜单标题
+  --top-menu-text-color: #445C86;
+  --top-sub-menu-text-color: #8799AA;
+  --top-menu-active-text-color: #3992BC;
+  --header-avatar-bg-color: #F9FBFD;
+  --header-avatar-text-color: rgba(31,49,68,0.85);
+  --other-wrap-box-shadow-color: inset -1px 0px 0px 0px rgba(230,239,250,1);
+  --prev-wrap-bg-hover-color: #f4f7ff;
+  --nav-wrap-active-bg-color: #f4fbff;
+  --nav-wrap-box-shadow-color: inset -1px 0px 0px 0px rgba(230,239,250,1);
+  --nav-wrap-li-border-color: 1px solid #e6effa;
+  --nav-wrap-li-text-color: #1f2b44;
+  --nav-wrap-active-text-color: #3992BC;
+  .el-menu{
+    --el-menu-bg-color: var(--el-aside-bg-color) !important;
+    --el-menu-text-color: #1F2B44 !important;
+    --el-menu-hover-bg-color: #F4FBFF !important;
+    --el-menu-is-active-bg-color: #F4FBFF !important;
+    --el-menu-active-color: var(--el-color-primary) !important;
+  }
+  // container
+  --el-container-bg-color: #f6f9fd;
+
+  // dialog
+  .el-dialog {
+    --el-dialog-bg-color: #FFFFFF;
+  }
+  //table
+  --hz-list-content-bg-color: #FFFFFF;
+  --hz-list-content-box-shadow: 0px 1px 4px 0px rgba(31,43,68,0.1);
+  --el-text-color-regular: rgba(31,49,68,0.85);
+  .el-table{
+    --el-table-header-bg-color: #F6F6F6;
+    --el-table-header-text-color:#1F3144;
+    --el-table-row-hover-bg-color: #E6F1FA;
+    --el-table-text-color: rgba(31,49,68,0.85);
+    --el-table-border-color: rgba(31,43,68,0.15);
+    --el-table-striped-bg-color: #F4F9FD;
+    --el-table-tr-bg-color:#FFFFFF;
+    --el-color-red: #FF5454;
+  }
+  // steps
+  --hz-steps-color: #445C86;
+  // tabs
+  --hz-tabs-bg-color: #ffffff;
+  --hz-tabs-active-color: #2A7AFF;
+  --hz-tabs-box-shadow: inset 0 -1px 0 0 #E6EFFA;
+  // card
+  --hz-card-header-color: #1F3144;
+  // select
+  --hz-select-placeholder-color: #8695B0;
+}

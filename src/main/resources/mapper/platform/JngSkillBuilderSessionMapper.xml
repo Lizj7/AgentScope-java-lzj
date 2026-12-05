@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hzbank.risk.newsagent.mapper.platform.JngSkillBuilderSessionMapper">
+
+    <resultMap id="lockContextResult" type="com.hzbank.risk.newsagent.entity.platform.JngSkillBuilderSessionEntity" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="status" property="status"/>
+        <result column="suggested_name" property="suggestedName"/>
+        <result column="suggested_display_name" property="suggestedDisplayName"/>
+        <result column="suggested_description" property="suggestedDescription"/>
+        <result column="suggested_skill_type" property="suggestedSkillType"/>
+        <result column="draft_markdown" property="draftMarkdown"/>
+        <result column="readiness" property="readiness"/>
+        <result column="missing_information_json" property="missingInformationJson"/>
+        <result column="resource_structure_json" property="resourceStructureJson"/>
+    </resultMap>
+
+    <select id="lockContextById" resultMap="lockContextResult">
+        SELECT id, status, suggested_name, suggested_display_name,
+               suggested_description, suggested_skill_type, draft_markdown,
+               readiness, missing_information_json, resource_structure_json
+        FROM jng_skill_builder_session
+        WHERE id = #{id}
+        FOR UPDATE
+    </select>
+
+</mapper>

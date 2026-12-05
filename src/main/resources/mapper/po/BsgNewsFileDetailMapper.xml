@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hzbank.risk.newsagent.mapper.po.BsgNewsFileDetailMapper">
+
+    <resultMap id="BaseResultMap" type="com.hzbank.risk.newsagent.entity.po.BsgNewsFileDetail">
+        <result column="id" property="id"/>
+        <result column="agreement_no" property="agreementNo"/>
+        <result column="bat_no" property="batNo"/>
+        <result column="cust_name" property="custName"/>
+        <result column="cust_no" property="custNo"/>
+        <result column="cust_type" property="custType"/>
+        <result column="file_name" property="fileName"/>
+        <result column="priority" property="priority"/>
+        <result column="file_no" property="fileNo"/>
+        <result column="format" property="format"/>
+        <result column="file_size" property="fileSize"/>
+        <result column="data_source" property="dataSource"/>
+        <result column="relation_info" property="relationInfo"/>
+        <result column="status" property="status"/>
+        <result column="err_msg" property="errMsg"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_time" property="updateTime"/>
+    </resultMap>
+
+    <select id="selectOneToProcess" resultMap="BaseResultMap">
+        SELECT 
+            t1.id,
+            t1.agreement_no,
+            t1.bat_no,
+            t1.cust_name,
+            t1.cust_no,
+            t1.cust_type,
+            t1.file_name,
+            t1.priority,
+            t1.file_no,
+            t1.format,
+            t1.file_size,
+            t1.data_source,
+            t1.relation_info,
+            t1.status,
+            t1.err_msg,
+            t1.create_time,
+            t1.update_time
+        FROM bsg_news_file_detail t1 
+        WHERE t1.status = 0 
+        AND t1.priority = (
+            SELECT MAX(t2.priority) 
+            FROM bsg_news_file_detail t2 
+            WHERE t2.agreement_no = t1.agreement_no 
+              AND t2.cust_no = t1.cust_no 
+              AND t2.data_source = t1.data_source 
+              AND t2.status = 0
+        ) 
+        ORDER BY t1.priority DESC 
+        LIMIT 1
+    </select>
+
+    <select id="selectByAgreementAndCust" resultMap="BaseResultMap">
+        SELECT 
+            id,
+            agreement_no,
+            bat_no,
+            cust_name,
+            cust_no,
+            cust_type,
+            file_name,
+            priority,
+            file_no,
+            format,
+            file_size,
+            data_source,
+            relation_info,
+            status,
+            err_msg,
+            create_time,
+            update_time
+        FROM bsg_news_file_detail 
+        WHERE agreement_no = #{agreementNo} 
+          AND cust_no = #{custNo} 
+          AND data_source = #{dataSource} 
+        ORDER BY priority DESC 
+        LIMIT 1
+    </select>
+
+    <update id="updateFileAndStatus">
+        UPDATE bsg_news_file_detail 
+        SET file_name = #{fileDetail.fileName}, 
+            file_no = #{fileDetail.fileNo}, 
+            format = #{fileDetail.format}, 
+            file_size = #{fileDetail.fileSize}, 
+            bat_no = #{fileDetail.batNo},
+            status = 1, 
+            err_msg = #{fileDetail.errMsg} 
+        WHERE agreement_no = #{fileDetail.agreementNo}
+          AND cust_no = #{fileDetail.custNo}
+          AND data_source = #{fileDetail.dataSource}
+    </update>
+
+    <update id="updateStatusToProcessed">
+        UPDATE bsg_news_file_detail 
+        SET status = 1, 
+            err_msg = #{errMsg} 
+        WHERE agreement_no = #{agreementNo} 
+          AND cust_no = #{custNo} 
+          AND data_source = #{dataSource}
+    </update>
+
+    <update id="updateStatusToError">
+        UPDATE bsg_news_file_detail 
+        SET status = 3, 
+            err_msg = #{errMsg} 
+        WHERE bat_no = #{batNo}
+    </update>
+
+    <update id="updateStatusToErrorByAgreementAndCust">
+        UPDATE bsg_news_file_detail 
+        SET status = 3, 
+            err_msg = #{errMsg} 
+        WHERE agreement_no = #{agreementNo} 
+          AND cust_no = #{custNo} 
+          AND data_source = #{dataSource}
+    </update>
+
+</mapper>

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hzbank.risk.newsagent.mapper.platform.PmgAgentMapper">
+
+    <resultMap id="lockAgentResult" type="com.hzbank.risk.newsagent.entity.platform.PmgAgentEntity" autoMapping="false">
+        <result column="id" property="id"/>
+    </resultMap>
+
+    <select id="lockAgentById" resultMap="lockAgentResult">
+        SELECT id FROM pmg_agent WHERE id = #{id} FOR UPDATE
+    </select>
+
+</mapper>

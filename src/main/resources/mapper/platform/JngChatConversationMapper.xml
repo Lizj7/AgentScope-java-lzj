@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hzbank.risk.newsagent.mapper.platform.JngChatConversationMapper">
+
+    <resultMap id="conversationResultMap" type="com.hzbank.risk.newsagent.entity.platform.JngChatConversationEntity" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="title" property="title"/>
+        <result column="model_name" property="modelName"/>
+        <result column="summary_through" property="summaryThrough"/>
+        <result column="active_request_id" property="activeRequestId"/>
+        <result column="active_since" property="activeSince"/>
+        <result column="created_at" property="createdAt"/>
+        <result column="updated_at" property="updatedAt"/>
+        <result column="summary_text" property="summaryText"/>
+        <result column="oper_no" property="operNo"/>
+        <result column="node_no" property="nodeNo"/>
+        <result column="read_status" property="readStatus"/>
+    </resultMap>
+
+    <select id="findConversation" resultMap="conversationResultMap">
+        SELECT * FROM jng_chat_conversation
+        WHERE id = #{id}
+        <if test="operNo != null and operNo != ''">
+            AND oper_no = #{operNo}
+        </if>
+        <if test="lock">FOR UPDATE</if>
+    </select>
+
+    <update id="reserveConversation">
+        UPDATE jng_chat_conversation
+        SET active_request_id = #{requestId},
+            active_since = #{activeSince},
+            model_name = #{modelName},
+            title = CASE WHEN title = '新对话' THEN #{title} ELSE title END,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = #{id}
+    </update>
+
+    <update id="invalidateSummary">
+        UPDATE jng_chat_conversation
+        SET summary_text = CASE WHEN summary_through &gt;= #{sequenceNo} THEN NULL ELSE summary_text END,
+            summary_through = CASE WHEN summary_through &gt;= #{sequenceNo} THEN 0 ELSE summary_through END,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = #{id}
+    </update>
+
+    <select id="findOperNoById" resultType="java.lang.String">
+        SELECT oper_no FROM jng_chat_conversation WHERE id = #{id}
+    </select>
+
+</mapper>

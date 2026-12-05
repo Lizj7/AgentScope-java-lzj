@@ -1,4 +1,10 @@
 const stageLabels = {
+  news_truth_verification: '舆情真实性校验',
+  event_analyze: '事件理解',
+  transmission: '传导分析',
+  final_report_packaging: '排查名单生成',
+  save_data: '任务状态回收',
+  final_report_and_save: '结果产出与落库',
   event_understanding: '事件理解',
   entity_resolution: '主体客户与关联企业定位',
   risk_propagation: '风险传导分析',
@@ -36,12 +42,14 @@ export function latestPublishedVersion(skill) {
     ?? null
 }
 export function formatTime(value) {
-  if (!value)
-    return '—'
-  const normalized = /(?:Z|[+-]\d\d:\d\d)$/.test(value) ? value : `${value}Z`
-  const date = new Date(normalized)
-  if (Number.isNaN(date.getTime()))
-    return value
+  if (!value) {
+  return '—'
+  }
+    const normalized = /(?:Z|[+-]\d\d:\d\d)$/.test(value) ? value : `${value}Z`
+    const date = new Date(normalized)
+    if (Number.isNaN(date.getTime())) {
+  return value
+}
   return new Intl.DateTimeFormat('zh-CN', {
     month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
     hour12: false, timeZone: 'Asia/Shanghai',
@@ -56,6 +64,9 @@ export function stageLabel(value) {
 export function relationLabel(value) {
   return relationLabels[value] ?? value
 }
+export function isLegacyMcpSnapshotError(value) {
+  return Boolean(value?.includes('Unsupported MCP placeholder {python}'))
+}
 export function workflowErrorText(value) {
   if (isLegacyMcpSnapshotError(value)) {
     return '该历史任务固定了旧版 Python MCP 配置，无法在 Java 运行时继续。请使用当前配置新建任务。'
@@ -65,22 +76,21 @@ export function workflowErrorText(value) {
     if (parsed.code === 'premature_completion') {
       return '工作流守卫阻止了提前结束。请检查当前阶段所需产物或人工审核是否已完成。'
     }
-    if (typeof parsed.detail === 'string')
-      return parsed.detail
-    if (typeof parsed.message === 'string')
-      return parsed.message
-  }
-  catch {
+    if (typeof parsed.detail === 'string') {
+return parsed.detail
+}
+    if (typeof parsed.message === 'string') {
+return parsed.message
+}
+  } catch {
     // Plain-text runtime errors are expected too.
   }
   return value
 }
-export function isLegacyMcpSnapshotError(value) {
-  return Boolean(value?.includes('Unsupported MCP placeholder {python}'))
-}
 export function latestStageResults(items) {
   const latest = new Map()
-  for (const item of items)
-    latest.set(item.stage_code, item)
-  return [...latest.values()].sort((left, right) => left.sequence_no - right.sequence_no)
+  for (const item of items) {
+    latest.set(item.stageCode, item)
+  }
+  return [...latest.values()].sort((left, right) => left.sequenceNo - right.sequenceNo)
 }

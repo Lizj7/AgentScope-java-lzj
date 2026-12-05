@@ -1,0 +1,37 @@
+// 颜色相关mixin
+@mixin color($color, $property: 'color') {
+  #{$property}: $color;
+}
+
+// 文本溢出省略号
+@mixin text-ellipsis($line: 1) {
+  @if $line == 1 {
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+  } @else {
+    display: -webkit-box;
+    -webkit-line-clamp: $line;
+    -webkit-box-orient: vertical;
+    text-overflow: ellipsis;
+    overflow: hidden;
+  }
+}
+
+// 清除浮动
+@mixin clearfix {
+  &::after {
+    content: "";
+    display: table;
+    clear: both;
+  }
+}
+
+// 媒体查询
+@mixin respond-to($breakpoint) {
+  @media screen and (max-width: $breakpoint) {
+    @content;
+  }
+}
+
+// 添加更多项目所需的mixin...

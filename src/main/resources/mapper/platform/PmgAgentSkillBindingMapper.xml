@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hzbank.risk.newsagent.mapper.platform.PmgAgentSkillBindingMapper">
+
+    <resultMap id="loadSkillBindingsResult" type="com.hzbank.risk.newsagent.mapper.platform.projection.AgentSkillBindingProjection" autoMapping="false">
+        <result column="agent_id" property="agentId"/>
+        <result column="id" property="id"/>
+        <result column="skill_id" property="skillId"/>
+        <result column="skill_version_id" property="skillVersionId"/>
+        <result column="enabled" property="enabled"/>
+        <result column="binding_role" property="bindingRole"/>
+        <result column="skill_type" property="skillType"/>
+        <result column="skill_name" property="skillName"/>
+        <result column="skill_display_name" property="skillDisplayName"/>
+        <result column="version_no" property="versionNo"/>
+    </resultMap>
+
+    <select id="loadSkillBindingsByAgentIds" resultMap="loadSkillBindingsResult">
+        SELECT binding.agent_id, binding.id, binding.skill_id, binding.skill_version_id,
+               binding.enabled, binding.binding_role, skill.skill_type,
+               skill.name AS skill_name, skill.display_name AS skill_display_name,
+               version.version_no
+        FROM pmg_agent_skill_binding binding
+        JOIN pmg_skill skill ON skill.id = binding.skill_id
+        JOIN pmg_skill_version version ON version.id = binding.skill_version_id
+        WHERE binding.agent_id IN
+        <foreach collection="agentIds" item="item" open="(" separator="," close=")">#{item}</foreach>
+        ORDER BY binding.agent_id, binding.binding_role DESC, skill.name
+    </select>
+
+    <select id="loadBoundSkillVersionIds" resultType="java.lang.String">
+        SELECT binding.skill_version_id
+        FROM pmg_agent_skill_binding binding
+        WHERE binding.agent_id = #{agentId} AND binding.enabled = TRUE
+        ORDER BY CASE binding.binding_role WHEN 'orchestrator' THEN 0 ELSE 1 END, binding.id
+    </select>
+
+    <select id="findBoundAgentNames" resultType="java.lang.String">
+        SELECT DISTINCT agent.name
+        FROM pmg_agent_skill_binding binding
+        JOIN pmg_agent agent ON agent.id = binding.agent_id
+        WHERE binding.skill_id = #{skillId}
+        <if test="versionId != null">AND binding.skill_version_id = #{versionId}</if>
+    </select>
+
+</mapper>

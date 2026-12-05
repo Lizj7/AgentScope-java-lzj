@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hzbank.risk.newsagent.mapper.platform.BsgNewsCustUpdownRelationMapper">
+
+    <resultMap id="findByCustNosResult"
+               type="com.hzbank.risk.newsagent.mapper.platform.projection.NewsCustUpdownRelationProjection"
+               autoMapping="false">
+        <id column="id" property="id"/>
+        <result column="cust_name" property="custName"/>
+        <result column="cust_no" property="custNo"/>
+        <result column="cust_type" property="custType"/>
+        <result column="related_company_name" property="relatedCompanyName"/>
+        <result column="related_company_cust_no" property="relatedCompanyCustNo"/>
+        <result column="relation_type" property="relationType"/>
+        <result column="ratio_type" property="ratioType"/>
+        <result column="ratio_value" property="ratioValue"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_time" property="updateTime"/>
+    </resultMap>
+
+    <!-- 按客户号列表批量查询上下游关系记录；IN 子句由 foreach 拼接，防注入。 -->
+    <select id="findByCustNos" resultMap="findByCustNosResult">
+        SELECT id,
+               cust_name,
+               cust_no,
+               cust_type,
+               related_company_name,
+               related_company_cust_no,
+               relation_type,
+               ratio_type,
+               ratio_value,
+               create_time,
+               update_time
+        FROM bsg_news_cust_updown_relation
+        WHERE cust_no IN
+        <foreach collection="custNos" item="c" open="(" close=")" separator=",">
+            #{c}
+        </foreach>
+        ORDER BY cust_no, relation_type, related_company_cust_no
+    </select>
+
+</mapper>

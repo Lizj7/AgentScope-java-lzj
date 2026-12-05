@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hzbank.risk.newsagent.mapper.platform.JngAgentMessageMapper">
+
+    <select id="findNextMessageSequence" resultType="java.lang.Integer">
+        SELECT COALESCE(MAX(sequence_no), 0) + 1
+        FROM jng_agent_message
+        WHERE session_id = #{sessionId}
+    </select>
+
+</mapper>

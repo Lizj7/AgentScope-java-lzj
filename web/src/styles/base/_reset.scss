@@ -1,0 +1,48 @@
+// 重置浏览器默认样式
+
+body {
+  height: 100%;
+  font-family:
+    PingFang SC,
+    Microsoft YaHei,
+    Arial,
+    sans-serif;
+}
+
+html {
+  height: 100%;
+  box-sizing: border-box;
+}
+
+* {
+  padding: 0;
+  margin: 0;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: inherit;
+}
+
+a:focus,
+a:active {
+  outline: none;
+}
+
+a,
+a:focus,
+a:hover {
+  cursor: pointer;
+  color: inherit;
+  text-decoration: none;
+}
+
+div:focus {
+  outline: none;
+}
+
+ul,
+li {
+  list-style: none;
+}

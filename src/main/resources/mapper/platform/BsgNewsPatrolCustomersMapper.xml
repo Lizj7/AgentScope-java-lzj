@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hzbank.risk.newsagent.mapper.platform.BsgNewsPatrolCustomersMapper">
+
+    <!-- 批量插入客户明细：单条 SQL 多 VALUES，id 自增不写入 -->
+    <insert id="batchInsert">
+        INSERT INTO bsg_news_patrol_customers (
+            uid, session_id, report_id, customer_code, customer_name,
+            customer_type, warning_date, industry_agg, node_name, team_name,
+            busi_type, used_amt, biz_line, guar_mode, conduction_type,
+            source_batch_no, created_time, updated_time
+        ) VALUES
+        <foreach collection="list" item="item" separator=",">
+            (
+                #{item.uid},
+                #{item.sessionId},
+                #{item.reportId},
+                #{item.customerCode},
+                #{item.customerName},
+                #{item.customerType},
+                #{item.warningDate},
+                #{item.industryAgg},
+                #{item.nodeName},
+                #{item.teamName},
+                #{item.busiType},
+                #{item.usedAmt},
+                #{item.bizLine},
+                #{item.guarMode},
+                #{item.conductionType},
+                #{item.sourceBatchNo},
+                #{item.createdTime},
+                #{item.updatedTime}
+            )
+        </foreach>
+    </insert>
+
+    <!-- 按 uid 查询客户明细中冗余存储的智能体会话ID（整批共用同一值，LIMIT 1 取任意一条） -->
+    <select id="findSessionIdByUid" resultType="java.lang.String">
+        SELECT session_id
+        FROM bsg_news_patrol_customers
+        WHERE uid = #{uid}
+          AND session_id IS NOT NULL
+        LIMIT 1
+    </select>
+
+    <!-- 按 uid 关联 jng_agent_session 取会话 title；排序与 listPatrolCustomerUids 一致，命中最早落库行对应的最早创建会话 -->
+    <select id="findAgentSessionTitleByUid" resultType="java.lang.String">
+        SELECT s.title
+        FROM bsg_news_patrol_customers c
+        JOIN jng_agent_session s ON s.id = c.session_id
+        WHERE c.uid = #{uid}
+          AND c.session_id IS NOT NULL
+        ORDER BY c.created_time ASC, s.created_at ASC
+        LIMIT 1
+    </select>
+
+</mapper>

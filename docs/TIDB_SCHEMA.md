@@ -22,9 +22,11 @@
 | pmg_skill_version | 不可变 SKILL 版本正文 |
 | pmg_skill_asset | SKILL 版本资源与对象存储引用 |
 | pmg_skill_mcp_requirement | SKILL 所需 MCP 与工具 |
-| jng_chat_conversation | 普通聊天、模型选择、历史摘要和生成租约 |
-| jng_chat_message | 聊天消息、幂等请求和分析任务关联 |
-| jng_agent_session | 会话状态和绑定/工作流快照 |
+| jng_chat_conversation | 多轮对话、模型选择、工作区生命周期与生成租约 |
+| jng_chat_message | 聊天消息、幂等请求和历史单任务引用 |
+| jng_chat_message_task | 主子架构下助手消息与 1~N 并发子任务的关联（V0013） |
+| jng_task_artifact | 任务受控归档产物索引表（PDF/过程归档/主智能体文档，V0013） |
+| jng_agent_session | 会话状态、多任务排队优先级、工作区模式与绑定/工作流快照（V0013 扩展） |
 | jng_agent_message | 会话消息 |
 | jng_agent_run | 单次执行与会话关联 |
 | jng_agent_run_event | 执行事件日志 |

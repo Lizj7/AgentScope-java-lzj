@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hzbank.risk.newsagent.mapper.platform.PmgSkillAssetMapper">
+
+    <resultMap id="loadLatestAssetsResult" type="com.hzbank.risk.newsagent.entity.platform.PmgSkillAssetEntity" autoMapping="false">
+        <result column="resource_type" property="resourceType"/>
+        <result column="relative_path" property="relativePath"/>
+        <result column="content" property="content"/>
+        <result column="media_type" property="mediaType"/>
+        <result column="size_bytes" property="sizeBytes"/>
+        <result column="checksum" property="checksum"/>
+        <result column="object_key" property="objectKey"/>
+    </resultMap>
+
+    <select id="loadLatestVersionAssets" resultMap="loadLatestAssetsResult">
+        SELECT resource_type, relative_path, content, media_type, size_bytes, checksum, object_key
+        FROM pmg_skill_asset
+        WHERE skill_version_id = (
+            SELECT id
+            FROM pmg_skill_version
+            WHERE skill_id = #{skillId} AND status &lt;&gt; 'deleted'
+            ORDER BY version_no DESC
+            LIMIT 1
+        )
+        ORDER BY relative_path
+    </select>
+
+</mapper>

@@ -1,11 +1,15 @@
 <script setup>
-import { computed } from 'vue'
+import { ref, computed, onMounted } from 'vue';
 import MarkdownContent from '../common/MarkdownContent.vue'
 import UiIcon from '../common/UiIcon.vue'
-import { resultText as text, taskReport, taskScreeningSource } from '../../utils/task-results'
-import { isSimulatedPayload } from '../../utils/review'
+import { resultText as text, taskReport, taskScreeningSource, taskScreeningGetId } from '@/utils/task-results'
+import { agentListReports as listReport } from "@/apis/agent";
+import { isSimulatedPayload } from '@/utils/review'
 const props = defineProps({ task: { type: Object, required: true }, mode: { type: String, required: true } })
 const report = computed(() => taskReport(props.task))
+const reportData = ref('');
+const isLoading = ref(false);
+const listSourceId = computed(() => taskScreeningGetId(props.task));
 const listSource = computed(() => taskScreeningSource(props.task))
 const risk = row => {
   const value = text(row, ['risk_level', 'risk_grade', 'level', 'rating'])
@@ -14,11 +18,35 @@ const risk = row => {
 const lines = value => Array.isArray(value) ? value.filter(item => typeof item === 'string') : typeof value === 'string' ? [value] : []
 const simulated = computed(() => isSimulatedPayload(listSource.value?.stage.data_json ?? {}))
 const assessmentDate = row => text(row, ['warning_date', 'assessment_date']) || text(listSource.value?.stage.data_json ?? {}, ['as_of_date', 'primary_date']) || '未提供'
+
+const fetchReportList = async () => {
+    const uid = listSourceId.value;
+    if (!uid) {
+        console.warn('任务 ID 不存在');
+        return;
+    }
+
+    isLoading.value = true;
+    
+    try {
+        const res = await listReport({uid});
+        const rawList = res.result || [];
+        reportData.value = rawList[0]?.reportMarkdown;
+    } catch (error) {
+        console.error('获取报告失败:', error);
+    } finally {
+        isLoading.value = false;
+    }
+};
+
+onMounted(async () => {
+  fetchReportList()
+})
 </script>
 
 <template>
   <section v-if="mode === 'report'" class="task-report-view" aria-label="分析报告">
-    <MarkdownContent v-if="report" :content="report" />
+    <MarkdownContent v-if="reportData" :content="reportData" />
     <div v-else class="empty"><UiIcon name="report" /><p>分析报告尚未生成，完成后将在这里展示。</p></div>
   </section>
   <section v-else class="task-screening-view" aria-label="排查名单">

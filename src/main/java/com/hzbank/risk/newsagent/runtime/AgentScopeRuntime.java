@@ -1,0 +1,975 @@
+package com.hzbank.risk.newsagent.runtime;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hzbank.risk.newsagent.common.platform.constant.ErrorMessages;
+import com.hzbank.risk.newsagent.common.platform.constant.MessageRoles;
+import com.hzbank.risk.newsagent.common.platform.constant.RecordStatus;
+import com.hzbank.risk.newsagent.common.platform.constant.RuntimeLimits;
+import com.hzbank.risk.newsagent.common.platform.constant.SkillTypes;
+import com.hzbank.risk.newsagent.config.platform.OpenAIModelFactory;
+import com.hzbank.risk.newsagent.config.platform.PlatformProperties;
+import com.hzbank.risk.newsagent.config.platform.SandboxProperties;
+import com.hzbank.risk.newsagent.repository.platform.RuntimeConfigurationRepository;
+import com.hzbank.risk.newsagent.runtime.McpClientFactory.ConnectedMcps;
+import com.hzbank.risk.newsagent.runtime.RuntimeModels.AgentDefinition;
+import com.hzbank.risk.newsagent.runtime.RuntimeModels.PendingInteraction;
+import com.hzbank.risk.newsagent.runtime.RuntimeModels.PlatformEvent;
+import com.hzbank.risk.newsagent.runtime.RuntimeModels.RuntimeCheckpoint;
+import com.hzbank.risk.newsagent.runtime.RuntimeModels.RuntimeResult;
+import com.hzbank.risk.newsagent.runtime.RuntimeModels.SkillPackage;
+import com.hzbank.risk.newsagent.service.platform.RuntimeJournalService;
+import com.hzbank.risk.newsagent.service.sandbox.opensandbox.OpenSandboxFilesystemSpec;
+import com.hzbank.risk.newsagent.workflow.platform.WorkflowGuard;
+import com.hzbank.risk.newsagent.workflow.platform.WorkflowManifestValidator;
+import com.hzbank.risk.newsagent.workflow.platform.WorkflowState;
+
+import io.agentscope.core.agent.RuntimeContext;
+import io.agentscope.core.event.AgentEvent;
+import io.agentscope.core.event.AgentResultEvent;
+import io.agentscope.core.event.ExceedMaxItersEvent;
+import io.agentscope.core.event.RequireExternalExecutionEvent;
+import io.agentscope.core.event.TextBlockDeltaEvent;
+import io.agentscope.core.event.ToolCallDeltaEvent;
+import io.agentscope.core.event.ToolCallStartEvent;
+import io.agentscope.core.event.ToolResultDataDeltaEvent;
+import io.agentscope.core.event.ToolResultEndEvent;
+import io.agentscope.core.event.ToolResultTextDeltaEvent;
+import io.agentscope.core.message.GenerateReason;
+import io.agentscope.core.message.Msg;
+import io.agentscope.core.message.MsgRole;
+import io.agentscope.core.message.TextBlock;
+import io.agentscope.core.message.ToolResultBlock;
+import io.agentscope.core.message.ToolResultState;
+import io.agentscope.core.message.ToolUseBlock;
+import io.agentscope.core.permission.PermissionBehavior;
+import io.agentscope.core.permission.PermissionContextState;
+import io.agentscope.core.permission.PermissionRule;
+import io.agentscope.core.state.AgentState;
+import io.agentscope.core.tool.Toolkit;
+import io.agentscope.extensions.model.openai.OpenAIChatModel;
+import io.agentscope.extensions.model.openai.exception.OpenAIException;
+import io.agentscope.harness.agent.HarnessAgent;
+
+import io.agentscope.harness.agent.IsolationScope;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+
+import reactor.core.publisher.Flux;
+import reactor.util.retry.Retry;
+
+import java.io.IOException;
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+
+/** AgentScope 智能体执行运行时，负责装配模型、SKILL、MCP 工具与沙箱并驱动事件流执行。 */
+@Component
+@lombok.RequiredArgsConstructor
+public class AgentScopeRuntime {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(AgentScopeRuntime.class);
+
+    private static final int MAX_GUARD_CONTINUATIONS = 2;
+
+    /** SSE 流瞬时断连最大重试次数。 */
+    private static final int STREAM_MAX_RETRIES = 5;
+
+    /** 首次重试等待秒数。 */
+    private static final long STREAM_RETRY_INITIAL_DELAY_SECONDS = 3L;
+
+    /** 重试退避上限秒数。 */
+    private static final long STREAM_RETRY_MAX_DELAY_SECONDS = 15L;
+
+    /** 沙箱开启时需要保留的内置文件/命令执行工具名集合。 */
+    private static final java.util.Set<String> SANDBOX_BUILTIN_TOOLS =
+            java.util.Set.of("execute", "read_file", "write_file", "list_directory");
+
+    private final PlatformProperties properties;
+
+    private final SandboxProperties sandboxProperties;
+
+    private final RuntimeConfigurationRepository configurationRepository;
+
+    private final SkillPackageMaterializer skillMaterializer;
+
+    private final SessionPinnedSkillRepository skillRepository;
+
+    private final McpClientFactory mcpClientFactory;
+
+    private final RuntimeStateCodec stateCodec;
+
+    private final RuntimeJournalService journalService;
+
+    private final HumanInteractionContractService humanInteractionContracts;
+
+    private final ObjectMapper objectMapper;
+
+    /**
+     * 会话执行协调器：registeringExecute 开始时读取 sessionId → conversationId 映射，注入 MCP
+     * 请求头。coordinator 构造依赖本类，故此处用 @Lazy 字段注入打破初始化顺序约束（运行期才访问）。
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    @org.springframework.context.annotation.Lazy
+    private SessionExecutionCoordinator executionCoordinator;
+
+    /**
+     * 执行一次 agent run，是整个智能体执行流程的核心入口。
+     *
+     * <p>【异步执行体 | 由 SessionExecutionCoordinator 经 agentRuntimeExecutor 线程池调度】
+     * 调用时机：在 {@link SessionExecutionCoordinator#submitCheckpointAsync} 中被异步线程池调度，
+     * 在事务提交后的独立线程中运行。完整的执行链路为：
+     * <pre>
+     * SessionExecutionCoordinator.submitCheckpointAsync(checkpoint)
+     *   └─ executor.execute(() → runCheckpointExecution(checkpoint))
+     *        └─ this.registeringExecute(checkpoint, onAgentReady)
+     *             ├─ ① 反序列化 Agent 定义与工作流
+     *             ├─ ② 构建 AgentScope RuntimeContext
+     *             ├─ ③ 连接 MCP 工具服务器
+     *             ├─ ④ 构建 HarnessAgent
+     *             ├─ ⑤ 回调 onAgentReady → 注册到协调器槽位（使 stop 可调用 agent.interrupt）
+     *             ├─ ⑥ 执行主轮次 agent.stream(initialMessages)
+     *             ├─ ⑦ 若主轮次结束但工作流未达终态 → 最多重试 2 次 continuation
+     *             └─ ⑧ 根据最终状态返回 RuntimeResult (SUCCEEDED/FAILED/STOPPED/WAITING_HUMAN)
+     * </pre>
+     *
+     * <p>用户中断由 SDK 的 {@code InterruptControl} 机制驱动（见 {@link HarnessAgent#interrupt}），
+     * 在 reasoning/acting 迭代边界与每个模型流 chunk 处检查。触发后 SDK 走 {@code handleInterrupt}
+     * 恢复流程并以 {@code GenerateReason.INTERRUPTED} 标记最终消息返回，流正常结束而非抛异常，
+     * 本方法通过识别该标记按"已停止"处理（{@link RecordStatus#STOPPED}），
+     * 不覆盖 {@code journalService.stopSession} 已在 DB 中标记的终态。
+     *
+     * <p>HarnessAgent 构建完成后立即通过 {@code onAgentReady} 回调注册到协调器，
+     * 供后续 {@code SessionExecutionCoordinator.stop()} 调用 {@code agent.interrupt()} 触发 SDK 中断。
+     *
+     * @param checkpoint  运行时检查点，包含 sessionId/agentId/inputText/workflowSpec/workflowState 等
+     * @param onAgentReady agent 就绪回调，参数为已构建完成、生命周期由本方法 try-with-resources 管理的 agent
+     * @return 执行结果，包含终态、输出文本、序列化后的 agent state、工作流状态、待人工交互项等
+     */
+    public RuntimeResult registeringExecute(
+            RuntimeCheckpoint checkpoint, Consumer<HarnessAgent> onAgentReady) {
+        // === 0. 设置 LLM 请求头会话上下文（x-session-id = taskSessionId） ===
+        com.hzbank.risk.newsagent.util.LlmSessionContext.set(checkpoint.sessionId());
+        try {
+            return doRegisteringExecute(checkpoint, onAgentReady);
+        } finally {
+            com.hzbank.risk.newsagent.util.LlmSessionContext.clear();
+        }
+    }
+
+    /** 在已绑定 LLM 会话上下文的前提下执行单个智能体检查点。 */
+    private RuntimeResult doRegisteringExecute(
+            RuntimeCheckpoint checkpoint, Consumer<HarnessAgent> onAgentReady) {
+        // === 1. 前置校验 ===
+        if (!properties.isModelConfigured()) {
+            throw new IllegalStateException(
+                    ErrorMessages.LLM_API_KEY_OR_LEGACY_DEEPSEEK_API_KEY_IS_NOT_CONFIGURED);
+        }
+
+        // === 2. 加载 Agent 定义与技能物料 ===
+        AgentDefinition definition =
+                configurationRepository.findPinnedAgent(
+                        checkpoint.agentId(), checkpoint.bindingSnapshot());
+        // 预先将技能文件落盘，供 AgentScope SDK 按路径读取；operNo 透传自 checkpoint（jng_agent_session.oper_no），
+        // 拼在 conversation 段之前实现操作员级隔离
+        skillMaterializer.materializeRun(
+                checkpoint.conversationId(), checkpoint.sessionId(), checkpoint.operNo(), definition.skills());
+
+        // === 3. 反序列化工作流定义与状态 ===
+        WorkflowManifestValidator.WorkflowSpec workflowSpec =
+                deserializeNullableJson(checkpoint.workflowSpec(), WorkflowManifestValidator.WorkflowSpec.class);
+        WorkflowGuard guard = null;
+        if (workflowSpec != null) {
+            // 受控模式：spec 非空则 state 必非空（创建期成对落库）；防御性判空兜底
+            WorkflowState workflowState =
+                    deserializeNullableJson(checkpoint.workflowState(), WorkflowState.class);
+            guard = new WorkflowGuard(workflowSpec, workflowState);
+        }
+        // === 4. 构建/恢复 AgentState ===
+        // 首次运行时为全新 state；恢复运行（如重试、中断恢复）时从 checkpoint 解码
+        AgentState agentState = stateCodec.decode(checkpoint.agentState(), checkpoint.sessionId());
+        if (agentState == null) {
+            agentState =
+                    AgentState.builder()
+                            .userId("platform")
+                            .sessionId(checkpoint.sessionId())
+                            .build();
+        }
+
+        // === 5. 构建 RuntimeContext（AgentScope SDK 运行时上下文） ===
+        // 注入自定义的 RuntimeExecutionContext，供平台工具（UpdateStageTool 等）访问执行元数据
+        RuntimeContext runtimeContext =
+                RuntimeContext.builder()
+                        .userId("platform")
+                        .sessionId(checkpoint.sessionId())
+                        .agentState(agentState)
+                        .put(
+                                RuntimeExecutionContext.class,
+                                new RuntimeExecutionContext(
+                                        checkpoint.sessionId(),
+                                        checkpoint.runId(),
+                                        guard,
+                                        stateCodec,
+                                        journalService,
+                                        objectMapper,
+                                        checkpoint.agentState()))
+                        .build();
+
+        // === 6. 注册平台内置工具 ===
+        Toolkit toolkit = buildRuntimeToolkit();
+
+        // === 7. 获取对话归属关系 ===
+        // run 开始时取一次对话归属（final），供 MCP client per-request customizer 闭包捕获；
+        // 直连 /sessions 与 debug run 无绑定，返回 null，留痕中 conversation_id 为空属正常。
+        final String conversationId = executionCoordinator.findBoundConversationId(checkpoint.sessionId());
+        // === 8. 连接 MCP 服务器 + 构建 HarnessAgent ===
+        // try-with-resources 确保 MCP 连接和 agent 在结束后自动关闭
+        try (ConnectedMcps ignored =
+                        mcpClientFactory.connect(
+                                definition.mcps(),
+                                toolkit,
+                                conversationId,
+                                checkpoint.sessionId(),
+                                checkpoint.runId());
+                HarnessAgent agent =
+                        buildAgent(
+                                definition,
+                                workflowSpec,
+                                toolkit,
+                                checkpoint.sessionId(),
+                                checkpoint.runId())) {
+
+            // === 9. agent 就绪回调 ===
+            // agent 构建完成即注册到协调器，使 stop() 可通过 agent.interrupt() 触发 SDK 中断；
+            // agent 生命周期由本 try-with-resources 管理，执行结束后自动关闭。
+            onAgentReady.accept(agent);
+
+            // === 10. 主轮次执行 ===
+            // 首次消息：新 run 为 user 消息，恢复 run 为 tool_result 消息
+            List<PlatformEvent> events = new ArrayList<>();
+            TurnOutcome outcome = streamAgentTurn(agent, buildInitialMessages(checkpoint), runtimeContext, events);
+
+            // === 11. WorkflowGuard 自动延续 ===
+            // 主轮次结束后检查工作流是否已达终态；若未达终态且未等待人工输入，最多自动延续 2 次
+            // 让 agent 继续执行剩余阶段（如 data_gaps → report_generation）
+            int continuation = 0;
+            // 自由模式（guard==null）不进入 continuation 循环：无阶段流转、无工具门控
+            while (guard != null
+                    && outcome.pending() == null
+                    && !guard.canFinish()
+                    && continuation < MAX_GUARD_CONTINUATIONS) {
+                continuation++;
+                Map<String, Object> payload = new LinkedHashMap<>();
+                payload.put("attempt", continuation);
+                payload.put("error", guard.completionError());
+                events.add(new PlatformEvent("WORKFLOW_GUARD_CONTINUATION", payload));
+                outcome =
+                        streamAgentTurn(
+                                agent,
+                                List.of(
+                                        Msg.builder()
+                                                .role(MsgRole.USER)
+                                                .name("workflow_guard")
+                                                .textContent(
+                                                        buildContinuationPrompt(
+                                                                guard,
+                                                                runtimeContext.getAgentState()))
+                                                .build()),
+                                runtimeContext,
+                                events);
+            }
+
+            // === 12. 根据执行结果组装 RuntimeResult ===
+            AgentState finalState = runtimeContext.getAgentState();
+
+            // 12a. 用户中断：SDK 的 handleInterrupt 在 reconcile 悬挂 tool_use 后持久化状态并返回恢复消息
+            // （GenerateReason.INTERRUPTED），流正常结束而非抛异常。此处识别该标记，按"已停止"处理：
+            // DB 终态已由 stopSession 事务标记，直接返回，不再走 finish/fail 落库（避免覆盖 STOPPED）。
+            if (outcome.interrupted()) {
+                LOGGER.info(
+                        "[STOP] session {} 已被 agent.interrupt() 中断，agent 已恢复状态并终止",
+                        checkpoint.sessionId());
+                return new RuntimeResult(
+                        RecordStatus.STOPPED,
+                        outcome.output(),
+                        stateCodec.encode(finalState, checkpoint.agentState()),
+                        guard != null ? objectMapper.valueToTree(guard.state()) : objectMapper.nullNode(),
+                        guard != null ? guard.state().getCurrentStage() : null,
+                        null,
+                        null,
+                        List.copyOf(events));
+            }
+
+            // 12b. 等待人工交互：agent 调用了 request_human_input 工具，需外部确认后继续
+            if (outcome.pending() != null) {
+                return new RuntimeResult(
+                        RecordStatus.WAITING_HUMAN,
+                        null,
+                        stateCodec.encode(finalState, checkpoint.agentState()),
+                        guard != null ? objectMapper.valueToTree(guard.state()) : objectMapper.nullNode(),
+                        guard != null ? guard.state().getCurrentStage() : null,
+                        outcome.pending(),
+                        null,
+                        List.copyOf(events));
+            }
+            // 仅受控模式才可能因未达 terminal 而 FAILED；自由模式直接 SUCCEEDED
+            // 12c. 工作流未达终态但 continuation 次数已用完 → 失败
+            if (guard != null && !guard.canFinish()) {
+                Map<String, Object> error = new LinkedHashMap<>(guard.completionError());
+                error.put("continuation_attempts", continuation);
+                error.put("unmet_requirements", guard.unmetCurrentRequirements(finalState));
+                return new RuntimeResult(
+                        RecordStatus.FAILED,
+                        null,
+                        stateCodec.encode(finalState, checkpoint.agentState()),
+                        objectMapper.valueToTree(guard.state()),
+                        guard.state().getCurrentStage(),
+                        null,
+                        toJsonString(error),
+                        List.copyOf(events));
+            }
+
+            // 12d. 正常完成
+            JsonNode workflowStateJson =
+                    guard != null ? objectMapper.valueToTree(guard.state()) : objectMapper.nullNode();
+            String currentStage = guard != null ? guard.state().getCurrentStage() : null;
+            return new RuntimeResult(
+                    RecordStatus.SUCCEEDED,
+                    outcome.output(),
+                    stateCodec.encode(finalState, checkpoint.agentState()),
+                    workflowStateJson,
+                    currentStage,
+                    null,
+                    null,
+                    List.copyOf(events));
+        }
+        // try-with-resources 自动关闭：ConnectedMcps 断开 MCP 连接，HarnessAgent 释放 SDK 资源
+    }
+
+    /** 同步执行一次调试运行（跳过工作流与持久化检查点）。 */
+    public String executeDebug(AgentDefinition definition, String runId, String prompt) {
+        if (!properties.isModelConfigured()) {
+            throw new IllegalStateException(
+                    ErrorMessages.LLM_API_KEY_OR_LEGACY_DEEPSEEK_API_KEY_IS_NOT_CONFIGURED);
+        }
+        Toolkit toolkit = new Toolkit();
+        toolkit.registerAgentTool(new RuntimeInfoTool());
+        RuntimeContext context =
+                RuntimeContext.builder()
+                        .userId("platform")
+                        .sessionId("debug-" + runId)
+                        .agentState(
+                                AgentState.builder()
+                                        .userId("platform")
+                                        .sessionId("debug-" + runId)
+                                        .build())
+                        .build();
+        // debug run 无真实对话/任务会话：conversationId 传 null，sessionId 用 "debug-"+runId 占位，
+        // 便于留痕表中区分 debug 流量。
+        try (ConnectedMcps ignored =
+                        mcpClientFactory.connect(
+                                definition.mcps(), toolkit, null, "debug-" + runId, runId);
+                HarnessAgent agent = buildDebugAgent(definition, toolkit)) {
+            List<AgentEvent> events = agent.streamEvents(prompt, context).collectList().block();
+            String output = null;
+            for (AgentEvent event : events == null ? List.<AgentEvent>of() : events) {
+                if (event instanceof RequireExternalExecutionEvent) {
+                    throw new IllegalStateException(
+                            "Debug run paused for human input; use the session API");
+                }
+                if (event instanceof AgentResultEvent result) {
+                    output = result.getResult().getTextContent();
+                }
+            }
+            return output == null ? "" : output;
+        }
+    }
+
+    /** 构建平台内置运行时工具集。 */
+    private Toolkit buildRuntimeToolkit() {
+        Toolkit toolkit = new Toolkit();
+        toolkit.registerAgentTool(new UpdateStageTool());
+        toolkit.registerAgentTool(new PublishStageResultTool());
+        toolkit.registerAgentTool(new RequestHumanInputTool());
+        toolkit.registerAgentTool(new LoadPinnedSkillTool(skillRepository));
+        // 环境时钟：事件理解等 agent 在涉及时效判断时自主调用，避免模型猜测日期。
+        toolkit.registerAgentTool(new GetCurrentTimeTool());
+        return toolkit;
+    }
+
+    /** 装配标准会话使用的 HarnessAgent，并按工具白名单裁剪未审批内置工具。 */
+    private HarnessAgent buildAgent(
+            AgentDefinition definition,
+            WorkflowManifestValidator.WorkflowSpec spec,
+            Toolkit toolkit,
+            String sessionId,
+            String runId) {
+        // 自由模式移除 workflow 专属工具：guard 为 null 时这些工具必然 NPE，
+        // 裁剪后模型无法误调，避免无效重试。buildRuntimeToolkit() 每次新建实例，remove 不影响其它会话。
+        if (spec == null) {
+            toolkit.removeTool("UpdateStage");
+            toolkit.removeTool("PublishStageResult");
+            toolkit.removeTool("RequestHumanInput");
+        }
+        Set<String> allowedTools = new LinkedHashSet<>(toolkit.getToolNames());
+        HarnessAgent.Builder builder =
+                HarnessAgent.builder()
+                        .agentId(definition.id())
+                        .name(definition.name())
+                        .sysPrompt(buildSystemPrompt(definition, spec, sessionId, runId))
+                        .model(buildChatModel(definition))
+                        .toolkit(toolkit)
+                        .permissionContext(buildWorkflowPermissionContext())
+                        .maxIters(definition.maxIterations())
+                        .enablePendingToolRecovery(false)
+                        .disableDynamicSkills()
+                        .disableDefaultWorkspaceSkills()
+                        .disableMemoryTools()
+                        .disableMemoryHooks()
+                        .disableTranscript()
+                        .disableSessionPersistence()
+                        .disableWorkspaceContext()
+                        .disableAtPathExpansion()
+                        .disableSubagents()
+                        .disableDynamicSubagents()
+                        .disableToolsConfig()
+                        .disableCompaction()
+                        .disableToolResultEviction();
+        if (sandboxProperties.isEnabled()) {
+            builder.filesystem(buildSandboxFilesystemSpec());
+        } else {
+            builder.disableFilesystemTools().disableShellTool();
+        }
+        HarnessAgent agent = builder.build();
+        
+        // 调试日志：打印工具列表
+        if (LOGGER.isInfoEnabled()) {
+            LOGGER.info("HarnessAgent 构建完成，可用工具：{}", agent.getToolkit().getToolNames());
+        }
+        
+        removeUnapprovedHarnessTools(agent, allowedTools);
+        
+        // 调试日志：打印过滤后的工具列表
+        if (LOGGER.isInfoEnabled()) {
+            LOGGER.info("过滤后可用工具：{}", agent.getToolkit().getToolNames());
+        }
+        
+        return agent;
+    }
+
+    /**
+     * 构建工作流权限上下文，按配置项 {@code platform.runtime-auto-allow-tools} 放行受控写工具，
+     * 避免在运行时代码中硬编码具体业务工具名。
+     */
+    private PermissionContextState buildWorkflowPermissionContext() {
+        PermissionContextState.Builder builder = PermissionContextState.builder();
+        List<String> autoAllowTools = properties.getRuntimeAutoAllowTools();
+        if (autoAllowTools != null) {
+            for (String toolName : autoAllowTools) {
+                if (toolName != null && !toolName.isBlank()) {
+                    String trimmed = toolName.trim();
+                    builder.addAllowRule(
+                            trimmed,
+                            new PermissionRule(
+                                    trimmed,
+                                    null,
+                                    PermissionBehavior.ALLOW,
+                                    "workflow-guard"));
+                }
+            }
+        }
+        return builder.build();
+    }
+
+    /** 装配调试运行使用的 HarnessAgent。 */
+    private HarnessAgent buildDebugAgent(AgentDefinition definition, Toolkit toolkit) {
+        Set<String> allowedTools = new LinkedHashSet<>(toolkit.getToolNames());
+        HarnessAgent.Builder builder =
+                HarnessAgent.builder()
+                        .agentId(definition.id() + "-debug")
+                        .name(definition.name())
+                        .sysPrompt(
+                                definition.systemPrompt()
+                                        + "\n"
+                                        + "This is a debug run. Use GetRuntimeInfo when runtime"
+                                        + " metadata is needed.")
+                        .model(buildChatModel(definition))
+                        .toolkit(toolkit)
+                        .maxIters(definition.maxIterations())
+                        .enablePendingToolRecovery(false)
+                        .disableDynamicSkills()
+                        .disableDefaultWorkspaceSkills()
+                        .disableMemoryTools()
+                        .disableMemoryHooks()
+                        .disableTranscript()
+                        .disableSessionPersistence()
+                        .disableWorkspaceContext()
+                        .disableAtPathExpansion()
+                        .disableSubagents()
+                        .disableDynamicSubagents()
+                        .disableToolsConfig()
+                        .disableCompaction()
+                        .disableToolResultEviction();
+        if (sandboxProperties.isEnabled()) {
+            builder.filesystem(buildSandboxFilesystemSpec());
+        } else {
+            builder.disableFilesystemTools().disableShellTool();
+        }
+        HarnessAgent agent = builder.build();
+        removeUnapprovedHarnessTools(agent, allowedTools);
+        return agent;
+    }
+
+    /** 根据 SandboxProperties 构建 OpenSandbox 文件系统规格。 */
+    private OpenSandboxFilesystemSpec buildSandboxFilesystemSpec() {
+        if (LOGGER.isDebugEnabled()) {
+            LOGGER.debug(
+                    "OpenSandbox 配置: enabled={}, domain={}, image={}, apiKeyConfigured={}",
+                    sandboxProperties.isEnabled(),
+                    sandboxProperties.getDomain(),
+                    sandboxProperties.getImage(),
+                    sandboxProperties.getApiKey() != null && !sandboxProperties.getApiKey().isBlank());
+        }
+        
+        OpenSandboxFilesystemSpec spec = new OpenSandboxFilesystemSpec();
+        spec.getOptions().setDomain(sandboxProperties.getDomain());
+        spec.getOptions().setProtocol(sandboxProperties.getProtocol());
+        spec.getOptions().setWorkspaceRoot(sandboxProperties.getWorkspaceRoot());
+        if (sandboxProperties.getImage() != null && !sandboxProperties.getImage().isBlank()) {
+            spec.getOptions().setImage(sandboxProperties.getImage());
+        }
+        if (sandboxProperties.getApiKey() != null && !sandboxProperties.getApiKey().isBlank()) {
+            spec.getOptions().setApiKey(sandboxProperties.getApiKey());
+        }
+        spec.getOptions().setUseServerProxy(sandboxProperties.isUseServerProxy());
+        spec.getOptions().setExtensions(sandboxProperties.getExtensions());
+        spec.setIsolationScope(IsolationScope.SESSION);
+        return spec;
+    }
+
+    /** 移除未经审批的 Harness 内置工具（开启沙箱时保留受控文件与命令工具）。 */
+    private void removeUnapprovedHarnessTools(HarnessAgent agent, Set<String> allowedTools) {
+        if (sandboxProperties.isEnabled()) {
+            allowedTools = new LinkedHashSet<>(allowedTools);
+            allowedTools.addAll(SANDBOX_BUILTIN_TOOLS);
+        }
+
+        Set<String> finalAllowedTools = allowedTools;
+        List<String> unapproved =
+                agent.getToolkit().getToolNames().stream()
+                        .filter(name -> !finalAllowedTools.contains(name))
+                        .toList();
+        unapproved.forEach(agent.getToolkit()::removeTool);
+    }
+
+    /** 根据智能体定义构造 OpenAI 兼容聊天模型实例，并从 ThreadLocal 透传 x-session-id。 */
+    private OpenAIChatModel buildChatModel(AgentDefinition definition) {
+        return OpenAIModelFactory.create(
+                properties, definition.modelName(), definition.temperature(), true,
+                com.hzbank.risk.newsagent.util.LlmSessionContext.get());
+    }
+
+    /** 根据检查点构造首轮发送给模型的输入消息（新任务为用户消息，人工恢复为工具结果消息）。 */
+    private List<Msg> buildInitialMessages(RuntimeCheckpoint checkpoint) {
+        if (checkpoint.externalResult() == null) {
+            return List.of(
+                    Msg.builder()
+                            .role(MsgRole.USER)
+                            .name(MessageRoles.USER)
+                            .textContent(checkpoint.inputText())
+                            .build());
+        }
+        ToolResultBlock result =
+                ToolResultBlock.builder()
+                        .id(checkpoint.externalResult().toolCallId())
+                        .name(checkpoint.externalResult().toolName())
+                        .output(
+                                TextBlock.builder()
+                                        .text(checkpoint.externalResult().response().toString())
+                                        .build())
+                        .state(ToolResultState.SUCCESS)
+                        .build();
+        return List.of(Msg.builder().role(MsgRole.TOOL).content(result).build());
+    }
+
+    /**
+     * 消费一轮 AgentScope 流式事件并汇总输出、待人工交互项及中断状态。
+     *
+     * <p>对上游 LLM 网关的瞬时网络断连（SSE 流中途 EOF / connection reset）做有限重试， 避免单次网络抖动导致整个 run 失败。仅当流的第一个事件之前发生错误时才重试； 若已产出部分事件后断连，则直接抛出以免重复副作用。
+     *
+     * <p>用户中断由 SDK 内部驱动（{@code InterruptControl}），触发后 SDK 走 {@code handleInterrupt}
+     * 恢复流程并以 {@link io.agentscope.core.message.GenerateReason#INTERRUPTED} 标记最终消息返回，
+     * 流正常结束而非抛异常，故此处通过该标记识别"被停止"。
+     */
+    private TurnOutcome streamAgentTurn(
+            HarnessAgent agent,
+            List<Msg> messages,
+            RuntimeContext context,
+            List<PlatformEvent> events) {
+        RuntimeExecutionContext execution = context.get(RuntimeExecutionContext.class);
+        String sessionId = execution.sessionId();
+        String runId = execution.runId();
+        AtomicBoolean started = new AtomicBoolean(false);
+        List<AgentEvent> sdkEvents =
+                journalEvents(
+                                agent.streamEvents(messages, context),
+                                sessionId,
+                                runId)
+                        .doOnNext(unused -> started.set(true))
+                        // 排除 InterruptedException：stop 触发的中断不是瞬时网络错误，不可重试
+                        // （SDK 正常路径下中断经 handleInterrupt 转为成功完成，此分支仅作防御兜底）。
+                        .retryWhen(
+                                Retry.backoff(STREAM_MAX_RETRIES, Duration.ofSeconds(STREAM_RETRY_INITIAL_DELAY_SECONDS))
+                                        .maxBackoff(Duration.ofSeconds(STREAM_RETRY_MAX_DELAY_SECONDS))
+                                        .filter(throwable -> !started.get()
+                                                && !(throwable instanceof InterruptedException)
+                                                && isTransientNetworkError(throwable))
+                                        .doBeforeRetry(
+                                                retrySignal ->
+                                                        LOGGER.warn(
+                                                                "Retrying model stream after transient network error for session {} and run {}, attempt {}",
+                                                                sessionId,
+                                                                runId,
+                                                                retrySignal.totalRetries() + 1)))
+                        .collectList()
+                        .block();
+        String output = null;
+        PendingInteraction pending = null;
+        boolean interrupted = false;
+        boolean sawToolCallStart = false;
+        int modelCalls = 0;
+        ExceedMaxItersEvent maxItersExceeded = null;
+        for (AgentEvent event : sdkEvents == null ? List.<AgentEvent>of() : sdkEvents) {
+            if (event.getType().name().equals("MODEL_CALL_START")) {
+                modelCalls++;
+            } else if (event instanceof AgentResultEvent resultEvent) {
+                output = resultEvent.getResult().getTextContent();
+                // SDK 在用户中断时以 GenerateReason.INTERRUPTED 返回恢复消息，据此识别"已停止"
+                if (resultEvent.getResult().getGenerateReason()
+                        == GenerateReason.INTERRUPTED) {
+                    interrupted = true;
+                }
+            } else if (event instanceof ToolCallStartEvent) {
+                sawToolCallStart = true;
+            } else if (event instanceof ExceedMaxItersEvent exceeded) {
+                maxItersExceeded = exceeded;
+            } else if (event instanceof RequireExternalExecutionEvent requireEvent
+                    && !requireEvent.getToolCalls().isEmpty()) {
+                ToolUseBlock call = requireEvent.getToolCalls().get(0);
+                pending =
+                        new PendingInteraction(
+                                requireEvent.getReplyId(),
+                                call.getId(),
+                                call.getName(),
+                                humanInteractionContracts.normalizeForPersistence(
+                                        new LinkedHashMap<>(call.getInput())));
+            }
+        }
+        // 轮次以工具调用结束、却没有最终文本回复、也不是等待人工输入：说明模型生成了 tool-call
+        // 但本轮迭代预算已耗尽，框架未派发该工具（典型场景：终端落库工具被静默丢弃）。
+        // 此处显式记录 ERROR 并落到审计事件，避免再次无声丢失落库调用。
+        if (sawToolCallStart && output == null && pending == null) {
+            Map<String, Object> truncation = new LinkedHashMap<>();
+            truncation.put(
+                    "reason",
+                    maxItersExceeded != null
+                            ? "max_iterations_exhausted"
+                            : "tool_call_turn_without_final_reply");
+            truncation.put("model_calls_in_turn", modelCalls);
+            if (maxItersExceeded != null) {
+                truncation.put("max_iters", maxItersExceeded.getMaxIters());
+                truncation.put("current_iter", maxItersExceeded.getCurrentIter());
+            }
+            events.add(new PlatformEvent("TOOL_CALL_TURN_TRUNCATED", truncation));
+            LOGGER.error(
+                    ErrorMessages.TURN_ENDED_ON_UNDISPATCHED_TOOL_CALL
+                            + " session={}, run={}, reason={}, model_calls_in_turn={}"
+                            + (maxItersExceeded != null
+                                    ? ", max_iters={}, current_iter={}"
+                                    : ""),
+                    sessionId,
+                    runId,
+                    truncation.get("reason"),
+                    modelCalls,
+                    maxItersExceeded != null ? maxItersExceeded.getMaxIters() : "",
+                    maxItersExceeded != null ? maxItersExceeded.getCurrentIter() : "");
+        }
+        return new TurnOutcome(output, pending, interrupted);
+    }
+
+    /**
+     * 【响应式事件流消费 | Reactor Flux<AgentEvent>】
+     * 按批次缓冲 SDK 事件流，合并连续文本增量并持久化到运行事件表。
+     */
+    Flux<AgentEvent> journalEvents(Flux<AgentEvent> source, String sessionId, String runId) {
+        return source.bufferTimeout(
+                        RuntimeLimits.DEFAULT_MODEL_ITERATIONS,
+                        Duration.ofMillis(RuntimeLimits.MODEL_TIMEOUT_SECONDS))
+                .doOnNext(
+                        batch -> {
+                            List<PlatformEvent> updates = new ArrayList<>();
+                            for (AgentEvent event : batch) {
+                                // Keep tool details for expandable execution records; private
+                                // reasoning is excluded.
+                                if (event instanceof TextBlockDeltaEvent
+                                        || event instanceof ToolCallStartEvent
+                                        || event instanceof ToolCallDeltaEvent
+                                        || event instanceof ToolResultTextDeltaEvent
+                                        || event instanceof ToolResultDataDeltaEvent
+                                        || event instanceof ToolResultEndEvent
+                                        || event.getType().name().equals("MODEL_CALL_START")
+                                        || event instanceof AgentResultEvent
+                                        || event instanceof RequireExternalExecutionEvent) {
+                                    PlatformEvent update = normalizeAgentEvent(event);
+                                    if (event instanceof TextBlockDeltaEvent
+                                            && !updates.isEmpty()) {
+                                        PlatformEvent previous = updates.get(updates.size() - 1);
+                                        if (previous.type().equals(update.type())
+                                                && Objects.equals(
+                                                        previous.payload().get("block_id"),
+                                                        update.payload().get("block_id"))
+                                                && Objects.equals(
+                                                        previous.payload().get("reply_id"),
+                                                        update.payload().get("reply_id"))) {
+                                            previous.payload()
+                                                    .put(
+                                                            "text",
+                                                            previous.payload()
+                                                                            .get("text")
+                                                                            .toString()
+                                                                    + update.payload().get("text"));
+                                            continue;
+                                        }
+                                    }
+                                    updates.add(update);
+                                }
+                            }
+                            if (!updates.isEmpty()) {
+                                journalService.persistEvents(sessionId, runId, updates);
+                            }
+                        })
+                .flatMapIterable(batch -> batch);
+    }
+
+    /** 将 AgentScope SDK 事件归一化为平台可持久化的事件结构。 */
+    private PlatformEvent normalizeAgentEvent(AgentEvent event) {
+        String type = event.getType().name();
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("sdk_event_type", event.getType().name());
+        payload.put("event_id", event.getId());
+        payload.put("source", event.getSource());
+        if (event instanceof TextBlockDeltaEvent delta) {
+            payload.put("block_id", delta.getBlockId());
+            payload.put("reply_id", delta.getReplyId());
+            payload.put("text", delta.getDelta());
+        } else if (event instanceof ToolCallDeltaEvent tool) {
+            payload.put("tool_call_id", tool.getToolCallId());
+            payload.put("tool_name", tool.getToolCallName());
+            payload.put("delta", tool.getDelta());
+        } else if (event instanceof ToolResultTextDeltaEvent tool) {
+            payload.put("tool_call_id", tool.getToolCallId());
+            payload.put("tool_name", tool.getToolCallName());
+            payload.put("delta", tool.getDelta());
+        } else if (event instanceof ToolResultDataDeltaEvent tool) {
+            payload.put("tool_call_id", tool.getToolCallId());
+            payload.put("tool_name", tool.getToolCallName());
+            payload.put("data", tool.getData());
+        } else if (event instanceof ToolCallStartEvent tool) {
+            payload.put("tool_call_id", tool.getToolCallId());
+            payload.put("tool_name", tool.getToolCallName());
+        } else if (event instanceof ToolResultEndEvent tool) {
+            payload.put("tool_call_id", tool.getToolCallId());
+            payload.put("tool_name", tool.getToolCallName());
+            payload.put("state", tool.getState().name());
+        } else if (event instanceof AgentResultEvent result) {
+            type = "FINAL_MESSAGE";
+            payload.put("text", result.getResult().getTextContent());
+        } else if (event instanceof RequireExternalExecutionEvent require) {
+            payload.put("reply_id", require.getReplyId());
+            payload.put(
+                    "tool_calls",
+                    require.getToolCalls().stream()
+                            .map(call -> Map.of("id", call.getId(), "name", call.getName()))
+                            .toList());
+        }
+        return new PlatformEvent(type, payload);
+    }
+
+    /** 组装智能体运行时系统提示词（包含会话上下文、总控 SKILL 与能力 SKILL 目录）。 */
+    private String buildSystemPrompt(
+            AgentDefinition definition,
+            WorkflowManifestValidator.WorkflowSpec spec,
+            String sessionId,
+            String runId) {
+        SkillPackage orchestrator =
+                definition.skills().stream()
+                        .filter(skill -> SkillTypes.ORCHESTRATOR.equals(skill.role()))
+                        .findFirst()
+                        .orElseThrow();
+        StringBuilder sb = new StringBuilder(definition.systemPrompt());
+        // 告知模型当前会话 id：调用任何工具时都将其作为 sessionId 参数回传，MCP server 透传到
+        // 平台 REST body，供 McpToolInvokeAspect 留痕溯源（外部 MCP server 不透传 HTTP header，
+        // tool arguments 是唯一可靠通道）。
+        sb.append("\n\n<runtime-context>\ncurrent_session_id: ")
+                .append(sessionId == null ? "" : sessionId)
+                .append("\nWhen calling ANY tool, ALWAYS include this value as the \"sessionId\" argument in the tool call parameters.\n</runtime-context>\n\n");
+        sb.append("<orchestrator-skill>\n");
+        if (spec != null) {
+            // 受控模式：仅注入平台通用的工作流阶段流转与产物发布管控指引（领域业务规则由各 SKILL 定义）
+            sb.append("This published SKILL is the authoritative workflow. UpdateStage transitions are")
+                    .append(" enforced. Publish every required stage result before moving on. Never return a")
+                    .append(" final answer before a terminal stage.\n")
+                    .append("A successful lookup with empty results is an evidence gap, not a tool")
+                    .append(" failure. Record missing evidence in data_gaps and reserve tool_errors for")
+                    .append(" operational failures. Never fabricate missing facts.\n\n");
+        } else {
+            // 自由模式：仅保留 skill 正文的业务指令/工具说明，无阶段流转与工具门控
+            sb.append("This SKILL provides domain guidance and tool descriptions. ")
+                    .append("Answer the user's question directly using available tools. ")
+                    .append("No stage enforcement or workflow gating applies.\n\n");
+        }
+        sb.append(orchestrator.markdown()).append("\n</orchestrator-skill>\n");
+        if (spec != null) {
+            // 自由模式不拼 workflow-guard-manifest
+            sb.append("<workflow-guard-manifest>\n").append(toJsonString(spec)).append("\n</workflow-guard-manifest>\n");
+        }
+        sb.append("<session-pinned-skills>\n")
+                .append("Capability SKILLs are immutable for this session. Load one with ")
+                .append("load_skill_through_path using its skill_id below and path SKILL.md.\n")
+                .append(
+                        toJsonString(
+                                definition.skills().stream()
+                                        .filter(skill -> SkillTypes.CAPABILITY.equals(skill.role()))
+                                        .map(
+                                                skill ->
+                                                        Map.of(
+                                                                "skill_id", skill.name(),
+                                                                "description", skill.description(),
+                                                                "version", skill.versionNo()))
+                                        .toList()))
+                .append("\n</session-pinned-skills>\n");
+        return sb.toString();
+    }
+
+    /** 构造工作流未达终态时触发自动延续的提示词。 */
+    private String buildContinuationPrompt(WorkflowGuard guard, AgentState state) {
+        Map<String, Object> missing = guard.unmetCurrentRequirements(state);
+        return "<workflow-guard-continuation>\n"
+                + "The previous final response was rejected and was not delivered because the "
+                + "workflow has not reached a terminal stage. Continue the orchestrator workflow.\n"
+                + "Current stage: "
+                + String.valueOf(guard.state().getCurrentStage())
+                + "\n"
+                + "Allowed next stages: "
+                + toJsonString(guard.allowedNext())
+                + "\n"
+                + "Unmet requirements: "
+                + toJsonString(missing)
+                + "\n"
+                + "Use the available tools; final text is allowed only at a terminal stage.\n"
+                + "</workflow-guard-continuation>";
+    }
+
+    /** 将必填的 JSON 节点反序列化为目标类型，为空时抛出运行时异常。 */
+    private <T> T deserializeRequiredJson(JsonNode value, Class<T> type) {
+        if (value == null || value.isNull()) {
+            throw new IllegalStateException(ErrorMessages.WORKFLOW_CHECKPOINT_IS_UNAVAILABLE);
+        }
+        try {
+            return objectMapper.treeToValue(value, type);
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException(
+                    ErrorMessages.WORKFLOW_CHECKPOINT_IS_INVALID, exception);
+        }
+    }
+
+    /**
+     * 仅供 workflowSpec / workflowState 使用：自由模式下这两列为 SQL NULL，正常返回 null。
+     * 原 {@link #deserializeRequiredJson} 契约（null → 抛异常）保持不变。
+     */
+    private <T> T deserializeNullableJson(JsonNode value, Class<T> type) {
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        return deserializeRequiredJson(value, type);
+    }
+
+    /** 将运行时对象序列化为 JSON 字符串。 */
+    private String toJsonString(Object value) {
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException(
+                    ErrorMessages.UNABLE_TO_SERIALIZE_RUNTIME_VALUE, exception);
+        }
+    }
+
+    /** 上游 LLM 网关自定义 Token 限流状态码（非标准，区别于标准 429 Too Many Requests）。 */
+    private static final int UPSTREAM_TOKEN_RATE_LIMIT_STATUS = 430;
+
+    /**
+     * 判断异常是否为可重试的瞬时错误（上游网关断连、连接重置、超时、Token 限流等）。
+     *
+     * <p>注意：agentscope SDK 在流式传输错误路径上会丢弃 HttpTransportException 携带的状态码，
+     * 仅保留拼接后的 message（形如 "HTTP transport error during streaming: HTTP request failed
+     * with status 430 | Token rate limit reached | Response body: ..."），因此 {@link
+     * OpenAIException#getStatusCode()} 在该场景下为 null。限流判定必须同时覆盖 status 字段与
+     * message 文本两个来源；而"其余 4xx 不可重试"的保守判断只能在 status 已知时执行，否则无法
+     * 区分限流与业务错误，一律视为瞬时错误交给有限重试兜底。
+     */
+    private boolean isTransientNetworkError(Throwable throwable) {
+        Throwable cause = throwable;
+        while (cause != null) {
+            if (cause instanceof OpenAIException openAiEx) {
+                Integer status = openAiEx.getStatusCode();
+                if (status != null) {
+                    if (status == 429 || status == UPSTREAM_TOKEN_RATE_LIMIT_STATUS) {
+                        return true;
+                    }
+                    // 503：模型引擎过载（prefill backlog 达到上限），瞬时故障，可重试
+                    if (status == 503) {
+                        return true;
+                    }
+                    // 其余 4xx 业务错误（如鉴权失败、参数错误）不可重试
+                    if (status >= 400 && status < 500) {
+                        return false;
+                    }
+                } else if (isRateLimitedMessage(cause.getMessage())) {
+                    // SDK 丢弃了 status，但 message 表明是限流：可重试
+                    return true;
+                }
+            }
+            if (cause instanceof IOException
+                    || cause instanceof SocketTimeoutException
+                    || cause instanceof ConnectException) {
+                return true;
+            }
+            cause = cause.getCause() == null ? null : cause.getCause();
+        }
+        return false;
+    }
+
+    /** 判断异常消息是否表明上游返回了 Token 限流（标准 429 或网关自定义 430）。 */
+    private boolean isRateLimitedMessage(String message) {
+        if (message == null) {
+            return false;
+        }
+        return message.contains("status 429")
+                || message.contains("status " + UPSTREAM_TOKEN_RATE_LIMIT_STATUS)
+                || message.toLowerCase().contains("rate limit");
+    }
+
+    /** TurnOutcome 类型：单轮流式执行结果，含输出文本、待人工交互项及是否被用户中断标记。 */
+    private record TurnOutcome(String output, PendingInteraction pending, boolean interrupted) {}
+}

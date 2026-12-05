@@ -15,16 +15,18 @@ function items(value) {
 }
 function firstItems(data, keys) {
   for (const key of keys) {
-    if (Array.isArray(data[key]) && data[key].length)
-      return items(data[key])
+    if (Array.isArray(data[key]) && data[key].length) {
+return items(data[key])
+}
   }
   return []
 }
 export function reviewText(item, keys, fallback = '') {
   for (const key of Array.isArray(keys) ? keys : [keys]) {
     const value = item[key]
-    if (value !== undefined && value !== null && typeof value !== 'object' && String(value).trim())
-      return String(value).trim()
+    if (value !== undefined && value !== null && typeof value !== 'object' && String(value).trim()) {
+return String(value).trim()
+}
   }
   return fallback
 }
@@ -63,8 +65,9 @@ function candidateItems(value, defaultType) {
 }
 function firstCandidates(payload, keys, type) {
   for (const key of keys) {
-    if (Array.isArray(payload[key]) && payload[key].length)
-      return candidateItems(payload[key], type)
+    if (Array.isArray(payload[key]) && payload[key].length) {
+return candidateItems(payload[key], type)
+}
   }
   return []
 }
@@ -83,10 +86,12 @@ function canonicalRelation(item) {
 }
 export function isSimulatedPayload(payload) {
   const nestedSimulated = (value) => {
-    if (Array.isArray(value))
-      return value.some(nestedSimulated)
-    if (!isRecord(value))
-      return false
+    if (Array.isArray(value)) {
+return value.some(nestedSimulated)
+}
+    if (!isRecord(value)) {
+return false
+}
     return value.is_simulated === true || Object.values(value).some(nestedSimulated)
   }
   return nestedSimulated(payload)
@@ -94,32 +99,38 @@ export function isSimulatedPayload(payload) {
 }
 export function parseRelationshipReview(requestJson) {
   const payload = isRecord(requestJson.data) ? requestJson.data : requestJson
-  if (requestJson.interaction_type && requestJson.interaction_type !== 'customer_relation_confirmation')
-    return null
-  if (requestJson.schema_version !== undefined && requestJson.schema_version !== 1)
-    return null
+  if (requestJson.interaction_type && requestJson.interaction_type !== 'customer_relation_confirmation') {
+return null
+}
+  if (requestJson.schema_version !== undefined && requestJson.schema_version !== 1) {
+return null
+}
   const subjects = firstCandidates(payload, subjectKeys, 'subject')
-  if (!subjects.length && isRecord(payload.subject))
-    subjects.push(...candidateItems([payload.subject], 'subject'))
+  if (!subjects.length && isRecord(payload.subject)) {
+subjects.push(...candidateItems([payload.subject], 'subject'))
+}
   const search = isRecord(payload.target_institution_search) ? payload.target_institution_search : {}
   if (!subjects.length && Array.isArray(search.queries) && search.queries.length) {
     subjects.push({ ...candidate(String(search.queries[0]), 'subject'), description: '由目标机构检索条件生成，客户编码待人工确认' })
   }
   const relations = firstItems(payload, relationKeys).map((item) => ({ ...canonicalRelation(item) }))
   let companies = firstCandidates(payload, companyKeys, 'related')
-  if (!companies.length)
-    companies = candidateItems(payload.candidates, 'related')
+  if (!companies.length) {
+companies = candidateItems(payload.candidates, 'related')
+}
   companies.push(...candidateItems(payload.evergrande_candidates, 'scope'), ...candidateItems(payload.industry_peers, 'industry_peer'))
   const seen = new Set()
   companies = companies.filter((item, index) => {
     const key = candidateKey(item, index)
-    if (seen.has(key))
-      return false
+    if (seen.has(key)) {
+return false
+}
     seen.add(key)
     return true
   })
-  if (!subjects.length && !companies.length && !isBlockedReview(requestJson) && !reviewIssues(requestJson).gaps.length)
-    return null
+  if (!subjects.length && !companies.length && !isBlockedReview(requestJson) && !reviewIssues(requestJson).gaps.length) {
+return null
+}
   return {
     payload: { ...payload },
     subjects,
@@ -134,8 +145,9 @@ const pathTools = new Set(['get_relation_path', 'get_business_relation_path'])
 const legacyEmptyPath = /^(?:[^\r\n]*?\s)?(?:限定)?深度[0-9]*内未找到(?:业务\/资金|尽调)?关系路径[。.]?$/
 function isNoMatch(issue) {
   const code = reviewText(issue, 'code').toLowerCase()
-  if (code)
-    return noMatchCodes.has(code)
+  if (code) {
+return noMatchCodes.has(code)
+}
   const tool = reviewText(issue, ['tool', 'name']).split('__').at(-1)
   return pathTools.has(tool) && legacyEmptyPath.test(reviewText(issue, ['message', 'error']))
 }
@@ -160,11 +172,13 @@ function endpointMatches(relation, side, accepted) {
   return Boolean(token && accepted.has(token))
 }
 export function buildReviewResponse(data, excludedKeys, selectedSubjectIndex, action, comment) {
-  if (action === 'retry')
-    return { schema_version: 1, action, comment }
+  if (action === 'retry') {
+return { schema_version: 1, action, comment }
+}
   const confirmedSubject = candidate(data.subjects[selectedSubjectIndex] ?? data.subjects[0] ?? {}, 'subject')
-  if (!confirmedSubject.customer_code && !confirmedSubject.customer_name)
-    throw new Error('请填写分析主体名称或编码')
+  if (!confirmedSubject.customer_code && !confirmedSubject.customer_name) {
+throw new Error('请填写分析主体名称或编码')
+}
   const relatedCompanies = data.companies.filter((company, index) => !excludedKeys.has(candidateKey(company, index))).map((item) => candidate(item, 'related'))
   const excludedCompanies = data.companies
     .filter((company, index) => excludedKeys.has(candidateKey(company, index)))
@@ -178,10 +192,12 @@ export function buildReviewResponse(data, excludedKeys, selectedSubjectIndex, ac
   for (const item of [confirmedSubject, ...relatedCompanies]) {
     const code = item.customer_code
     const name = item.customer_name
-    if (code)
-      accepted.add(code)
-    if (name)
-      accepted.add(name)
+    if (code) {
+accepted.add(code)
+}
+    if (name) {
+accepted.add(name)
+}
   }
   const confirmedRelations = data.relations.filter((relation) => {
     const from = endpoint(relation, 'from')

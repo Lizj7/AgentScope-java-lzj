@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="16px" height="16px" viewBox="0 0 16 16" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+    <title>下拉</title>
+    <g id="页面-1" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
+        <g id="智能体任务-分析报告" transform="translate(-572, -992)" fill-rule="nonzero">
+            <g id="底部" transform="translate(304, 876)">
+                <g id="输入框备份-3" transform="translate(84, 24)">
+                    <g id="下拉" transform="translate(192, 100) scale(1, -1) translate(-192, -100)translate(184, 92)">
+                        <rect id="矩形" x="0" y="0" width="16" height="16"></rect>
+                        <path d="M8,10.0648104 L13.168192,5.22456868 C13.3584796,5.0463559 13.6669967,5.0463559 13.8572843,5.22456868 C14.0475719,5.40278146 14.0475719,5.69172146 13.8572843,5.86993424 L8.48236459,10.9037857 C8.21596198,11.1532836 7.78403802,11.1532836 7.51763541,10.9037857 L2.14271568,5.86993424 C1.95242811,5.69172146 1.95242811,5.40278146 2.14271568,5.22456868 C2.33300326,5.0463559 2.64152038,5.0463559 2.83180796,5.22456868 L8,10.0648104 Z" id="路径" fill="#B2CBD9" transform="translate(8, 8.0909) scale(1, -1) translate(-8, -8.0909)"></path>
+                    </g>
+                </g>
+            </g>
+        </g>
+    </g>
+</svg>

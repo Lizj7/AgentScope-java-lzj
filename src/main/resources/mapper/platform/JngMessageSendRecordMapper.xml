@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hzbank.risk.newsagent.mapper.platform.JngMessageSendRecordMapper">
+
+    <!-- 消息推送留痕落库，每次调用 pushMessage 落一条 -->
+    <insert id="insertRecord">
+        INSERT INTO jng_message_send_record (conversation_id, session_id, run_id, request_body, response_body,
+            send_person_no, recv_person_no_list, send_time, send_status, error_message, created_at)
+        VALUES (#{conversationId}, #{sessionId}, #{runId}, #{requestBody}, #{responseBody},
+            #{sendPersonNo}, #{recvPersonNoList}, #{sendTime}, #{sendStatus}, #{errorMessage}, #{createdAt})
+    </insert>
+
+</mapper>

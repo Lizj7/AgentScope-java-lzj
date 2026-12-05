@@ -1,0 +1,397 @@
+package com.hzbank.risk.newsagent.service.platform;
+
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.hzbank.risk.newsagent.common.platform.constant.ErrorMessages;
+import com.hzbank.risk.newsagent.common.platform.constant.MessageRoles;
+import com.hzbank.risk.newsagent.common.platform.constant.RecordStatus;
+import com.hzbank.risk.newsagent.common.platform.constant.RuntimeLimits;
+import com.hzbank.risk.newsagent.common.platform.exception.ApiRequestException;
+import com.hzbank.risk.newsagent.common.platform.exception.StaleRuntimeExecutionException;
+import com.hzbank.risk.newsagent.entity.platform.JngAgentRunEntity;
+import com.hzbank.risk.newsagent.entity.platform.JngAgentRunEventEntity;
+import com.hzbank.risk.newsagent.entity.platform.JngAgentSessionEntity;
+import com.hzbank.risk.newsagent.entity.platform.JngAgentStageResultEntity;
+import com.hzbank.risk.newsagent.entity.platform.JngHumanInteractionEntity;
+import com.hzbank.risk.newsagent.mapper.platform.JngAgentRunEventMapper;
+import com.hzbank.risk.newsagent.mapper.platform.JngAgentRunMapper;
+import com.hzbank.risk.newsagent.mapper.platform.JngAgentSessionMapper;
+import com.hzbank.risk.newsagent.mapper.platform.JngAgentStageResultMapper;
+import com.hzbank.risk.newsagent.mapper.platform.JngHumanInteractionMapper;
+import com.hzbank.risk.newsagent.mapper.platform.support.JsonColumnMapper;
+import com.hzbank.risk.newsagent.repository.platform.SessionCommandRepository;
+import com.hzbank.risk.newsagent.runtime.RuntimeModels.PendingInteraction;
+import com.hzbank.risk.newsagent.runtime.RuntimeModels.PlatformEvent;
+import com.hzbank.risk.newsagent.runtime.RuntimeModels.RuntimeCheckpoint;
+import com.hzbank.risk.newsagent.runtime.RuntimeModels.RuntimeResult;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
+import com.hzbank.risk.newsagent.util.IdGenerator;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/** 运行时流水与检查点持久化服务（单表更新使用 MyBatis-Plus Wrapper，并发锁与校验使用强类型 XML）。 */
+@Service
+@lombok.RequiredArgsConstructor
+public class RuntimeJournalService {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(RuntimeJournalService.class);
+
+    private final JngAgentRunMapper jngAgentRunMapper;
+
+    private final JngAgentSessionMapper jngAgentSessionMapper;
+
+    private final JngAgentStageResultMapper jngAgentStageResultMapper;
+
+    private final JngAgentRunEventMapper jngAgentRunEventMapper;
+
+    private final JngHumanInteractionMapper jngHumanInteractionMapper;
+
+    private final JsonColumnMapper jsonColumnMapper;
+
+    private final SessionCommandRepository sessionRepository;
+
+    /** 原子认领 queued 状态的 run 执行权。 */
+    @Transactional
+    public boolean claimExecution(RuntimeCheckpoint checkpoint) {
+        return jngAgentRunMapper.claimExecution(checkpoint.runId(), checkpoint.sessionId()) == 1;
+    }
+
+    /** 独立事务续约当前运行中的 run 与 session 租约时间戳。 */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public boolean heartbeat(RuntimeCheckpoint checkpoint) {
+        lockSession(checkpoint.sessionId());
+        LocalDateTime now = LocalDateTime.now();
+        int runUpdated =
+                jngAgentRunMapper.update(
+                        null,
+                        new LambdaUpdateWrapper<JngAgentRunEntity>()
+                                .set(JngAgentRunEntity::getUpdatedAt, now)
+                                .eq(JngAgentRunEntity::getId, checkpoint.runId())
+                                .eq(JngAgentRunEntity::getSessionId, checkpoint.sessionId())
+                                .eq(JngAgentRunEntity::getStatus, RecordStatus.RUNNING));
+        if (runUpdated != 1) {
+            return false;
+        }
+        int sessionUpdated =
+                jngAgentSessionMapper.update(
+                        null,
+                        new LambdaUpdateWrapper<JngAgentSessionEntity>()
+                                .set(JngAgentSessionEntity::getUpdatedAt, now)
+                                .eq(JngAgentSessionEntity::getId, checkpoint.sessionId())
+                                .eq(JngAgentSessionEntity::getStatus, RecordStatus.RUNNING));
+        return sessionUpdated == 1;
+    }
+
+    /** 持久化工作流阶段推进及最新运行检查点状态。 */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void persistStageUpdate(
+            String sessionId,
+            String runId,
+            String currentStage,
+            JsonNode stateJson,
+            JsonNode workflowStateJson) {
+        lockSession(sessionId);
+        requireCurrentExecution(sessionId, runId);
+        updateSessionStageState(sessionId, currentStage, stateJson, workflowStateJson);
+    }
+
+    /** 持久化阶段产物并同步推进会话检查点。 */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void persistStageResult(
+            String stageResultId,
+            String sessionId,
+            String runId,
+            String stageCode,
+            String stageName,
+            String status,
+            String summary,
+            String markdown,
+            Object data,
+            JsonNode stateJson,
+            JsonNode workflowStateJson) {
+        lockSession(sessionId);
+        requireCurrentExecution(sessionId, runId);
+        int sequence = sessionRepository.nextStageSequence(sessionId);
+        JngAgentStageResultEntity entity = new JngAgentStageResultEntity();
+        entity.setId(stageResultId);
+        entity.setSessionId(sessionId);
+        entity.setRunId(runId);
+        entity.setSequenceNo(sequence);
+        entity.setStageCode(stageCode);
+        entity.setStageName(stageName);
+        entity.setStatus(status);
+        entity.setSummary(summary);
+        entity.setContentMarkdown(markdown);
+        entity.setDataJson(jsonColumnMapper.toJson(data));
+        jngAgentStageResultMapper.insert(entity);
+        updateSessionStageState(sessionId, stageCode, stateJson, workflowStateJson);
+    }
+
+    /** 持久化运行过程事件流（独立事务，要求仍为当前活跃执行）。 */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void persistEvents(String sessionId, String runId, List<PlatformEvent> events) {
+        lockSession(sessionId);
+        requireCurrentExecution(sessionId, runId);
+        appendEvents(runId, events);
+    }
+
+    /** 落库本次运行结果（终态或进入 waiting_human 挂起检查点）。 */
+    @Transactional
+    public void finish(RuntimeCheckpoint checkpoint, RuntimeResult result) {
+        lockSession(checkpoint.sessionId());
+        if (!isCurrentExecution(checkpoint.sessionId(), checkpoint.runId())) {
+            LOGGER.warn(
+                    "Ignoring stale runtime completion for session {} and run {}",
+                    checkpoint.sessionId(),
+                    checkpoint.runId());
+            return;
+        }
+        appendEvents(checkpoint.runId(), result.events());
+        LocalDateTime now = LocalDateTime.now();
+        String runStatus = result.status();
+        jngAgentRunMapper.update(
+                null,
+                new LambdaUpdateWrapper<JngAgentRunEntity>()
+                        .set(JngAgentRunEntity::getStatus, runStatus)
+                        .set(JngAgentRunEntity::getOutputText, result.outputText())
+                        .set(JngAgentRunEntity::getErrorMessage, result.errorMessage())
+                        .set(JngAgentRunEntity::getFinishedAt, now)
+                        .set(JngAgentRunEntity::getUpdatedAt, now)
+                        .eq(JngAgentRunEntity::getId, checkpoint.runId())
+                        .eq(JngAgentRunEntity::getStatus, RecordStatus.RUNNING));
+        if (checkpoint.externalResult() != null && RecordStatus.FAILED.equals(runStatus)) {
+            restoreHumanCheckpoint(checkpoint);
+            return;
+        }
+        boolean terminal = List.of(RecordStatus.SUCCEEDED, RecordStatus.FAILED).contains(runStatus);
+        String workflowStateText =
+                result.workflowStateJson() == null || result.workflowStateJson().isNull()
+                        ? null
+                        : result.workflowStateJson().toString();
+        jngAgentSessionMapper.update(
+                null,
+                new LambdaUpdateWrapper<JngAgentSessionEntity>()
+                        .set(JngAgentSessionEntity::getStatus, runStatus)
+                        .set(JngAgentSessionEntity::getCurrentStage, result.currentStage())
+                        .set(JngAgentSessionEntity::getOutputText, result.outputText())
+                        .set(JngAgentSessionEntity::getStateJson, result.stateJson().toString())
+                        .set(JngAgentSessionEntity::getWorkflowStateJson, workflowStateText)
+                        .set(JngAgentSessionEntity::getFinishedAt, terminal ? now : null)
+                        .set(JngAgentSessionEntity::getUpdatedAt, now)
+                        .eq(JngAgentSessionEntity::getId, checkpoint.sessionId()));
+        if (result.outputText() != null && !result.outputText().isBlank()) {
+            int sequence = sessionRepository.nextMessageSequence(checkpoint.sessionId());
+            sessionRepository.insertMessage(
+                    checkpoint.sessionId(),
+                    sequence,
+                    MessageRoles.ASSISTANT,
+                    result.outputText(),
+                    Map.of("run_id", checkpoint.runId()));
+        }
+        if (result.pendingInteraction() != null) {
+            insertInteraction(checkpoint, result.pendingInteraction());
+        }
+    }
+
+    /** 标记当前运行失败（人工审核恢复失败时回滚至 waiting_human 检查点）。 */
+    @Transactional
+    public void fail(RuntimeCheckpoint checkpoint, String errorMessage) {
+        lockSession(checkpoint.sessionId());
+        if (!isCurrentExecution(checkpoint.sessionId(), checkpoint.runId())) {
+            LOGGER.warn(
+                    "Ignoring stale runtime failure for session {} and run {}",
+                    checkpoint.sessionId(),
+                    checkpoint.runId());
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        String safeMsg = safeError(errorMessage);
+        appendEvents(
+                checkpoint.runId(),
+                List.of(new PlatformEvent("RUN_ERROR", Map.of("message", safeMsg))));
+        jngAgentRunMapper.update(
+                null,
+                new LambdaUpdateWrapper<JngAgentRunEntity>()
+                        .set(JngAgentRunEntity::getStatus, RecordStatus.FAILED)
+                        .set(JngAgentRunEntity::getErrorMessage, safeMsg)
+                        .set(JngAgentRunEntity::getFinishedAt, now)
+                        .set(JngAgentRunEntity::getUpdatedAt, now)
+                        .eq(JngAgentRunEntity::getId, checkpoint.runId())
+                        .eq(JngAgentRunEntity::getStatus, RecordStatus.RUNNING));
+        if (checkpoint.externalResult() != null) {
+            restoreHumanCheckpoint(checkpoint);
+        } else {
+            jngAgentSessionMapper.update(
+                    null,
+                    new LambdaUpdateWrapper<JngAgentSessionEntity>()
+                            .set(JngAgentSessionEntity::getStatus, RecordStatus.FAILED)
+                            .set(JngAgentSessionEntity::getFinishedAt, now)
+                            .set(JngAgentSessionEntity::getUpdatedAt, now)
+                            .eq(JngAgentSessionEntity::getId, checkpoint.sessionId()));
+        }
+    }
+
+    /**
+     * 用户手动停止会话：在同一事务内按 run -> interaction -> session 顺序标记终止态，
+     * 确保运行线程检测到状态变更后协作式退出。
+     */
+    @Transactional
+    public void stopSession(String sessionId) {
+        lockSession(sessionId);
+        LocalDateTime now = LocalDateTime.now();
+
+        int runs =
+                jngAgentRunMapper.update(
+                        null,
+                        new LambdaUpdateWrapper<JngAgentRunEntity>()
+                                .set(JngAgentRunEntity::getStatus, RecordStatus.FAILED)
+                                .set(JngAgentRunEntity::getErrorMessage, "智能体分析已被手动停止")
+                                .set(JngAgentRunEntity::getFinishedAt, now)
+                                .set(JngAgentRunEntity::getUpdatedAt, now)
+                                .eq(JngAgentRunEntity::getSessionId, sessionId)
+                                .in(JngAgentRunEntity::getStatus, List.of("queued", RecordStatus.RUNNING)));
+
+        int interactions =
+                jngHumanInteractionMapper.update(
+                        null,
+                        new LambdaUpdateWrapper<JngHumanInteractionEntity>()
+                                .set(JngHumanInteractionEntity::getStatus, "cancelled")
+                                .set(JngHumanInteractionEntity::getRespondedAt, now)
+                                .eq(JngHumanInteractionEntity::getSessionId, sessionId)
+                                .eq(JngHumanInteractionEntity::getStatus, "pending"));
+
+        int sessions =
+                jngAgentSessionMapper.update(
+                        null,
+                        new LambdaUpdateWrapper<JngAgentSessionEntity>()
+                                .set(JngAgentSessionEntity::getStatus, RecordStatus.STOPPED)
+                                .set(JngAgentSessionEntity::getFinishedAt, now)
+                                .set(JngAgentSessionEntity::getUpdatedAt, now)
+                                .eq(JngAgentSessionEntity::getId, sessionId)
+                                .in(
+                                        JngAgentSessionEntity::getStatus,
+                                        List.of(RecordStatus.RUNNING, RecordStatus.WAITING_HUMAN)));
+
+        if (sessions == 0) {
+            throw new ApiRequestException(
+                    HttpStatus.CONFLICT, ErrorMessages.SESSION_IS_ALREADY_TERMINATED);
+        }
+        LOGGER.info(
+                "Session {} stopped: {} runs failed, {} interactions cancelled",
+                sessionId,
+                runs,
+                interactions);
+    }
+
+    /** 结束单次调试 run 并记录输出或错误信息。 */
+    @Transactional
+    public void finishDebugRun(String runId, String status, String output, String error) {
+        LocalDateTime now = LocalDateTime.now();
+        jngAgentRunMapper.update(
+                null,
+                new LambdaUpdateWrapper<JngAgentRunEntity>()
+                        .set(JngAgentRunEntity::getStatus, status)
+                        .set(JngAgentRunEntity::getOutputText, output)
+                        .set(JngAgentRunEntity::getErrorMessage, error)
+                        .set(JngAgentRunEntity::getFinishedAt, now)
+                        .set(JngAgentRunEntity::getUpdatedAt, now)
+                        .eq(JngAgentRunEntity::getId, runId));
+    }
+
+    private void updateSessionStageState(
+            String sessionId, String currentStage, JsonNode stateJson, JsonNode workflowStateJson) {
+        jngAgentSessionMapper.update(
+                null,
+                new LambdaUpdateWrapper<JngAgentSessionEntity>()
+                        .set(JngAgentSessionEntity::getCurrentStage, currentStage)
+                        .set(JngAgentSessionEntity::getStateJson, stateJson.toString())
+                        .set(JngAgentSessionEntity::getWorkflowStateJson, workflowStateJson.toString())
+                        .set(JngAgentSessionEntity::getUpdatedAt, LocalDateTime.now())
+                        .eq(JngAgentSessionEntity::getId, sessionId));
+    }
+
+    private void appendEvents(String runId, List<PlatformEvent> events) {
+        int sequence = sessionRepository.nextEventSequence(runId);
+        for (PlatformEvent event : events) {
+            JngAgentRunEventEntity entity = new JngAgentRunEventEntity();
+            entity.setId(IdGenerator.runEventId());
+            entity.setRunId(runId);
+            entity.setSequenceNo(sequence++);
+            entity.setEventType(event.type());
+            entity.setPayloadJson(jsonColumnMapper.toJson(event.payload()));
+            jngAgentRunEventMapper.insert(entity);
+        }
+    }
+
+    private void insertInteraction(RuntimeCheckpoint checkpoint, PendingInteraction pending) {
+        JngHumanInteractionEntity entity = new JngHumanInteractionEntity();
+        entity.setId(IdGenerator.humanInteractionId());
+        entity.setSessionId(checkpoint.sessionId());
+        entity.setRunId(checkpoint.runId());
+        entity.setReplyId(pending.replyId());
+        entity.setToolCallId(pending.toolCallId());
+        entity.setToolName(pending.toolName());
+        entity.setStatus("pending");
+        entity.setRequestJson(jsonColumnMapper.toJson(pending.request()));
+        jngHumanInteractionMapper.insert(entity);
+    }
+
+    private void restoreHumanCheckpoint(RuntimeCheckpoint checkpoint) {
+        LocalDateTime now = LocalDateTime.now();
+        jngAgentSessionMapper.update(
+                null,
+                new LambdaUpdateWrapper<JngAgentSessionEntity>()
+                        .set(JngAgentSessionEntity::getStatus, RecordStatus.WAITING_HUMAN)
+                        .set(
+                                JngAgentSessionEntity::getStateJson,
+                                checkpoint.externalResult().checkpointState().toString())
+                        .set(
+                                JngAgentSessionEntity::getWorkflowStateJson,
+                                checkpoint.externalResult().checkpointWorkflowState().toString())
+                        .set(
+                                JngAgentSessionEntity::getCurrentStage,
+                                checkpoint.externalResult().checkpointCurrentStage())
+                        .set(JngAgentSessionEntity::getFinishedAt, null)
+                        .set(JngAgentSessionEntity::getUpdatedAt, now)
+                        .eq(JngAgentSessionEntity::getId, checkpoint.sessionId()));
+        jngHumanInteractionMapper.update(
+                null,
+                new LambdaUpdateWrapper<JngHumanInteractionEntity>()
+                        .set(JngHumanInteractionEntity::getStatus, "pending")
+                        .set(JngHumanInteractionEntity::getResponseJson, null)
+                        .set(JngHumanInteractionEntity::getRespondedAt, null)
+                        .eq(JngHumanInteractionEntity::getId, checkpoint.externalResult().interactionId()));
+    }
+
+    private void lockSession(String sessionId) {
+        jngAgentSessionMapper.lockSessionId(sessionId);
+    }
+
+    private void requireCurrentExecution(String sessionId, String runId) {
+        if (!isCurrentExecution(sessionId, runId)) {
+            throw new StaleRuntimeExecutionException(
+                    ErrorMessages.RUNTIME_EXECUTION_IS_NO_LONGER_CURRENT_FOR_SESSION + sessionId);
+        }
+    }
+
+    private boolean isCurrentExecution(String sessionId, String runId) {
+        Integer count = jngAgentRunMapper.countCurrentExecution(runId, sessionId);
+        return count != null && count > 0;
+    }
+
+    private String safeError(String message) {
+        String text = message == null || message.isBlank() ? "AgentScope runtime failed" : message;
+        return text.length() <= RuntimeLimits.MAX_ERROR_CHARACTERS
+                ? text
+                : text.substring(0, RuntimeLimits.MAX_ERROR_CHARACTERS);
+    }
+}

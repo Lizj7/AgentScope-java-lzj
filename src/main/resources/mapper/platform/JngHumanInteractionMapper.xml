@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hzbank.risk.newsagent.mapper.platform.JngHumanInteractionMapper">
+
+    <resultMap id="lockInteractionResult" type="com.hzbank.risk.newsagent.entity.platform.JngHumanInteractionEntity" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="session_id" property="sessionId"/>
+        <result column="run_id" property="runId"/>
+        <result column="reply_id" property="replyId"/>
+        <result column="tool_call_id" property="toolCallId"/>
+        <result column="tool_name" property="toolName"/>
+        <result column="status" property="status"/>
+        <result column="request_json" property="requestJson"/>
+        <result column="response_json" property="responseJson"/>
+    </resultMap>
+
+    <select id="lockInteractionById" resultMap="lockInteractionResult">
+        SELECT id, session_id, run_id, reply_id, tool_call_id, tool_name,
+               status, request_json, response_json
+        FROM jng_human_interaction
+        WHERE id = #{id}
+        FOR UPDATE
+    </select>
+
+</mapper>

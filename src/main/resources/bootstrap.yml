@@ -1,6 +1,149 @@
-# Spring Boot 通过 spring.config.import 显式加载，不引入 Spring Cloud 启动上下文。
+server:
+  port: 8081
+  #开启tomcat访问日志，输出到 /home/app/logs/event.log
+  tomcat:
+    basedir: '${user.dir}/logs'
+    accesslog:
+      enabled: true
+      directory: ''
+      prefix: 'event'
+      suffix: '.log'
+      max-days: 7
+      renameOnRotate: true
+      pattern: '%{x-forwarded-for}i %h %{[yyyy-MM-dd HH:mm:ss.SSS]}t %H %{trace-id}o %{token}c %{x-ums-code}o %m %U %s %b %D'
+  #tongweb:
+    #basedir: '${user.dir}/logs/${spring.application.name:risk-clms-data}'
+    #accesslog:
+      #enabled: true
+      #max-days: 7
+      #renameOnRotate: true
+      #pattern: '%{x-forwarded-for}i %h %{[yyyy-MM-dd HH:mm:ss.SSS]}t %H %{trace-id}o %{token}c %{x-ums-code}o %m %U %s %b %D'
+    #license:
+      #type: file
+      #path: ${user.dir}/embed/license_springboot.dat
+    #audit-log:
+      #enable: false
+  # 开启优雅停机
+  shutdown: graceful
+
+# 开启 sentinel 对于 openfeign 的 fallbackFactory 降级支持
+feign:
+  sentinel:
+    enabled: true
+
 spring:
-  main:
-    allow-bean-definition-overriding: false
+  # 优雅停机缓冲时间，默认30秒
   lifecycle:
-    timeout-per-shutdown-phase: 30s
+    timeout-per-shutdown-phase: 65s
+  application:
+    name: risk-agent
+#  profiles:
+#    active: public
+  cloud:
+    # 负载均衡启用 nacos 的区域偏好策略
+    loadbalancer:
+      nacos:
+        enabled: true
+    # 注册配置中心
+    nacos:
+      # 注册中心
+      discovery:
+        server-addr: 197.68.6.246:8848,197.68.6.247:8848,197.68.6.248:8848
+        # 鉴权
+        username: ${NACOS_USERNAME:public}
+        password: ${NACOS_PASSWORD:}
+        # 组
+        group: DEFAULT_GROUP
+        # 集群
+        cluster-name: DEFAULT
+        # nacos命名空间
+        namespace:
+      # 配置中心
+      config:
+        server-addr: 197.68.6.246:8848,197.68.6.247:8848,197.68.6.248:8848
+        # 鉴权
+        username: ${NACOS_USERNAME:public}
+        password: ${NACOS_PASSWORD:}
+        file-extension: yaml
+        # 组
+        group: DEFAULT_GROUP
+        # nacos命名空间
+        namespace:
+    openfeign:
+      # 默认使用 httpclient 线程池
+      httpclient:
+        enabled: true
+        connection-timeout: 3000
+      # 启用 okhttp
+      okhttp:
+        enabled: true
+      # 所有 openfeign 默认配置
+      client:
+        config:
+          default:
+            connectTimeout: 3000
+            readTimeout: 20000
+            loggerLevel: FULL
+#    # 断路器
+#    sentinel:
+#      transport:
+#        dashboard: 197.68.6.246:8000
+#        port: 8012
+#      datasource:
+#        flow:
+#          nacos:
+#            server-addr: 197.68.6.246:8848,197.68.6.247:8848,197.68.6.248:8848
+#            dataId: ${spring.application.name:risk-news-agent}-flow-rules
+#            # 鉴权
+#            username: public
+#            password: public
+#            # 组
+#            groupId: SENTINEL_GROUP
+#            # nacos命名空间
+#            namespace:
+#            rule-type: flow
+      log:
+        dir: ${user.dir}/logs/${spring.application.name:risk-agent}/csp
+
+jasypt:
+  encryptor:
+    password: ${JASYPT_ENCRYPTOR_PASSWORD:}
+    algorithm: PBEWithMD5AndDES
+    iv-generator-classname: org.jasypt.iv.NoIvGenerator
+
+hespCloud:
+#  metadata:
+#    namespace: public
+#  register:
+#    version: v2
+#    client:
+#      registerEnabled: true
+#      frameworkType: REST
+#      namespace: public
+#      # 注册时候用于上报的元数据
+#      serviceMetadata:
+#        location: DEFAULT_GROUP
+#    server:
+#      # --- 注册中心 1 (容器NACOS) ---
+#      - registryProtocol: NACOS
+#        clusterName: cluster-1
+#        serverList:
+#          - addresses: nacos.cm.hzbsit:8848
+#            location: DEFAULT_GROUP
+#            username: nacos
+#            password: ${HE_NACOS_PASSWORD_1:}
+#      # --- 注册中心 2 (风险NACOS) ---
+#      - registryProtocol: NACOS
+#        clusterName: cluster-2
+#        serverList:
+#          - addresses: 197.68.6.246:8848,197.68.6.247:8848,197.68.6.248:8848
+#            location: DEFAULT_GROUP
+#            username: public
+#            password: ${HE_NACOS_PASSWORD_2:}
+  actuator:
+    liveCheck:
+      enabled: true
+    readyCheck:
+      enabled: true
+    selfCheck:
+      period: 60000

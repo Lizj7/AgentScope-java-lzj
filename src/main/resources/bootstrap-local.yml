@@ -1,0 +1,18 @@
+# [LOCAL-DEV] 本地开发 bootstrap 配置：关闭行内 Nacos 注册与配置中心，避免连接内网地址
+server:
+  port: ${APP_PORT:8000}
+
+spring:
+  cloud:
+    loadbalancer:
+      nacos:
+        enabled: false
+    nacos:
+      discovery:
+        enabled: false
+      config:
+        enabled: false
+        import-check:
+          enabled: false
+    sentinel:
+      enabled: false

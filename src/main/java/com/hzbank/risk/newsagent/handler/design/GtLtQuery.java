@@ -1,0 +1,31 @@
+package com.hzbank.risk.newsagent.handler.design;
+
+import co.elastic.clients.elasticsearch._types.query_dsl.Query;
+import co.elastic.clients.json.JsonData;
+import com.hzbank.risk.newsagent.dto.common.QueryFilterDTO;
+import org.springframework.stereotype.Component;
+
+/**
+ * 大于并且小于查询
+ *
+ * @author yf014
+ */
+@Component
+public class GtLtQuery implements BaseQueryHandler {
+
+    @Override
+    public String getDsl() {
+        return "gtLt";
+    }
+
+    @Override
+    public Query query(QueryFilterDTO queryFilterDto) {
+        return Query.of(
+                query -> query.range(
+                        range -> range.field(queryFilterDto.getItemNo()).gt(JsonData.of(queryFilterDto.getData1()))
+                                .lt(JsonData.of(queryFilterDto.getData2()))
+                )
+        );
+    }
+
+}

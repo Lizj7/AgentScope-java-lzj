@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="32px" height="56px" viewBox="0 0 32 56" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+    <title>收起</title>
+    <defs>
+        <path d="M0,0 L16.7844645,3.35689291 C18.6541613,3.73083227 20,5.37249153 20,7.27921561 L20,36.7207844 C20,38.6275085 18.6541613,40.2691677 16.7844645,40.6431071 L0,44 L0,44 L0,0 Z" id="path-1"></path>
+        <filter x="-42.5%" y="-21.6%" width="195.0%" height="143.2%" filterUnits="objectBoundingBox" id="filter-2">
+            <feOffset dx="1" dy="0" in="SourceAlpha" result="shadowOffsetOuter1"></feOffset>
+            <feGaussianBlur stdDeviation="3" in="shadowOffsetOuter1" result="shadowBlurOuter1"></feGaussianBlur>
+            <feColorMatrix values="0 0 0 0 0.121568627   0 0 0 0 0.168627451   0 0 0 0 0.266666667  0 0 0 0.304987981 0" type="matrix" in="shadowBlurOuter1"></feColorMatrix>
+        </filter>
+    </defs>
+    <g id="主体框架页面" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
+        <g id="首页-侧边菜单2" transform="translate(-503, -484)">
+            <g id="收起" transform="translate(508, 490)">
+                <g id="矩形">
+                    <use fill="black" fill-opacity="1" filter="url(#filter-2)" xlink:href="#path-1"></use>
+                    <use fill="#70C7D8" fill-rule="evenodd" xlink:href="#path-1"></use>
+                </g>
+                <g id="收起备份-2" transform="translate(10, 22) scale(-1, 1) rotate(90) translate(-10, -22)translate(2, 14)" fill-rule="nonzero">
+                    <rect id="矩形" fill="#000000" opacity="0" x="0" y="0" width="16" height="16"></rect>
+                    <path d="M14.4615385,11 C14.3,11 14.1923077,10.95 14.0846154,10.85 L8,5.2 L1.91538462,10.85 C1.7,11.05 1.37692308,11.05 1.16153846,10.85 C0.946153846,10.65 0.946153846,10.35 1.16153846,10.15 L7.62307692,4.15 C7.83846154,3.95 8.16153846,3.95 8.37692308,4.15 L14.8384615,10.15 C15.0538462,10.35 15.0538462,10.65 14.8384615,10.85 C14.7307692,10.95 14.6230769,11 14.4615385,11 Z" id="形状结合" fill="#FFFFFF"></path>
+                </g>
+            </g>
+        </g>
+    </g>
+</svg>

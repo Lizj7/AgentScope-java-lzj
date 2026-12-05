@@ -1,0 +1,3 @@
+关于jar下载不全问题解决方式：
+
+使用文档中的 setting.xml 替换 D:\你的idea文件夹路径\plugins\maven\lib\maven3\conf\setting.xml

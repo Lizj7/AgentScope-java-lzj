@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hzbank.risk.newsagent.mapper.po.BsgNewsCustRelationMapper">
+
+    <resultMap id="BaseResultMap" type="com.hzbank.risk.newsagent.entity.po.BsgNewsCustRelation">
+        <result column="id" property="id"/>
+        <result column="agreement_no" property="agreementNo"/>
+        <result column="bat_no" property="batNo"/>
+        <result column="cust_name" property="custName"/>
+        <result column="cust_no" property="custNo"/>
+        <result column="cust_type" property="custType"/>
+        <result column="related_company_name" property="relatedCompanyName"/>
+        <result column="relation_type" property="relationType"/>
+        <result column="ratio_type" property="ratioType"/>
+        <result column="ratio_value" property="ratioValue"/>
+        <result column="result_source" property="resultSource"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_time" property="updateTime"/>
+    </resultMap>
+
+    <insert id="batchInsert">
+        INSERT INTO bsg_news_cust_relation (
+            agreement_no,
+            bat_no,
+            cust_name,
+            cust_no,
+            cust_type,
+            related_company_name,
+            relation_type,
+            ratio_type,
+            ratio_value,
+            result_source,
+            create_time,
+            update_time
+        ) VALUES
+        <foreach collection="list" item="item" separator=",">
+            (
+                #{item.agreementNo},
+                #{item.batNo},
+                #{item.custName},
+                #{item.custNo},
+                #{item.custType},
+                #{item.relatedCompanyName},
+                #{item.relationType},
+                #{item.ratioType},
+                #{item.ratioValue},
+                #{item.resultSource},
+                NOW(),
+                NOW()
+            )
+        </foreach>
+    </insert>
+
+</mapper>

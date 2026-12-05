@@ -1,0 +1,459 @@
+package com.hzbank.risk.newsagent.service.platform;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hzbank.risk.newsagent.entity.platform.BsgNewsPatrolCustomersEntity;
+import com.hzbank.risk.newsagent.entity.platform.BsgNewsPatrolReportEntity;
+import com.hzbank.risk.newsagent.entity.platform.JngAgentRunEventEntity;
+import com.hzbank.risk.newsagent.entity.platform.JngAgentSessionEntity;
+import com.hzbank.risk.newsagent.entity.platform.JngAgentStageResultEntity;
+import com.hzbank.risk.newsagent.entity.platform.JngChatMessageEntity;
+import com.hzbank.risk.newsagent.entity.platform.JngFileAssetEntity;
+import com.hzbank.risk.newsagent.mapper.platform.BsgNewsPatrolCustomersMapper;
+import com.hzbank.risk.newsagent.mapper.platform.BsgNewsPatrolReportMapper;
+import com.hzbank.risk.newsagent.mapper.platform.JngAgentRunEventMapper;
+import com.hzbank.risk.newsagent.mapper.platform.JngAgentSessionMapper;
+import com.hzbank.risk.newsagent.mapper.platform.JngAgentStageResultMapper;
+import com.hzbank.risk.newsagent.mapper.platform.JngChatMessageMapper;
+import com.hzbank.risk.newsagent.mapper.platform.JngFileAssetMapper;
+import com.hzbank.risk.newsagent.mapper.platform.projection.AgentSessionSummaryProjection;
+import com.hzbank.risk.newsagent.storage.NasTextWriter;
+import com.hzbank.risk.newsagent.util.IdGenerator;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Async;
+import org.springframework.stereotype.Service;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * 运行产物归档服务：会话终态（succeeded/failed/stopped）落库后，按四级 NAS 目录约定
+ * 输出压缩短标题命名的分析过程 txt 与终态 PDF 报告（含分析总结 + 排查客户名单），
+ * 并受控归档至 {@code archives/artifacts/} 且登记到 {@code jng_file_asset}。
+ *
+ * <p>NAS 目录布局对齐主子 Agent 架构规范：
+ * <pre>
+ * {nas.read}/artifacts/{operNo}/{conversationId}/{sessionId}/{artifactId}/
+ * {nas.readWirte}/{operNo}/{conversationId}/tasks/{sessionId}/output/
+ * </pre>
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class RunArchiveService {
+
+    private static final DateTimeFormatter TS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
+    /** 单文本归档文件上限字节，超出截断尾部并加 [TRUNCATED] 标记。默认 50MB。 */
+    private static final long MAX_FILE_BYTES = 52_428_800L;
+
+    private final JngAgentSessionMapper sessionMapper;
+    private final JngAgentStageResultMapper stageResultMapper;
+    private final JngAgentRunEventMapper runEventMapper;
+    private final JngFileAssetMapper fileAssetMapper;
+    private final JngChatMessageMapper chatMessageMapper;
+    private final BsgNewsPatrolReportMapper patrolReportMapper;
+    private final BsgNewsPatrolCustomersMapper patrolCustomersMapper;
+    private final NasTextWriter nasTextWriter;
+    private final ObjectMapper objectMapper;
+    private final TitleGenerateService titleGenerateService;
+    private final PatrolReportPdfService patrolReportPdfService;
+
+    /** NAS 工作区根目录，复用 nas.readWirte（如 data/nas-data/workspaces）。 */
+    @Value("${nas.readWirte}")
+    private String workspaceRoot;
+
+    /** NAS 受控归档根目录，复用 nas.read（如 data/nas-data/archives）。 */
+    @Value("${nas.read}")
+    private String archiveRoot;
+
+    /** 进程内幂等去重：防止 interrupt 路径与纯 DB 停止路径对同一 session 双触发。 */
+    private final Set<String> archivedSessions = ConcurrentHashMap.newKeySet();
+
+    /**
+     * 【异步执行 | @Async 线程池: nasArchiveExecutor】
+     * 会话终态 NAS 归档入口。由 SessionExecutionCoordinator（succeeded/failed/interrupt-stopped）
+     * 或 RuntimeCommandService.stopSession() afterCommit（waiting_human 纯 DB stopped）触发；
+     * 内部进程级幂等去重，异常仅记日志不回抛主流程。
+     */
+    @Async("nasArchiveExecutor")
+    public void archive(String sessionId, String operNo, String conversationId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return;
+        }
+        if (!archivedSessions.add(sessionId)) {
+            log.debug("[NAS-ARCHIVE] session {} already archived in this JVM, skip", sessionId);
+            return;
+        }
+        if (conversationId == null || conversationId.isBlank()) {
+            conversationId = lookupConversationId(sessionId);
+        }
+        try {
+            // 1. 聚合查询会话、阶段产物与最新事件
+            List<AgentSessionSummaryProjection> sessions = sessionMapper.findSummaryById(sessionId, null);
+            AgentSessionSummaryProjection sessionSummary = sessions.isEmpty() ? null : sessions.get(0);
+            List<JngAgentStageResultEntity> stages =
+                    stageResultMapper.selectList(
+                            new LambdaQueryWrapper<JngAgentStageResultEntity>()
+                                    .eq(JngAgentStageResultEntity::getSessionId, sessionId)
+                                    .orderByAsc(JngAgentStageResultEntity::getSequenceNo));
+            List<JngAgentRunEventEntity> events =
+                    runEventMapper.loadLatestRunEventsBySessionId(sessionId);
+
+            // 2. 统一压缩生成干净短文件名（≤ 16 字，无标点/非法字符）
+            String compactBaseName = resolveCompactBaseName(sessionId, sessionSummary);
+            String artifactId = IdGenerator.artifactId();
+
+            // 3. 渲染并落盘分析过程 txt（工作区 output/ + 受控归档 archives/artifacts/）
+            String processText = renderProcessArchive(sessionId, operNo, conversationId, sessionSummary, stages, events);
+            String txtFileName = compactBaseName + "_分析过程.txt";
+            Path wsTxtPath = resolveWorkspaceOutputPath(sessionId, operNo, conversationId, txtFileName);
+            Path archiveTxtPath = resolveArchiveArtifactPath(sessionId, operNo, conversationId, artifactId, txtFileName);
+            nasTextWriter.writeAtomic(wsTxtPath, processText);
+            nasTextWriter.writeAtomic(archiveTxtPath, processText);
+            persistFileAsset(
+                    sessionId,
+                    conversationId,
+                    "ANALYSIS",
+                    txtFileName,
+                    "text/plain",
+                    processText.getBytes(StandardCharsets.UTF_8).length,
+                    archiveTxtPath.toString());
+            log.info("[NAS-ARCHIVE] session {} process archived to {} (ws={})", sessionId, archiveTxtPath, wsTxtPath);
+
+            // 4. 生成并归档排查报告 PDF（含分析总结 + 排查客户名单）
+            archiveReportPdfIfApplicable(
+                    sessionId,
+                    operNo,
+                    conversationId,
+                    artifactId,
+                    compactBaseName,
+                    sessionSummary,
+                    stages);
+        } catch (Exception e) {
+            log.error(
+                    "[NAS-ARCHIVE] failed for session {} operNo={} conv={}",
+                    sessionId,
+                    operNo,
+                    conversationId,
+                    e);
+        }
+    }
+
+    /**
+     * 生成并归档终态 PDF 报告：
+     * <ul>
+     *   <li>优先读取本会话落库的 {@code bsg_news_patrol_report} 与 {@code bsg_news_patrol_customers}；</li>
+     *   <li>若无落库报表但存在阶段分析产物（如多阶段分析任务或落库失败兜底），则用终态阶段正文与摘要兜底生成 PDF。</li>
+     * </ul>
+     */
+    private void archiveReportPdfIfApplicable(
+            String sessionId,
+            String operNo,
+            String conversationId,
+            String artifactId,
+            String compactBaseName,
+            AgentSessionSummaryProjection sessionSummary,
+            List<JngAgentStageResultEntity> stages) {
+        try {
+            List<BsgNewsPatrolReportEntity> reports =
+                    patrolReportMapper.selectList(
+                            new LambdaQueryWrapper<BsgNewsPatrolReportEntity>()
+                                    .eq(BsgNewsPatrolReportEntity::getSessionId, sessionId)
+                                    .orderByDesc(BsgNewsPatrolReportEntity::getId)
+                                    .last("LIMIT 1"));
+            BsgNewsPatrolReportEntity report = reports.isEmpty() ? null : reports.get(0);
+            if (report == null && (stages == null || stages.isEmpty())) {
+                // 普通单轮无阶段产物的通用问答不强行产出“排查报告 PDF”
+                return;
+            }
+
+            List<BsgNewsPatrolCustomersEntity> customers = List.of();
+            if (report != null && report.getUid() != null && !report.getUid().isBlank()) {
+                customers =
+                        patrolCustomersMapper.selectList(
+                                new LambdaQueryWrapper<BsgNewsPatrolCustomersEntity>()
+                                        .eq(BsgNewsPatrolCustomersEntity::getUid, report.getUid())
+                                        .orderByAsc(BsgNewsPatrolCustomersEntity::getConductionType)
+                                        .orderByDesc(BsgNewsPatrolCustomersEntity::getUsedAmt)
+                                        .orderByAsc(BsgNewsPatrolCustomersEntity::getId));
+            }
+
+            byte[] pdfBytes;
+            if (report != null) {
+                pdfBytes = patrolReportPdfService.renderFromEntities(report, customers, compactBaseName + "排查报告");
+            } else {
+                JngAgentStageResultEntity lastStage = stages.get(stages.size() - 1);
+                String reportTitle = compactBaseName + "分析报告";
+                String summaryText = lastStage.getSummary();
+                String markdown =
+                        lastStage.getContentMarkdown() != null && !lastStage.getContentMarkdown().isBlank()
+                                ? lastStage.getContentMarkdown()
+                                : (sessionSummary == null ? "" : sessionSummary.getOutputText());
+                pdfBytes =
+                        patrolReportPdfService.renderReportPdf(
+                                reportTitle,
+                                null,
+                                sessionId,
+                                LocalDate.now().toString(),
+                                summaryText,
+                                markdown,
+                                List.of());
+            }
+
+            String pdfFileName = compactBaseName + "_排查报告.pdf";
+            Path wsPdfPath = resolveWorkspaceOutputPath(sessionId, operNo, conversationId, pdfFileName);
+            Path archivePdfPath = resolveArchiveArtifactPath(sessionId, operNo, conversationId, artifactId, pdfFileName);
+            nasTextWriter.writeAtomicBytes(wsPdfPath, pdfBytes);
+            nasTextWriter.writeAtomicBytes(archivePdfPath, pdfBytes);
+            persistFileAsset(
+                    sessionId,
+                    conversationId,
+                    "REPORT_PDF",
+                    pdfFileName,
+                    "application/pdf",
+                    pdfBytes.length,
+                    archivePdfPath.toString());
+            log.info(
+                    "[NAS-ARCHIVE] session {} PDF report archived to {} ({} bytes, customers={})",
+                    sessionId,
+                    archivePdfPath,
+                    pdfBytes.length,
+                    customers.size());
+        } catch (Exception e) {
+            log.error("[NAS-ARCHIVE] PDF report generation failed for session {}", sessionId, e);
+        }
+    }
+
+    /** 基于会话标题压缩生成适合文件名与工作区展示的紧凑短标题（≤ 16 字，无非法字符）。 */
+    private String resolveCompactBaseName(String sessionId, AgentSessionSummaryProjection summary) {
+        try {
+            String rawTitle = summary != null ? summary.getTitle() : null;
+            if (rawTitle == null || rawTitle.isBlank()) {
+                JngAgentSessionEntity session =
+                        sessionMapper.selectOne(
+                                new LambdaQueryWrapper<JngAgentSessionEntity>()
+                                        .select(JngAgentSessionEntity::getTitle, JngAgentSessionEntity::getInputText)
+                                        .eq(JngAgentSessionEntity::getId, sessionId));
+                if (session != null) {
+                    rawTitle = session.getTitle() != null && !session.getTitle().isBlank()
+                            ? session.getTitle()
+                            : session.getInputText();
+                }
+            }
+            if (rawTitle != null && !rawTitle.isBlank()) {
+                String compact = titleGenerateService.generateCompactFileName(rawTitle);
+                if (compact != null && !compact.isBlank()) {
+                    return compact;
+                }
+            }
+        } catch (Exception e) {
+            log.warn("[NAS-ARCHIVE] resolveCompactBaseName failed for session {}", sessionId, e);
+        }
+        return sanitizeSegment(sessionId);
+    }
+
+    /** conversationId 兜底反查：按 sessionId 从 jng_chat_message 反查所属对话 ID。 */
+    private String lookupConversationId(String sessionId) {
+        try {
+            JngChatMessageEntity boundMsg =
+                    chatMessageMapper.selectOne(
+                            new LambdaQueryWrapper<JngChatMessageEntity>()
+                                    .select(JngChatMessageEntity::getConversationId)
+                                    .eq(JngChatMessageEntity::getTaskSessionId, sessionId)
+                                    .last("LIMIT 1"));
+            String conv = boundMsg == null ? null : boundMsg.getConversationId();
+            if (conv != null && !conv.isBlank()) {
+                log.info("[NAS-ARCHIVE] conversationId fallback resolved for session {} -> {}", sessionId, conv);
+                return conv;
+            }
+        } catch (Exception e) {
+            log.warn("[NAS-ARCHIVE] conversationId fallback lookup failed for session {}", sessionId, e);
+        }
+        return null;
+    }
+
+    /** 解析任务工作区输出路径：{nas.readWirte}/{operNo}/{conversationId}/tasks/{sessionId}/output/{fileName} */
+    private Path resolveWorkspaceOutputPath(
+            String sessionId, String operNo, String conversationId, String fileName) {
+        return Path.of(
+                workspaceRoot,
+                sanitizeSegment(operNo),
+                sanitizeSegment(conversationId),
+                "tasks",
+                sanitizeSegment(sessionId),
+                "output",
+                fileName);
+    }
+
+    /** 解析受控归档路径：{nas.read}/artifacts/{operNo}/{conversationId}/{sessionId}/{artifactId}/{fileName} */
+    private Path resolveArchiveArtifactPath(
+            String sessionId, String operNo, String conversationId, String artifactId, String fileName) {
+        return Path.of(
+                archiveRoot,
+                "artifacts",
+                sanitizeSegment(operNo),
+                sanitizeSegment(conversationId),
+                sanitizeSegment(sessionId),
+                sanitizeSegment(artifactId),
+                fileName);
+    }
+
+    /** 路径段清洗：空值用 default，仅允许安全目录字符。 */
+    private String sanitizeSegment(String value) {
+        if (value == null || value.isBlank()) {
+            return "default";
+        }
+        return value.replaceAll("[^A-Za-z0-9._-]", "_");
+    }
+
+    /** 聚合渲染运行分析过程 txt 全文。 */
+    private String renderProcessArchive(
+            String sessionId,
+            String operNo,
+            String conversationId,
+            AgentSessionSummaryProjection session,
+            List<JngAgentStageResultEntity> stages,
+            List<JngAgentRunEventEntity> events) {
+        StringBuilder sb = new StringBuilder(64 * 1024);
+        String sep = "================================================================\n";
+        String sub = "----------------------------------------------------------------\n";
+
+        sb.append(sep).append("RUN ARCHIVE\n");
+        sb.append("sessionId     = ").append(sessionId).append('\n');
+        sb.append("operNo        = ").append(orDash(operNo)).append('\n');
+        sb.append("conversationId= ").append(orDash(conversationId)).append('\n');
+        if (session != null) {
+            sb.append("agentId       = ").append(orDash(session.getAgentId())).append('\n');
+            sb.append("title         = ").append(orDash(session.getTitle())).append('\n');
+            sb.append("status        = ").append(orDash(session.getStatus())).append('\n');
+            sb.append("currentStage  = ").append(orDash(session.getCurrentStage())).append('\n');
+            sb.append("model         = ").append(orDash(session.getModelName())).append('\n');
+            sb.append("startedAt     = ").append(fmtTs(session.getStartedAt())).append('\n');
+            sb.append("finishedAt    = ").append(fmtTs(session.getFinishedAt())).append('\n');
+        }
+        sb.append("archivedAt    = ").append(fmtTs(LocalDateTime.now())).append('\n');
+
+        sb.append(sep).append("INPUT\n");
+        sb.append(session != null && session.getInputText() != null ? session.getInputText() : "(no input)")
+                .append('\n');
+
+        sb.append(sep).append("STAGE RESULTS (").append(stages.size()).append(")\n");
+        for (int i = 0; i < stages.size(); i++) {
+            JngAgentStageResultEntity s = stages.get(i);
+            sb.append(sub)
+                    .append('[').append(i + 1).append('/').append(stages.size()).append("] ")
+                    .append(orDash(s.getStageCode()))
+                    .append(" (").append(orDash(s.getStageName())).append(", ")
+                    .append(orDash(s.getStatus())).append(", seq=").append(s.getSequenceNo()).append(")\n");
+            sb.append("summary   : ").append(orDash(s.getSummary())).append('\n');
+            sb.append("-- markdown --\n");
+            sb.append(s.getContentMarkdown() == null ? "" : s.getContentMarkdown()).append('\n');
+            sb.append("-- data(json) --\n");
+            sb.append(prettyJson(s.getDataJson()));
+        }
+
+        sb.append(sep).append("EVENT LOG (").append(events.size()).append(")\n");
+        long eventBudget = Math.max(1024, MAX_FILE_BYTES / 4);
+        long eventBytes = 0;
+        int shown = 0;
+        boolean truncated = false;
+        for (JngAgentRunEventEntity e : events) {
+            String line = "#" + e.getSequenceNo() + " [" + orDash(e.getEventType()) + "] "
+                    + compactJson(e.getPayloadJson()) + "\n";
+            if (eventBytes + line.length() > eventBudget) {
+                truncated = true;
+                break;
+            }
+            sb.append(line);
+            eventBytes += line.length();
+            shown++;
+        }
+        if (truncated) {
+            sb.append("[TRUNCATED: total ").append(events.size()).append(" events, showing first ")
+                    .append(shown).append("]\n");
+        }
+
+        sb.append(sep).append("OUTPUT\n");
+        sb.append(session != null && session.getOutputText() != null ? session.getOutputText() : "(no output)")
+                .append('\n');
+        sb.append(sep).append("END OF ARCHIVE\n");
+
+        byte[] bytes = sb.toString().getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > MAX_FILE_BYTES) {
+            log.warn("[NAS-ARCHIVE] session {} rendered {} bytes exceeds limit {}, truncating tail",
+                    sessionId, bytes.length, MAX_FILE_BYTES);
+            String cut = new String(bytes, 0, (int) MAX_FILE_BYTES, StandardCharsets.UTF_8);
+            return cut + "\n[TRUNCATED BY SIZE LIMIT]\n" + sep + "END OF ARCHIVE\n";
+        }
+        return sb.toString();
+    }
+
+    private String orDash(String v) {
+        return v == null || v.isBlank() ? "-" : v;
+    }
+
+    private String fmtTs(LocalDateTime t) {
+        return t == null ? "-" : TS.format(t);
+    }
+
+    private String prettyJson(String json) {
+        if (json == null || json.isBlank()) {
+            return "(empty)\n";
+        }
+        try {
+            return objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(objectMapper.readTree(json)) + "\n";
+        } catch (Exception e) {
+            return json + "\n";
+        }
+    }
+
+    private String compactJson(String json) {
+        if (json == null || json.isBlank()) {
+            return "{}";
+        }
+        try {
+            return objectMapper.writeValueAsString(objectMapper.readTree(json));
+        } catch (Exception e) {
+            return json.replace("\n", "\\n");
+        }
+    }
+
+    /** 将归档文件元数据登记到 jng_file_asset，供前端检索、在线预览与下载。 */
+    private void persistFileAsset(
+            String sessionId,
+            String conversationId,
+            String resourceType,
+            String relativePath,
+            String mediaType,
+            int sizeBytes,
+            String fileUrl) {
+        try {
+            JngFileAssetEntity asset = new JngFileAssetEntity();
+            asset.setId(IdGenerator.fileAssetId());
+            asset.setConversationId(conversationId == null || conversationId.isBlank() ? "default" : conversationId);
+            asset.setSessionId(sessionId);
+            asset.setResourceType(resourceType);
+            asset.setRelativePath(relativePath);
+            asset.setContent("");
+            asset.setMediaType(mediaType);
+            asset.setSizeBytes(sizeBytes);
+            asset.setChecksum("");
+            asset.setFileUrl(fileUrl);
+            fileAssetMapper.insert(asset);
+            log.info("[NAS-ARCHIVE] file asset inserted: session={}, type={}, file_url={}",
+                    sessionId, resourceType, fileUrl);
+        } catch (Exception e) {
+            log.warn("[NAS-ARCHIVE] persistFileAsset failed for session {} type={}", sessionId, resourceType, e);
+        }
+    }
+}

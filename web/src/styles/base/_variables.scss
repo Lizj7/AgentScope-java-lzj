@@ -1,0 +1,8 @@
+// 主题色变量
+$theme: #1b6bef;
+$font-theme-color: #1b6bef;
+
+// Color mixin
+@mixin color($color, $property: 'color') {
+    #{$property}: $color;
+}

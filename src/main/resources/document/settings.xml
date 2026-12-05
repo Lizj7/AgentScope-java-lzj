@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="utf-8"?>
+<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0 http://maven.apache.org/xsd/settings-1.0.0.xsd">
+  
+  <localRepository>你本地的仓库路径，如：【D:\wyj\maven】</localRepository>
+  
+  <offline>false</offline>
+  
+  <pluginGroups></pluginGroups>
+  
+  <proxies></proxies>
+  
+  <servers></servers>
+  
+  <mirrors>
+    <mirror>
+      <mirrorOf>central</mirrorOf>
+      <id>nexus-3.38.0-01-hzbank-maven-group-public</id>
+      <url>http://devops.hzbtest:38081/repository/hzbank-maven-group-public/</url>
+    </mirror>
+  </mirrors>
+  
+  <profiles>
+    <profile>
+      <id>hzbank</id>
+      <repositories>
+      
+        <repository>
+          <id>nexus-3.38.0-01-hzbank-maven-group-public</id>
+          <url>http://devops.hzbtest:38081/repository/hzbank-maven-group-public/</url>
+          <releases>
+            <enabled>true</enabled>
+          </releases>
+          <snapshots>
+            <enabled>true</enabled>
+            <updatePolicy>always</updatePolicy>
+          </snapshots>
+        </repository>
+
+        <repository>
+          <id>nexus-3.38.0-01-hzbank-maven-hosted-release</id>
+          <url>http://devops.hzbtest:38081/repository/hzbank-maven-hosted-release/</url>
+          <releases>
+            <enabled>true</enabled>
+          </releases>
+          <snapshots>
+            <enabled>true</enabled>
+            <updatePolicy>always</updatePolicy>
+          </snapshots>
+        </repository>
+
+        <repository>
+          <id>nexus-3.38.0-01-hzbank-maven-hosted-snapshot</id>
+          <url>http://devops.hzbtest:38081/repository/hzbank-maven-hosted-snapshot/</url>
+          <releases>
+            <enabled>true</enabled>
+          </releases>
+          <snapshots>
+            <enabled>true</enabled>
+            <updatePolicy>always</updatePolicy>
+          </snapshots>
+        </repository>
+        
+        <repository>
+          <id>nexus-3.38.0-01-hzbank-maven-hosted-thirdparty</id>
+          <url>http://devops.hzbtest:38081/repository/hzbank-maven-hosted-thirdparty/</url>
+          <releases>
+            <enabled>true</enabled>
+          </releases>
+          <snapshots>
+            <enabled>true</enabled>
+            <updatePolicy>always</updatePolicy>
+          </snapshots>
+        </repository>
+        
+        <repository>
+          <id>nexus-2.14.14-01-public</id>
+          <url>http://192.68.70.51:8081/nexus/content/groups/public/</url>
+          <releases>
+            <enabled>true</enabled>
+          </releases>
+          <snapshots>
+            <enabled>true</enabled>
+            <updatePolicy>always</updatePolicy>
+          </snapshots>
+        </repository>
+        
+        <repository>
+          <id>nexus-2.3.1-01-public</id>
+          <url>http://197.78.1.14:8081/nexus/content/groups/public/</url>
+          <releases>
+            <enabled>true</enabled>
+          </releases>
+          <snapshots>
+            <enabled>true</enabled>
+            <updatePolicy>always</updatePolicy>
+          </snapshots>
+        </repository>
+        
+        <repository>
+          <id>nexus-2.3.1-01-hzbank_group</id>
+          <url>http://197.78.1.14:8081/nexus/content/groups/hzbank_group/</url>
+          <releases>
+            <enabled>true</enabled>
+          </releases>
+          <snapshots>
+            <enabled>true</enabled>
+            <updatePolicy>always</updatePolicy>
+          </snapshots>
+        </repository>
+        
+      </repositories>
+    </profile>
+  </profiles>
+  <activeProfiles>
+    <activeProfile>hzbank</activeProfile>
+  </activeProfiles>
+</settings>

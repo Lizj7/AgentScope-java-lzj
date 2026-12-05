@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hzbank.risk.newsagent.mapper.platform.JngChatMessageMapper">
+
+    <resultMap id="patrolCustomerUidTitleResult"
+               type="com.hzbank.risk.newsagent.mapper.platform.projection.PatrolCustomerUidTitleProjection"
+               autoMapping="false">
+        <result column="uid" property="uid"/>
+        <result column="title" property="title"/>
+    </resultMap>
+
+    <!-- 查询会话下所有成功智能体任务产出的排查名单 uid 与 title 去重组合 -->
+    <select id="listPatrolCustomerUids" resultMap="patrolCustomerUidTitleResult">
+        SELECT DISTINCT c.uid AS uid, s.title AS title
+        FROM jng_chat_message m
+        JOIN jng_agent_session s ON s.id = m.task_session_id AND s.status = 'succeeded'
+        JOIN bsg_news_patrol_customers c ON c.session_id = s.id
+        WHERE m.conversation_id = #{conversationId}
+          AND m.task_session_id IS NOT NULL
+          AND m.agent_id IS NOT NULL
+          AND m.status = 'succeeded'
+    </select>
+
+    <resultMap id="latestTaskTitleResult"
+               type="com.hzbank.risk.newsagent.mapper.platform.projection.LatestTaskTitleProjection"
+               autoMapping="false">
+        <result column="title" property="title"/>
+        <result column="finished_at" property="finishedAt"/>
+        <result column="session_id" property="sessionId"/>
+    </resultMap>
+
+    <!-- 查询会话下最新一笔成功智能体任务的标题、完成时间与任务会话ID（用于消息推送通知留痕） -->
+    <select id="findLatestSucceededTask" resultMap="latestTaskTitleResult">
+        SELECT s.title AS title, s.finished_at AS finished_at, m.task_session_id AS session_id
+        FROM jng_chat_message m
+        JOIN jng_agent_session s ON s.id = m.task_session_id AND s.status = 'succeeded'
+        WHERE m.conversation_id = #{conversationId}
+          AND m.task_session_id IS NOT NULL
+          AND m.agent_id IS NOT NULL
+          AND m.status = 'succeeded'
+        ORDER BY s.finished_at DESC
+        LIMIT 1
+    </select>
+
+</mapper>

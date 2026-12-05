@@ -1,0 +1,201 @@
+html,
+body,
+button,
+input,
+select,
+textarea {
+    font-family: SourceHanSansCN-Regular,Arial,Helvetica,Microsoft YaHei,"微软雅黑",sans-serif;
+}
+
+.sys-mac,
+.sys-mac body,
+.sys-mac button,
+.sys-mac input,
+.sys-mac select,
+.sys-mac textarea {
+    font-family: Arial,Helvetica,Microsoft YaHei,"微软雅黑",sans-serif;
+}
+
+.height100b {
+  height: 100%;
+}
+
+.width100b {
+  width: 100% !important;
+}
+
+.flex{
+  display: flex;
+}
+
+.f-tac{
+    text-align: center;
+}
+
+
+/*
+margin
+*/
+$i:40;
+
+@while $i>=0 {
+    .f-m#{$i} {
+        margin: #{$i}px;
+    }
+
+    .f-mtb#{$i} {
+        margin-top: #{$i}px;
+        margin-bottom: #{$i}px;
+    }
+
+    .f-mlr#{$i} {
+        margin-left: #{$i}px;
+        margin-right: #{$i}px;
+    }
+
+    .f-mt#{$i} {
+        margin-top: #{$i}px;
+    }
+
+    .f-mb#{$i} {
+        margin-bottom: #{$i}px;
+    }
+
+    .f-ml#{$i} {
+        margin-left: #{$i}px;
+    }
+
+    .f-mr#{$i} {
+        margin-right: #{$i}px;
+    }
+
+    $i:$i - 2;
+}
+
+.blue {
+  color: var(--el-color-primary);
+}
+
+.red {
+  color: var(--el-color-red);
+}
+
+/*
+手指
+*/
+.f-cp {
+    cursor: pointer;
+}
+
+/*
+align
+*/
+.f-tal{
+    text-align: left;
+}
+
+.f-tar{
+    text-align: right;
+}
+
+.f-tac{
+    text-align: center;
+}
+
+.f-wb{
+    font-weight: bold;
+}
+
+.f-wn {
+    font-weight: normal;
+}
+
+/*common width*/
+
+.form-half, input.form-half {
+  width: 88.5px;
+}
+
+.width220 {
+  width: 220px !important;
+}
+
+.width103 {
+  width: 103px !important;
+}
+
+.width102 {
+  width: 102px !important;
+}
+
+.width-auto {
+  width: auto !important;
+}
+
+.width10b {
+  width: 10% !important;
+}
+
+.width15b {
+  width: 15% !important;
+}
+
+.width18b {
+  width: 18% !important;
+}
+
+.width20b {
+  width: 20% !important;
+}
+
+.width25b {
+  width: 25% !important;
+}
+
+.width30b {
+  width: 30% !important;
+}
+
+.width40b {
+  width: 40% !important;
+}
+
+.width50b {
+  width: 50% !important;
+}
+
+.width60b {
+  width: 60% !important;
+}
+
+.width70b {
+  width: 70% !important;
+}
+
+.width80b {
+  width: 80% !important;
+}
+
+.width90b {
+  width: 90% !important;
+}
+
+.width100b {
+  width: 100% !important;
+}
+
+.height100b {
+  height: 100%;
+}
+
+//默认卡片
+.el-card{
+  .el-card__header{
+    color:#1F2B44;
+    font-size: 16px;
+    font-weight: 900;
+    padding: 0 16px;
+    height: 48px;
+    line-height: 48px;
+  }
+}

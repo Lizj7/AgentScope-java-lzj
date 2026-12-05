@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<configuration>
+
+    <property name="OS_NAME" value="${os.name}"/>
+    <property name="APP_NAME" value="risk-agent"/>
+    <property name="LOG_HOME" value="${user.dir}/logs/"/>
+    <property name="TRACE_ENCODE_PATTERN"
+              value="%d{yyyy-MM-dd HH:mm:ss.SSS} [${APP_NAME},%X{traceId:-},%X{spanId:-}] [%thread] %-5level %logger{80} - %msg%n"/>
+
+    <!-- 控制台输出，仅限本地 -->
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder class="ch.qos.logback.classic.encoder.PatternLayoutEncoder">
+            <pattern>${TRACE_ENCODE_PATTERN}</pattern>
+        </encoder>
+    </appender>
+
+    <!-- 按照每天生成日志文件 -->
+    <appender name="FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+        <file>${LOG_HOME}/output.log</file>
+        <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+            <!--日志文件输出的文件名-->
+            <fileNamePattern>${LOG_HOME}/output.log.%d{yyyy-MM-dd}.%i.log.zip</fileNamePattern>
+            <maxFileSize>100MB</maxFileSize>
+            <maxHistory>7</maxHistory>
+            <totalSizeCap>10GB</totalSizeCap>
+        </rollingPolicy>
+        <encoder class="ch.qos.logback.classic.encoder.PatternLayoutEncoder">
+            <pattern>${TRACE_ENCODE_PATTERN}</pattern>
+        </encoder>
+    </appender>
+
+    <!-- 异步输出 ASYNC_FILE -->
+    <appender name="ASYNC_FILE" class="ch.qos.logback.classic.AsyncAppender">
+        <!-- 默认的队列的深度为256，该值会影响性能 -->
+        <queueSize>8192</queueSize>
+        <!-- 默认 discardingThreshold = queueSize × 20% -->
+        <!-- 当 队列剩余容量 <= discardingThreshold 时，丢弃 TRACE/DEBUG/INFO 日志-->
+        <!-- 当 discardingThreshold = 0 时，不丢弃任何日志，可能阻塞或OOM-->
+        <discardingThreshold>0</discardingThreshold>
+        <!-- 默认 false ，设为 true 则队列满立即丢弃，不阻塞，但丢失日志风险高 -->
+        <neverBlock>false</neverBlock>
+        <!-- 添加附加的 appender ，最多只能添加一个 -->
+        <appender-ref ref="FILE"/>
+    </appender>
+
+
+    <logger name="com.alibaba.druid.filter.stat.StatFilter" level="ERROR" additivity="false">
+        <appender-ref ref="CONSOLE"/>
+    </logger>
+
+    <logger name="org.springframework" level="WARN" />
+    <logger name="org.apache" level="WARN" />
+    <logger name="com.netflix" level="WARN" />
+    <logger name="net.sf" level="WARN" />
+    <logger name="com.zaxxer.hikari.pool" level="WARN" />
+    <logger name="org.apache.rocketmq.client.impl.consumer.RebalanceService" level="OFF" />
+    <logger name="com.xxl.job.core.thread.ExecutorRegistryThread" level="WARN" />
+    <logger name="RocketmqClient" level="WARN" />
+
+    <!-- MyBatis SQL 日志：仅控制台输出，不写入日志文件 -->
+    <logger name="com.hzbank.risk.newsagent.mapper" level="INFO" additivity="false">
+        <appender-ref ref="CONSOLE"/>
+    </logger>
+
+    <root>
+        <level value="INFO" />
+        <appender-ref ref="CONSOLE" />
+        <appender-ref ref="ASYNC_FILE" />
+    </root>
+
+</configuration>

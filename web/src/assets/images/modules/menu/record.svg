@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="24px" height="24px" viewBox="0 0 24 24" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+    <title>记录</title>
+    <g id="主体框架页面" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd" opacity="0.45">
+        <g id="首页-顶部菜单-2二级菜单备份" transform="translate(-1608, -8)" fill="#1F2B44">
+            <g id="编组-9备份" transform="translate(1590, 0)">
+                <g id="记录" transform="translate(30, 20) rotate(90) translate(-30, -20)translate(18, 8)">
+                    <rect id="矩形" opacity="0" x="0" y="0" width="24" height="24"></rect>
+                    <path d="M12,6 C12.8284271,6 13.5,5.32842712 13.5,4.5 C13.5,3.67157288 12.8284271,3 12,3 C11.1715729,3 10.5,3.67157288 10.5,4.5 C10.5,5.32842712 11.1715729,6 12,6 Z M12,13.5 C12.8284271,13.5 13.5,12.8284271 13.5,12 C13.5,11.1715729 12.8284271,10.5 12,10.5 C11.1715729,10.5 10.5,11.1715729 10.5,12 C10.5,12.8284271 11.1715729,13.5 12,13.5 Z M12,21 C12.8284271,21 13.5,20.3284271 13.5,19.5 C13.5,18.6715729 12.8284271,18 12,18 C11.1715729,18 10.5,18.6715729 10.5,19.5 C10.5,20.3284271 11.1715729,21 12,21 Z" id="形状结合"></path>
+                </g>
+            </g>
+        </g>
+    </g>
+</svg>

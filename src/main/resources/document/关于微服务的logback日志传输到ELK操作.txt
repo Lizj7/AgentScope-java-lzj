@@ -1,0 +1,28 @@
+首先 pom 新增以下两个 jar
+
+<!--logback日志传输给ELK-->
+<dependency>
+	<groupId>net.logstash.logback</groupId>
+	<artifactId>logstash-logback-encoder</artifactId>
+	<version>7.2</version>
+</dependency>
+
+<dependency>
+	<groupId>org.codehaus.janino</groupId>
+	<artifactId>janino</artifactId>
+</dependency>
+
+然后把脚手架的 logback.xml 文件直接覆盖你们自己的文件
+替换 <property name="APP_NAME" value="micro-client-example"/> 为你们自己的服务名
+
+注意开通网络！！！！！！
+
+<!--注意测试环境和生产环境需要手动切换IP和端口-->
+测试：
+<destination>197.68.6.116:5045,197.68.6.117:5045,197.68.6.118:5045</destination>
+生产：
+<destination>178.78.15.118:8045,178.78.15.119:8045</destination>
+
+最后
+测试环境通知开发七部王杨杰需要配置日志的服务名，做ELK配置
+生产环境通知开发七部王杨杰联系运维楼伟超进行生产配置

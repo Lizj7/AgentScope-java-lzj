@@ -1,0 +1,275 @@
+### ============================================================
+### 恒大暴雷舆情分析 Agent - 注册 + 验证脚本 (.http)
+###
+### 场景：
+###   输入"恒大暴雷对杭州银行会有影响吗" -> Agent 先触发联网 Skill，
+###   调百度 MCP(bd_search) 返回 top5 消息 -> 用户选择关注的客户 ->
+###   Agent 触发查敞口 Skill(query_risk_profile_exposure_by_cust_no)，
+###   从 bsg_customer_risk_profile_snapshot 取数 -> 输出受影响客户明细。
+###
+### 使用方法（IDEA HTTP Client / Postman）：
+###   1. {{BASE_URL}} 默认 http://158.2.120.145:8080，按需改
+###   2. {{TOKEN}} 替换为你的 JWT
+###   3. 按编号顺序执行；每步把上一级返回的 id 填进下一步的变量
+###      （IDEA 中可手动替换，或用下方注释里的动态取值提示）
+###
+### 鉴权：/api/v1/** 需 Header: Token: <JWT>
+###        /mcp/**    免鉴权（白名单）
+### ============================================================
+
+@BASE_URL = http://158.2.120.145:8081
+@TOKEN = <YOUR_JWT_TOKEN>
+
+# ==================== 阶段一：注册资源 ====================
+
+# ---------- 1a. 注册 MCP Server：联网搜索（/mcp/web-search） ----------
+# web-search 是 Streamable-HTTP MCP server，现仅暴露：bd_search / query_rela_data
+# （客户敞口两个工具已拆分到独立 server risk-profile，见 1b）
+# 返回中的 id 记为 {{mcpWebSearchId}}
+
+POST {{BASE_URL}}/api/v1/mcp-servers
+Token: {{TOKEN}}
+Content-Type: application/json
+
+{
+  "name": "web-search-mcp",
+  "displayName": "智能搜索MCP(百度+关联图谱)2.0",
+  "description": "封装百度千帆AI智能搜索与关联图谱查询，暴露 bd_search、query_rela_data 工具",
+  "transport": "http",
+  "url": "{{BASE_URL}}/mcp/web-search",
+  "toolAllowlistJson": [
+    "bd_search",
+    "query_rela_data"
+  ],
+  "executionTimeout": 60.0,
+  "status": "active"
+}
+
+###
+
+# ---------- 1b. 注册 MCP Server：客户舆情敞口（/mcp/risk-profile） ----------
+# 新增的独立 MCP server，专门暴露 bsg_customer_risk_profile_snapshot 宽表查询：
+#   search_risk_profile_by_industry / query_risk_profile_exposure_by_cust_no
+# 返回中的 id 记为 {{mcpRiskProfileId}}
+
+POST {{BASE_URL}}/api/v1/mcp-servers
+Token: {{TOKEN}}
+Content-Type: application/json
+
+{
+  "name": "risk-profile-mcp",
+  "displayName": "客户舆情敞口MCP",
+  "description": "封装客户舆情排查宽表查询，暴露 search_risk_profile_by_industry、query_risk_profile_exposure_by_cust_no 工具",
+  "transport": "http",
+  "url": "{{BASE_URL}}/mcp/risk-profile",
+  "toolAllowlistJson": [
+    "search_risk_profile_by_industry",
+    "query_risk_profile_exposure_by_cust_no"
+  ],
+  "executionTimeout": 60.0,
+  "status": "active"
+}
+
+###
+
+# ---------- 2. 注册 Skill：编排器（orchestrator，定义两阶段工作流） ----------
+# Agent 必须恰好绑定一个 skillType=orchestrator 的 Skill；其 markdown 的 YAML frontmatter
+# 需含 workflow 清单（version/initial/stages），运行时由 WorkflowGuard 强制阶段转换与出口要求。
+# 三阶段设计：
+#   news_screening    -> 成功调 bd_search + customer_relation_confirmation 人工确认 + 发布结果
+#   exposure_query    -> 加载敞口 capability，成功调 query_risk_profile_exposure_by_cust_no + 发布结果
+#   report_generation -> terminal，发布最终报告
+# 返回中的 latestVersionId 记为 {{skillOrchestratorVersionId}}
+
+POST {{BASE_URL}}/api/v1/skills
+Token: {{TOKEN}}
+Content-Type: application/json
+
+{
+  "name": "hengda-impact-orchestrator",
+  "displayName": "恒大暴雷影响排查编排",
+  "description": "编排'联网舆情检索 -> 用户确认关注客户 -> 行内敞口查询 -> 汇总报告'两阶段工作流",
+  "skillType": "orchestrator",
+  "markdown": "---\nname: hengda-impact-orchestrator\ndescription: 编排恒大暴雷舆情对客户敞口的两阶段排查工作流\nworkflow:\n  version: 1\n  initial: news_screening\n  stages:\n    news_screening:\n      next:\n        - exposure_query\n      exit_requires:\n        tools:\n          - bd_search\n        human_interactions:\n          - customer_relation_confirmation\n        stage_output: true\n    exposure_query:\n      next:\n        - report_generation\n      exit_requires:\n        tools:\n          - query_risk_profile_exposure_by_cust_no\n        stage_output: true\n    report_generation:\n      terminal: true\n      exit_requires:\n        stage_output: true\n---\n\n# 工作流说明（恒大暴雷对杭州银行客户敞口影响排查）\n\n## 阶段一 news_screening（联网舆情检索）\n- 使用工具 `bd_search` 召回与事件相关的最新舆情网页（关键词如\"恒大集团 债务违约 关联房企 进展\"，recency=month）。\n- 提炼 top5 关键消息（标题/来源/时间/一句话摘要），优先监管处罚、债务违约、诉讼冻结、评级下调等强风险信号。\n- 提取可能受影响的行内客户名称或行业关键词，调用 `RequestHumanInput`（interaction_type=customer_relation_confirmation）请用户确认要重点排查的客户。\n- 调用 `PublishStageResult` 发布本阶段结果（top5 消息 + 候选客户清单）。\n- 调用 `UpdateStage` 切换到 exposure_query。\n\n## 阶段二 exposure_query（客户敞口查询）\n- 用 `load_skill_through_path` 加载 capability『客户敞口查询』(skill_id=customer-exposure-query, path=SKILL.md)。\n- 按该能力指引定位 cust_no（必要时用 search_risk_profile_by_industry 模糊匹配），再逐户调用 `query_risk_profile_exposure_by_cust_no` 取各币种敞口。\n- 调用 `PublishStageResult` 发布逐户敞口明细。\n- 调用 `UpdateStage` 切换到 report_generation。\n\n## 阶段三 report_generation（汇总报告，终止）\n- 把所有非零敞口客户汇总成表格，开头固定为\"<事件短语>，对以下客户有影响，他们的详细信息如下：\"。\n- 附合计敞口规模与简短风控建议；若全部为 0/未知则说明无有效敞口、风险可控。\n- 调用 `PublishStageResult` 发布最终报告后结束。\n\n约束：所有数字必须来自工具真实返回，严禁编造客户号或敞口金额。",
+  "publish": true,
+  "mcpServerIds": []
+}
+
+###
+
+# ---------- 3. 注册 Skill：联网舆情检索（capability，依赖 bd_search 工具） ----------
+# markdown 指导 LLM：用 bd_search 全网召回，提炼 top5 消息，并提示用户选择关注客户。
+# mcpServerIds 填第 1a 步返回的 mcpWebSearchId。publish=true 直接发布版本。
+# 返回中的 latestVersionId 记为 {{skillSearchVersionId}}，id 记为 {{skillSearchId}}
+
+POST {{BASE_URL}}/api/v1/skills
+Token: {{TOKEN}}
+Content-Type: application/json
+
+{
+  "name": "baidu-news-search",
+  "displayName": "联网舆情检索",
+  "description": "调用百度智能搜索召回舆情网页，提炼 top5 关键消息并提示用户选择需要重点关注的客户",
+  "skillType": "capability",
+  "markdown": "---\nname: baidu-news-search\ndescription: 联网检索舆情并提炼 top5 消息，引导用户筛选关注客户\n---\n\n# 任务\n针对用户提出的舆情问题（如\"恒大暴雷对杭州银行会有影响吗\"），完成以下三步：\n\n## 第一步：联网检索\n使用工具 `bd_search`，参数：\n- `query`: 将用户问题改写为适合搜索引擎的关键词组合，例如 \"恒大集团 债务违约 最新进展 关联房企\"\n- `search_recency_filter`: 设为 `month`（近一个月），保证时效性\n\n## 第二步：提炼 Top5 消息\n从搜索结果中挑选最相关的 5 条，每条输出：序号、标题、来源、发布时间、一句话摘要。\n优先选取：监管处罚、债务违约、诉讼冻结、股权变动、评级下调等强风险信号。\n\n## 第三步：引导用户筛选客户\n在 top5 消息之后，提取可能受影响的**行内客户名称/行业关键词**（如\"恒大地产\"\"某建筑企业\"\"地产业\"），\n以列表形式呈现，并明确提示用户：\n\"请回复您希望重点排查的客户名称或行业关键词，我将为您查询其在行内的敞口情况。\"\n\n## 输出格式\n```\n【联网舆情检索结果】\n1. <标题> | 来源:<xx> | 时间:<yyyy-mm-dd>\n   摘要: <一句话>\n... (共5条)\n\n【建议重点关注的客户/行业】\n- <客户名或行业词> ...\n\n请告诉我您需要重点关注哪些客户？\n```\n\n注意：本阶段只检索和展示，不查询敞口数据。等待用户明确选择后再进入下一阶段。",
+  "publish": true,
+  "mcpServerIds": ["{{mcpWebSearchId}}"]
+}
+
+###
+
+# ---------- 4. 注册 Skill：客户敞口查询（capability，依赖 query_risk_profile_exposure_by_cust_no） ----------
+# markdown 指导 LLM：对用户选定的客户，逐个查敞口，汇总为最终报告。
+# 返回中的 latestVersionId 记为 {{skillExposureVersionId}}
+
+POST {{BASE_URL}}/api/v1/skills
+Token: {{TOKEN}}
+Content-Type: application/json
+
+{
+  "name": "customer-exposure-query",
+  "displayName": "客户敞口查询",
+  "description": "根据用户选定的客户，查询 bsg_customer_risk_profile_snapshot 宽表中的各币种敞口，汇总成受影响客户明细报告",
+  "skillType": "capability",
+  "markdown": "---\nname: customer-exposure-query\ndescription: 查询用户选定客户的行内敞口并汇总成风险报告\n---\n\n# 任务\n基于用户在对话中确认要重点关注的客户（名称或行业关键词），完成敞口排查并输出最终结论。\n\n## 第一步：定位客户号\n若用户给的是**行业关键词**（如\"房地产\"\"建筑业\"），先用工具 `search_risk_profile_by_industry`，参数 `keyword` 传该词，拿到匹配的客户号(cust_no)与客户名称(cust_name)列表。\n若用户直接给了**具体客户名**，结合上下文推断其 cust_no；无法确定 cust_no 时，用 `search_risk_profile_by_industry` 以客户名作为 keyword 模糊匹配。\n\n## 第二步：逐户查敞口\n对上一步得到的每个 cust_no，调用工具 `query_risk_profile_exposure_by_cust_no`，参数 `cust_no` 传客户号，\n取得该客户在各币种下的 exposure_amount 与 currency。\n注意：exposure_amount 为 null 表示未知，0 表示确认无敞口。\n\n## 第三步：汇总输出\n将所有有非零敞口的客户汇总，按下列模板输出最终结论：\n\n```\n恒大暴雷，对以下客户有影响，他们的详细信息如下：\n\n| 序号 | 客户号 | 客户名称 | 币种 | 敞口金额 |\n|------|--------|----------|------|----------|\n| 1 | CUST001 | XX公司 | CNY | 1,200,000.00 |\n| ... |\n\n【风险提示】\n- 合计敞口规模：<各币种分别小计>\n- 建议措施：<根据敞口大小给出的简短风控建议，如压缩授信/加强监测/要求追加担保等>\n```\n\n若所有客户敞口均为 0 或未知，则输出：\"经排查，上述客户在我行当前无有效敞口记录，风险可控。\"并附已查询客户清单。",
+  "publish": true,
+  "mcpServerIds": ["73e6cd9d-4944-45eb-9030-5e1860b86412"]
+}
+
+###
+
+# ---------- 5. 创建 Agent：绑定 1 个编排器 + 2 个 capability Skill + 2 个 MCP Server ----------
+# orchestratorSkillVersionId 填第 2 步（编排器）返回的 latestVersionId —— 必须恰好一个。
+# capabilitySkillVersionIds 填第 3、4 步返回的 latestVersionId。
+# mcpServerIds 同时绑定第 1a 步的 mcpWebSearchId 与第 1b 步的 mcpRiskProfileId。
+# systemPrompt 描述两阶段流程，让 Agent 知道何时调哪个 Skill。
+# 返回中的 id 记为 {{agentId}}
+
+POST {{BASE_URL}}/api/v1/agents
+Token: {{TOKEN}}
+Content-Type: application/json
+
+{
+  "name": "hengda-impact-analyst",
+  "description": "舆情驱动的客户敞口排查智能体：先联网检索舆情，再按用户筛选查行内敞口并出报告",
+  "systemPrompt": "你是一个银行风险管理舆情分析智能体，专门处理'某外部风险事件对我行客户敞口有何影响'类问题。\n\n工作流程分两个阶段，严格按顺序执行：\n\n【阶段一：联网舆情检索】\n当用户提出一个舆情问题（尚未指定具体客户）时，使用『联网舆情检索』能力：\n1. 调用百度智能搜索召回相关网页；\n2. 提炼 top5 关键消息（标题/来源/时间/摘要）；\n3. 给出建议重点关注的客户或行业列表；\n4. 停下来，提示用户选择要重点排查的客户。\n此阶段结束，等待用户回复，不要自行猜测客户去查敞口。\n\n【阶段二：客户敞口查询】\n当用户在后续对话中明确了要关注的客户（名称或行业关键词）后，使用『客户敞口查询』能力：\n1. 定位对应行内客户号；\n2. 逐户查询各币种敞口；\n3. 按固定模板输出最终报告，开头固定为：\"恒大暴雷，对以下客户有影响，他们的详细信息如下：\"（其中\"恒大暴雷\"替换为本次舆情的实际事件短语）。\n\n约束：\n- 一次只推进一个阶段；阶段一未完成前不得查敞口。\n- 所有数字必须来自工具真实返回，严禁编造客户号、敞口金额。\n- 语言简洁专业，面向银行风控人员。",
+  "modelName": "deepseek-chat-v4",
+  "temperature": 0.3,
+  "maxIterations": 8,
+  "orchestratorSkillVersionId": "16c7b917-b616-4629-855a-635824f9975b",
+  "capabilitySkillVersionIds": [
+    "4084f822-9ee8-4e70-8ec3-b3efd6244071",
+    "d9da236f-a44c-45c3-903c-5815c41067fa"
+  ],
+  "mcpServerIds": ["4da918f2-fa3e-451f-ace4-e9bb8e39ed70", "73e6cd9d-4944-45eb-9030-5e1860b86412"]
+}
+
+###
+
+# ---------- 6. 校验 Agent 绑定关系 ----------
+# 确认 bindings 含两个 skill、mcpBindings 同时含 web-search-mcp 与 risk-profile-mcp
+
+GET {{BASE_URL}}/api/v1/agents/{{agentId}}
+Token: {{TOKEN}}
+Content-Type: application/json
+
+###
+
+# ==================== 阶段二：端到端验证 ====================
+
+# ---------- 7. 创建会话 ----------
+# 返回中的 id 记为 {{conversationId}}
+
+POST {{BASE_URL}}/api/v1/conversations
+Token: {{TOKEN}}
+Content-Type: application/json
+
+{
+  "modelName": "deepseek-chat-v4"
+}
+
+###
+
+# ---------- 8. 第一轮：触发阶段一（联网检索，不带客户选择） ----------
+# requestId 每次必须唯一 UUID。携带 agentId 走 Agent Session 异步流程。
+# 预期：Agent 调 bd_search，返回 top5 消息 + 候选客户，并提示用户选择。
+# 返回消息里的 taskSessionId 记为 {{sessionId1}}
+
+POST {{BASE_URL}}/api/v1/conversations/7ebd74d4-4fad-4b21-aa7a-aac37b0a225b/messages
+Token: {{TOKEN}}
+Content-Type: application/json
+
+{
+  "requestId": "e0a1b2c3-d4e5-4f60-a1b2-c3d4e5f60002",
+  "content": "恒大暴雷对杭州银行会有影响吗",
+  "agentId": "5e75b76f-c2c3-4f18-a40f-d3301bbcd6cf"
+}
+
+###
+
+# ---------- 9. 轮询第一轮 session，查看阶段一结果 ----------
+# status: running -> succeeded / failed
+# stageResults / events 中可见 bd_search 工具调用日志与 top5 消息
+
+GET {{BASE_URL}}/api/v1/sessions/0eaa60a7-b1a4-4616-994b-0c7850185a95
+Token: {{TOKEN}}
+Content-Type: application/json
+
+###
+
+# ---------- 10. 第二轮：用户选择客户，触发阶段二（查敞口） ----------
+# 模拟用户从上一步候选里挑了客户（此处示例选"房地产"行业 + 具体客户名）。
+# 同一 conversationId，继续带 agentId。taskSessionId 记为 {{sessionId2}}
+
+POST {{BASE_URL}}/api/v1/conversations/7ebd74d4-4fad-4b21-aa7a-aac37b0a225b/messages
+Token: {{TOKEN}}
+Content-Type: application/json
+
+{
+  "requestId": "f1b2c3d4-e5f6-4a71-b2c3-d4e5f6a70002",
+  "content": "我想重点关注房地产行业相关的客户，以及\"恒大地产集团有限公司\"",
+  "agentId": "5e75b76f-c2c3-4f18-a40f-d3301bbcd6cf"
+}
+
+###
+
+# ---------- 11. 轮询第二轮 session，查看最终报告 ----------
+# 预期 stageCode=report_generation 的 contentMarkdown 即最终结论：
+#   "恒大暴雷，对以下客户有影响，他们的详细信息如下：..." 含敞口表格
+
+GET {{BASE_URL}}/api/v1/sessions/4538de5b-694a-4219-b694-a04fe23787de
+Token: {{TOKEN}}
+Content-Type: application/json
+
+###
+
+# ---------- 12. 拉取完整对话，核对两轮消息与最终报告 ----------
+
+GET {{BASE_URL}}/api/v1/conversations/844124f5-65b8-4771-9262-71988fe9a88b
+Token: {{TOKEN}}
+Content-Type: application/json
+
+###
+
+# ==================== 阶段三：底层数据接口独立验证（可选） ====================
+# 以下两个是 riskProfile 后端原始数据 API（/mcp/** 免鉴权），用于单独验证数据层。
+
+# --- 11a. 按行业检索词模糊匹配查询客户 ---
+POST {{BASE_URL}}/mcp/riskProfile/searchByIndustry
+Content-Type: application/json
+
+{
+  "keyword": "房地产"
+}
+
+###
+
+# --- 11b. 按客户号查询敞口金额与币种 ---
+POST {{BASE_URL}}/mcp/riskProfile/queryExposureByCustNo
+Content-Type: application/json
+
+{
+  "custNo": "CUST001"
+}
+
+###
