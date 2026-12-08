@@ -114,261 +114,41 @@
 </template>
 
 <script setup>
-import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue';
-import { useRoute } from 'vue-router';
-import { storeToRefs } from 'pinia';
-import { ElMessage, ElMessageBox } from 'element-plus';
-import { EditPen, FolderAdd, RefreshLeft } from '@element-plus/icons-vue';
-import useAgentStore from "@/stores/base/agent";
-import {
-  agentConversation,
-  archiveConversation,
-  unarchiveConversation,
-  renameConversation
-} from "@/apis/agent";
+import { useRoute } from 'vue-router'
+import { EditPen, FolderAdd, RefreshLeft } from '@element-plus/icons-vue'
+import useAgentStore from '@/stores/base/agent'
+import { useChatHistorySidebar } from '@/composables/history/useChatHistorySidebar'
+import { useHistoryFormatting } from '@/composables/history/useHistoryFormatting'
 
 const props = defineProps({
   isClose: Boolean
-});
+})
 
-const route = useRoute();
-const loading = ref(false);
-const historyQuery = ref('');
-const agentStore = useAgentStore();
-const isCollapse = ref(props.isClose);
-const { conversations, chatHistoryId, historyTab, historyRefreshTick } = storeToRefs(agentStore);
+const route = useRoute()
+const agentStore = useAgentStore()
 
-let searchTimer = null;
-let pollTimer = null;
-let fetchSeq = 0;
+const {
+  loading,
+  historyQuery,
+  isCollapse,
+  conversations,
+  historyTab,
+  switchTab,
+  newConversation,
+  open,
+  handleRename,
+  handleArchive,
+  handleUnarchive
+} = useChatHistorySidebar({ props, route, agentStore })
 
-const isUnread = (item) =>
-  Boolean(item && (item.hasUnreadResult || item.readStatus === 1) && route.query?.conversation !== item.id);
-
-const unreadCount = computed(() =>
-  (conversations.value || []).filter(item => isUnread(item)).length
-);
-
-const statusDotClass = (item) => {
-  if ((item.runningTaskCount || 0) > 0 || (item.queuedTaskCount || 0) > 0) {
-    return 'is-running';
-  }
-  if ((item.waitingHumanCount || 0) > 0) {
-    return 'is-waiting';
-  }
-  if (isUnread(item)) {
-    return 'is-unread';
-  }
-  return 'is-idle';
-};
-
-const statusDotTitle = (item) => {
-  const running = item.runningTaskCount || 0;
-  const queued = item.queuedTaskCount || 0;
-  if (running > 0 || queued > 0) {
-    const parts = [];
-    if (running > 0) {
-      parts.push(`运行中 ${running}`);
-    }
-    if (queued > 0) {
-      parts.push(`排队 ${queued}`);
-    }
-    return parts.join(' · ');
-  }
-  if ((item.waitingHumanCount || 0) > 0) {
-    return '有子任务等待人工确认';
-  }
-  if (isUnread(item)) {
-    return '分析已完成，点击查看新结果';
-  }
-  return '';
-};
-
-const itemTooltip = (item) => {
-  const status = statusDotTitle(item);
-  return status ? `${item.title || '新对话'}（${status}）` : (item.title || '新对话');
-};
-
-const formatRelativeTime = (ts) => {
-  if (!ts) {
-    return '';
-  }
-  const normalized = typeof ts === 'string' ? ts.replace(' ', 'T') : ts;
-  const date = new Date(normalized);
-  if (Number.isNaN(date.getTime())) {
-    return '';
-  }
-  const diffMs = Date.now() - date.getTime();
-  const diffMin = Math.floor(diffMs / 60000);
-  if (diffMin < 1) {
-    return '刚刚';
-  }
-  if (diffMin < 60) {
-    return `${diffMin}分钟前`;
-  }
-  const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) {
-    return `${diffHour}小时前`;
-  }
-  const diffDay = Math.floor(diffHour / 24);
-  if (diffDay === 1) {
-    return '昨天';
-  }
-  const mm = String(date.getMonth() + 1).padStart(2, '0');
-  const dd = String(date.getDate()).padStart(2, '0');
-  return `${mm}-${dd}`;
-};
-
-async function fetchConversations(silent = false) {
-  const seq = ++fetchSeq;
-  if (!silent) {
-    loading.value = true;
-  }
-  try {
-    const params = {
-      archived: historyTab.value === 'archived',
-    };
-    const kw = historyQuery.value.trim();
-    if (kw) {
-      params.keyword = kw;
-    }
-    const data = await agentConversation(params);
-    if (seq !== fetchSeq) {
-      return;
-    }
-    const list = Array.isArray(data?.result) ? data.result : [];
-    agentStore.setConversations(list);
-  } catch (err) {
-    // 静默轮询失败不打断用户当前操作
-  } finally {
-    if (seq === fetchSeq && !silent) {
-      loading.value = false;
-    }
-  }
-}
-
-function switchTab(tab) {
-  if (historyTab.value === tab) {
-    return;
-  }
-  agentStore.setHistoryTab(tab);
-  fetchConversations(false);
-}
-
-function newConversation() {
-  agentStore.setIsNewChat(true);
-  agentStore.setChatHistoryId('');
-}
-
-function open(item) {
-  if (!item?.id) {
-    return;
-  }
-  // 前端立即乐观清除未读提醒，后端 GET /conversations/{id} 同步持久化已读
-  if (item.hasUnreadResult || item.readStatus === 1) {
-    agentStore.setConversations(
-      conversations.value.map(c =>
-        c.id === item.id ? { ...c, readStatus: 0, hasUnreadResult: false } : c
-      )
-    );
-  }
-  if (chatHistoryId.value !== item.id) {
-    agentStore.setMainLoad(true);
-  }
-  agentStore.setChatHistoryId(item.id);
-}
-
-async function handleRename(item) {
-  try {
-    const { value } = await ElMessageBox.prompt('请输入新的会话标题', '重命名对话', {
-      confirmButtonText: '确定',
-      cancelButtonText: '取消',
-      inputValue: item.title || '',
-      inputValidator: (val) => {
-        const trimmed = (val || '').trim();
-        if (!trimmed) {
-          return '标题不能为空';
-        }
-        if (trimmed.length > 120) {
-          return '标题长度不能超过 120 字';
-        }
-        return true;
-      }
-    });
-    const newTitle = (value || '').trim();
-    if (!newTitle || newTitle === item.title) {
-      return;
-    }
-    await renameConversation(item.id, newTitle);
-    ElMessage.success('重命名成功');
-    await fetchConversations(true);
-  } catch (err) {
-    // 用户取消弹窗忽略
-  }
-}
-
-async function handleArchive(item) {
-  try {
-    await archiveConversation(item.id);
-    ElMessage.success('已归档，可在“已归档”中随时还原');
-    if (route.query?.conversation === item.id) {
-      newConversation();
-    }
-    await fetchConversations(true);
-  } catch (err) {
-    ElMessage.error('归档失败');
-  }
-}
-
-async function handleUnarchive(item) {
-  try {
-    await unarchiveConversation(item.id);
-    ElMessage.success('已还原至全部对话');
-    await fetchConversations(true);
-  } catch (err) {
-    ElMessage.error('还原失败');
-  }
-}
-
-const handleVisibilityChange = () => {
-  if (document.visibilityState === 'visible') {
-    fetchConversations(true);
-  }
-};
-
-watch(
-  () => props.isClose,
-  (newVal) => {
-    isCollapse.value = newVal;
-  }
-);
-
-watch(historyQuery, () => {
-  window.clearTimeout(searchTimer);
-  searchTimer = window.setTimeout(() => {
-    fetchConversations(false);
-  }, 280);
-});
-
-watch(historyRefreshTick, () => {
-  fetchConversations(true);
-});
-
-onMounted(() => {
-  fetchConversations(false);
-  pollTimer = window.setInterval(() => {
-    if (document.visibilityState === 'visible' && !isCollapse.value) {
-      fetchConversations(true);
-    }
-  }, 10000);
-  document.addEventListener('visibilitychange', handleVisibilityChange);
-});
-
-onBeforeUnmount(() => {
-  window.clearTimeout(searchTimer);
-  window.clearInterval(pollTimer);
-  document.removeEventListener('visibilitychange', handleVisibilityChange);
-});
+const {
+  isUnread,
+  unreadCount,
+  statusDotClass,
+  statusDotTitle,
+  itemTooltip,
+  formatRelativeTime
+} = useHistoryFormatting({ route, conversations })
 </script>
 
 <style scoped lang="scss">

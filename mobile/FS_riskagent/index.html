@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport"
+    content="width=device-width, initial-scale=1.0, user-scalable=no, maximum-scale=1.0, minimum-scale=1.0, viewport-fit=cover">
+  <!-- <meta name="orientation" content="portrait" lk-config> -->
+  <meta name="showNavBar" content="false" lk-config>
+  <!-- <meta name="showBottomNavBar" content="false" lk-config> -->
+  <script type="module">
+    (async function () {
+      const module = await import('@/common/utils/toolJS/indexConfig');
+      const config = module.configParams
+      console.log(config)
+      var script = document.createElement('script');
+      script.type = 'text/javascript';
+      // 您可以根据实际情况调整此部分的逻辑
+      if (config.env === 'production') {
+        script.src = config.h5SdkAddr_prod;
+        document.head.appendChild(script);
+      } else {
+        script.src = config.h5SdkAddr_test;
+        document.head.appendChild(script);
+      }
+    })();
+  </script>
+  <title>风险排查智能体</title>
+</head>
+
+<style>
+  body {
+    padding: 0;
+    margin: 0;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  .bottom-ad {
+    display: none;
+  }
+</style>
+
+<body>
+  <div id="app"></div>
+  <script type="module" src="./main.js"></script>
+  <script type="module">
+    (async function () {
+      const module = await import('@/common/utils/toolJS/indexConfig');
+      const config = module.configParams
+      var script1 = document.createElement('script');
+      script1.type = 'text/javascript';
+      // 您可以根据实际情况调整此部分的逻辑
+      if (config.env !== 'production') {
+        script1.src = config.vsConsole_test;
+        script1.onload = function () {
+          var vConsole = new window.VConsole();
+        };
+        document.head.appendChild(script1);
+      }
+    })();
+  </script>
+</body>
+
+</html>

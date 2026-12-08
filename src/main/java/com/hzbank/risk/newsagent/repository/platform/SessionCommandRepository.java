@@ -58,6 +58,33 @@ public class SessionCommandRepository {
             Object stateEnvelope,
             String operNo,
             String nodeNo) {
+        return insertSession(
+                agentId,
+                modelName,
+                inputText,
+                titleSource,
+                workflowSpec,
+                workflowState,
+                bindingSnapshot,
+                stateEnvelope,
+                operNo,
+                nodeNo,
+                null);
+    }
+
+    /** 创建新的智能体会话、首条用户消息及排队运行记录（可选绑定所属对话 conversationId）。 */
+    public CreatedSession insertSession(
+            String agentId,
+            String modelName,
+            String inputText,
+            String titleSource,
+            Object workflowSpec,
+            Object workflowState,
+            Object bindingSnapshot,
+            Object stateEnvelope,
+            String operNo,
+            String nodeNo,
+            String conversationId) {
         String sessionId = IdGenerator.agentSessionId();
         String runId = IdGenerator.agentRunId();
         LocalDateTime now = LocalDateTime.now();
@@ -79,6 +106,9 @@ public class SessionCommandRepository {
         entity.setStartedAt(now);
         entity.setOperNo(operNo);
         entity.setNodeNo(nodeNo);
+        if (conversationId != null && !conversationId.isBlank()) {
+            entity.setConversationId(conversationId.trim());
+        }
         jngAgentSessionMapper.insert(entity);
 
         insertMessage(sessionId, 1, MessageRoles.USER, inputText, Map.of());

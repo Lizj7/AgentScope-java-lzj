@@ -156,7 +156,8 @@ public class SubagentTaskDispatcher {
                                             configurationRepository.bindingSnapshot(agent),
                                             stateCodec.emptyEnvelope(cutoverService.currentMode()),
                                             cmd.operNo(),
-                                            cmd.nodeNo());
+                                            cmd.nodeNo(),
+                                            cmd.conversationId());
                             supervisorTaskRepository.updateDispatchMetadata(
                                     created.sessionId(),
                                     cmd.conversationId(),

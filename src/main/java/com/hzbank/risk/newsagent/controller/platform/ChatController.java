@@ -1,6 +1,8 @@
 package com.hzbank.risk.newsagent.controller.platform;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hzbank.risk.newsagent.common.platform.exception.ApiRequestException;
+import com.hzbank.risk.newsagent.common.platform.exception.ResourceNotFoundException;
 import com.hzbank.risk.newsagent.config.AgentProperties;
 import com.hzbank.risk.newsagent.config.OperBaseInfo;
 import com.hzbank.risk.newsagent.config.platform.SupervisorProperties;
@@ -9,6 +11,7 @@ import com.hzbank.risk.newsagent.dto.platform.ChatDtos.ChatMessageView;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.ConversationTaskBoardView;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.ConversationView;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.CreateConversationRequest;
+import com.hzbank.risk.newsagent.dto.platform.ChatDtos.MobileWorkspaceFileView;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.RenameConversationRequest;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.TaskArtifactView;
 import com.hzbank.risk.newsagent.dto.platform.SessionViews.AgentSessionView;
@@ -59,9 +62,12 @@ import org.springframework.web.bind.annotation.RestController;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -83,6 +89,19 @@ public class ChatController {
     /** Mobile 端白名单：events 仅保留关键推理文本。 */
     private static final Set<String> MOBILE_EVENT_TYPES =
             Set.of("THINKING_BLOCK_DELTA", "TEXT_BLOCK_DELTA");
+
+    /** 移动端工作区文件 Base64 预览允许的最大字节数（20MB）。 */
+    private static final long MAX_MOBILE_PREVIEW_BYTES = 20L * 1024 * 1024;
+
+    /** 移动端文本类文件直接解码附带 textContent 的最大字节数（2MB）。 */
+    private static final long MAX_MOBILE_TEXT_BYTES = 2L * 1024 * 1024;
+
+    /** 移动端文本预览最大字符数（超出后截断并提示）。 */
+    private static final int MAX_MOBILE_TEXT_CHARS = 150_000;
+
+    /** 移动端直接附带 UTF-8 文本内容的扩展名集合。 */
+    private static final Set<String> MOBILE_TEXT_EXTENSIONS =
+            Set.of(".md", ".txt", ".json", ".csv", ".log", ".xml", ".yaml", ".yml");
 
     private final ChatService chatService;
 
@@ -274,6 +293,68 @@ public class ChatController {
                                                 .ResourceNotFoundException("工作区文件不存在或无权访问"));
         return buildFileStreamResponse(
                 resolved.physicalPath(), resolved.fileName(), resolved.mediaType(), inline);
+    }
+
+    /** 移动端在线预览工作区受控路径文件：统一以 JSON + Base64（文本类同步附带 UTF-8 内容）返回。 */
+    @GetMapping("/{id}/workspace/file/mobile")
+    public MobileWorkspaceFileView previewMobileWorkspaceFile(
+            @PathVariable String id, @RequestParam String target) {
+        String operNo = operBaseInfo.getOperNo();
+        chatService.getConversationDetail(id, operNo);
+        var resolved =
+                supervisorWorkspaceService
+                        .resolveWorkspaceFileForStream(operNo, id, target)
+                        .orElseThrow(
+                                () -> new ResourceNotFoundException("工作区文件不存在或无权访问"));
+        try {
+            long sizeBytes = Files.size(resolved.physicalPath());
+            if (sizeBytes > MAX_MOBILE_PREVIEW_BYTES) {
+                throw new ApiRequestException(
+                        HttpStatus.PAYLOAD_TOO_LARGE, "文件超过移动端预览大小限制（20MB）");
+            }
+            byte[] bytes = Files.readAllBytes(resolved.physicalPath());
+            String mediaType =
+                    StringUtils.isNotBlank(resolved.mediaType())
+                            ? resolved.mediaType()
+                            : MediaType.APPLICATION_OCTET_STREAM_VALUE;
+            String base64 = Base64.getEncoder().encodeToString(bytes);
+            String dataUrl = "data:" + mediaType + ";base64," + base64;
+            String textContent = resolveMobileTextContent(resolved.fileName(), mediaType, bytes);
+            return new MobileWorkspaceFileView(
+                    target,
+                    resolved.fileName(),
+                    mediaType,
+                    bytes.length,
+                    base64,
+                    dataUrl,
+                    textContent);
+        } catch (IOException e) {
+            log.error("移动端读取工作区文件失败, conversationId={}, target={}", id, target, e);
+            throw new ApiRequestException(HttpStatus.INTERNAL_SERVER_ERROR, "读取工作区文件失败");
+        }
+    }
+
+    /** 若为文本类产物且体积在安全上限内，同步解码 UTF-8 内容供移动端直接渲染。 */
+    private String resolveMobileTextContent(String fileName, String mediaType, byte[] bytes) {
+        if (bytes.length > MAX_MOBILE_TEXT_BYTES) {
+            return null;
+        }
+        String lowerName = fileName == null ? "" : fileName.toLowerCase(Locale.ROOT);
+        String lowerType = mediaType == null ? "" : mediaType.toLowerCase(Locale.ROOT);
+        boolean isTextExt = MOBILE_TEXT_EXTENSIONS.stream().anyMatch(lowerName::endsWith);
+        boolean isTextMime =
+                lowerType.startsWith("text/")
+                        || lowerType.contains("json")
+                        || lowerType.contains("markdown");
+        if (!isTextExt && !isTextMime) {
+            return null;
+        }
+        String decoded = new String(bytes, StandardCharsets.UTF_8);
+        if (decoded.length() > MAX_MOBILE_TEXT_CHARS) {
+            return decoded.substring(0, MAX_MOBILE_TEXT_CHARS)
+                    + "\n\n...（文件内容较长，仅展示前 15 万字）";
+        }
+        return decoded;
     }
 
     private ResponseEntity<Resource> buildFileStreamResponse(

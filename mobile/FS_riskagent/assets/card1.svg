@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="402px" height="370px" viewBox="0 0 402 370" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+    <title>舆情卡片</title>
+    <defs>
+        <radialGradient cx="50%" cy="37.6353931%" fx="50%" fy="37.6353931%" r="119.311998%" gradientTransform="translate(0.5, 0.3764), scale(0.9167, 1), rotate(50.6515), scale(1, 0.5529), translate(-0.5, -0.3764)" id="radialGradient-1">
+            <stop stop-color="#EFE7FF" offset="0%"></stop>
+            <stop stop-color="#E5F4FF" offset="100%"></stop>
+        </radialGradient>
+        <path d="M12,0 L372,0 C378.627417,-1.21743675e-15 384,5.372583 384,12 L384,340 C384,346.627417 378.627417,352 372,352 L12,352 C5.372583,352 8.11624501e-16,346.627417 0,340 L0,12 C-8.11624501e-16,5.372583 5.372583,1.21743675e-15 12,0 Z" id="path-2"></path>
+        <filter x="-3.6%" y="-3.4%" width="107.3%" height="108.0%" filterUnits="objectBoundingBox" id="filter-4">
+            <feMorphology radius="1" operator="dilate" in="SourceAlpha" result="shadowSpreadOuter1"></feMorphology>
+            <feOffset dx="0" dy="2" in="shadowSpreadOuter1" result="shadowOffsetOuter1"></feOffset>
+            <feGaussianBlur stdDeviation="4" in="shadowOffsetOuter1" result="shadowBlurOuter1"></feGaussianBlur>
+            <feComposite in="shadowBlurOuter1" in2="SourceAlpha" operator="out" result="shadowBlurOuter1"></feComposite>
+            <feColorMatrix values="0 0 0 0 0.749019608   0 0 0 0 0.847058824   0 0 0 0 0.929411765  0 0 0 0.2 0" type="matrix" in="shadowBlurOuter1"></feColorMatrix>
+        </filter>
+    </defs>
+    <g id="页面-1" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
+        <g id="对话历史" transform="translate(-15, -741)">
+            <g id="舆情卡片" transform="translate(24, 748)">
+                <mask id="mask-3" fill="white">
+                    <use xlink:href="#path-2"></use>
+                </mask>
+                <g id="矩形">
+                    <use fill="black" fill-opacity="1" filter="url(#filter-4)" xlink:href="#path-2"></use>
+                    <use stroke="#FFFFFF" stroke-width="2" fill-opacity="0.6" fill="url(#radialGradient-1)" fill-rule="evenodd" xlink:href="#path-2"></use>
+                </g>
+            </g>
+        </g>
+    </g>
+</svg>

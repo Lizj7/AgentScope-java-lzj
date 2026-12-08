@@ -1,181 +1,35 @@
 <script setup>
-import { computed, ref, watch, onBeforeUnmount } from 'vue'
-import {
-  sessionsRetryApi,
-  sessionsRespondApi
-} from "@/apis/sessionsView";
 import ErrorNotice from '../common/ErrorNotice.vue'
 import HumanReviewPanel from './HumanReviewPanel.vue'
-import { latestStageResults, stageLabel, workflowErrorText } from '@/utils/display'
+import { stageLabel, workflowErrorText } from '@/utils/display'
 import { Loading } from '@element-plus/icons-vue'
+import { useAgentTaskCard } from '@/composables/sessions/useAgentTaskCard'
 
 const props = defineProps({
-  task: {
-    type: Object,
-    required: true
-  },
-  active: {
-    type: Boolean,
-    default: false
-  },
-  queuePosition: {
-    type: Number,
-    default: 0
-  },
-  agentName: {
-    type: String,
-    default: ''
-  },
-  toolNameMap: {
-    type: Object,
-    default: () => ({})
-  },
-  stageNameMap: {
-    type: Object,
-    default: () => ({})
-  }
+  task: { type: Object, required: true },
+  active: { type: Boolean, default: false },
+  queuePosition: { type: Number, default: 0 },
+  agentName: { type: String, default: '' },
+  toolNameMap: { type: Object, default: () => ({}) },
+  stageNameMap: { type: Object, default: () => ({}) }
 })
 
 const emit = defineEmits(['refresh', 'select', 'cancel'])
-const busy = ref(false)
-const cancelling = ref(false)
-const error = ref('')
-const reviewError = ref('')
-const MAX_RETRY = 2
-const retryCountMap = new Map()
 
-const statusLabelMap = {
-  queued: '排队中',
-  running: '分析中',
-  waiting_human: '待确认',
-  succeeded: '已完成',
-  failed: '执行失败',
-  stopped: '已停止',
-  cancelled: '已取消'
-}
-
-const statusText = computed(() => {
-  const st = props.task?.status || 'running'
-  if (st === 'queued' && props.queuePosition > 0) {
-    return `排队第 ${props.queuePosition} 位`
-  }
-  return statusLabelMap[st] || st
-})
-
-const canCancel = computed(() =>
-  ['queued', 'running', 'waiting_human'].includes(props.task?.status)
-)
-
-const stages = computed(() => latestStageResults(props.task?.stageResults ?? []))
-
-const currentStageText = computed(() => {
-  if (!props.task?.currentStage) {
-    return ''
-  }
-  return (
-    props.task.stageResults?.find(item => item.stageCode === props.task.currentStage)?.stageName ||
-    props.stageNameMap[props.task.currentStage] ||
-    stageLabel(props.task.currentStage)
-  )
-})
-
-const latestToolHint = computed(() => {
-  const events = props.task?.events ?? []
-  for (let i = events.length - 1; i >= 0; i--) {
-    const e = events[i]
-    if (['TOOL_CALL_START', 'TOOL_RESULT_END'].includes(e.eventType) && e.payloadJson?.tool_name) {
-      const name = props.toolNameMap[e.payloadJson.tool_name] || e.payloadJson.tool_name
-      return e.eventType === 'TOOL_CALL_START' ? `正在调用 ${name}` : `已完成 ${name}`
-    }
-  }
-  return ''
-})
-
-const currentCount = computed(() => {
-  const id = props.task?.id
-  return id ? (retryCountMap.get(id) || 0) : 0
-})
-
-const isLimitReached = computed(() => currentCount.value >= MAX_RETRY)
-
-async function retry() {
-  const id = props.task?.id
-  if (!id || isLimitReached.value) {
-    return
-  }
-  busy.value = true
-  error.value = ''
-  retryCountMap.set(id, currentCount.value + 1)
-  try {
-    await sessionsRetryApi(id)
-    emit('refresh')
-  } catch (reason) {
-    error.value = reason.message
-  } finally {
-    busy.value = false
-  }
-}
-
-const handleReset = async () => {
-  const id = props.task?.id
-  if (!id) {
-    return
-  }
-  retryCountMap.set(id, 0)
-  busy.value = true
-  error.value = ''
-  try {
-    await sessionsRetryApi(id)
-    emit('refresh')
-  } catch (reason) {
-    error.value = reason.message
-  } finally {
-    busy.value = false
-  }
-}
-
-async function respond(response) {
-  busy.value = true
-  reviewError.value = ''
-  try {
-    await sessionsRespondApi({
-      sessionId: props.task.id,
-      interactionId: props.task.pendingInteraction.id,
-      response
-    })
-    emit('refresh')
-  } catch (reason) {
-    reviewError.value = `审核提交失败：${reason.message}。已填写内容已保留。`
-  } finally {
-    busy.value = false
-  }
-}
-
-function handleCancel() {
-  if (cancelling.value || !canCancel.value) {
-    return
-  }
-  cancelling.value = true
-  emit('cancel', props.task)
-  window.setTimeout(() => {
-    cancelling.value = false
-  }, 1500)
-}
-
-watch(
-  () => props.task?.status,
-  (newStatus, oldStatus) => {
-    if (newStatus === 'failed' && oldStatus === 'running' && !isLimitReached.value) {
-      retry()
-    }
-  }
-)
-
-onBeforeUnmount(() => {
-  if (props.task?.id) {
-    retryCountMap.delete(props.task.id)
-  }
-})
+const {
+  busy,
+  cancelling,
+  error,
+  reviewError,
+  statusText,
+  canCancel,
+  stages,
+  currentStageText,
+  latestToolHint,
+  handleReset,
+  respond,
+  handleCancel
+} = useAgentTaskCard(props, emit)
 </script>
 
 <template>

@@ -1,0 +1,44 @@
+.no-user-select {
+  -webkit-user-select: none; /* Safari */
+  -moz-user-select: none; /* Firefox */
+  -ms-user-select: none; /* Internet Explorer/Edge */
+  user-select: none;
+}
+
+.mb_20 {
+  margin-bottom: 20px;
+}
+
+.mt_20 {
+  margin-top: 20px;
+}
+.text_df {
+  color: #999999;
+}
+
+.text_size_30 {
+  font-size: 30px;
+}
+.bd_r {
+  border-radius: 16px;
+}
+.arrow_size_40 {
+  width: 40px;
+}
+.flx {
+  display: flex;
+}
+.fl_bt_s {
+  justify-content: space-between;
+}
+.fl_clu {
+  flex-direction: column;
+}
+.fl_bt_c {
+  justify-content: center;
+}
+.fl_al_c {
+  align-items: center;
+}
+
+

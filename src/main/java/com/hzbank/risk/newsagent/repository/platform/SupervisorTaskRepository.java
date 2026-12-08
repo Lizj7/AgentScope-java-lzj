@@ -4,9 +4,11 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.hzbank.risk.newsagent.common.platform.constant.RecordStatus;
 import com.hzbank.risk.newsagent.entity.platform.JngAgentSessionEntity;
+import com.hzbank.risk.newsagent.entity.platform.JngChatMessageEntity;
 import com.hzbank.risk.newsagent.entity.platform.JngChatMessageTaskEntity;
 import com.hzbank.risk.newsagent.entity.platform.JngTaskArtifactEntity;
 import com.hzbank.risk.newsagent.mapper.platform.JngAgentSessionMapper;
+import com.hzbank.risk.newsagent.mapper.platform.JngChatMessageMapper;
 import com.hzbank.risk.newsagent.mapper.platform.JngChatMessageTaskMapper;
 import com.hzbank.risk.newsagent.mapper.platform.JngTaskArtifactMapper;
 import com.hzbank.risk.newsagent.util.IdGenerator;
@@ -14,11 +16,15 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Repository;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * 主子智能体多任务关联、三级并发统计与归档产物仓储（全部单表操作使用 MyBatis-Plus Wrapper）。
@@ -28,6 +34,7 @@ import java.util.Optional;
 public class SupervisorTaskRepository {
 
     private final JngAgentSessionMapper sessionMapper;
+    private final JngChatMessageMapper chatMessageMapper;
     private final JngChatMessageTaskMapper messageTaskMapper;
     private final JngTaskArtifactMapper artifactMapper;
 
@@ -91,15 +98,58 @@ public class SupervisorTaskRepository {
                                 .last("LIMIT 1")));
     }
 
-    /** 查询指定对话下全部子任务会话（按创建时间升序），用于构建主智能体任务看板与进度查询。 */
+    /**
+     * 查询指定对话下全部子任务会话（按创建时间升序），用于构建主智能体任务看板与进度查询。
+     *
+     * <p>除按 {@code jng_agent_session.conversation_id} 查询外，同时兜底合并历史通过
+     * {@code jng_chat_message.task_session_id} 关联到本对话、但 session 行未回写 {@code conversation_id} 的手动拉起任务，
+     * 防止主智能体漏看手动 {@code @} 发起的任务并误判重复派发。
+     */
     public List<JngAgentSessionEntity> listSessionsByConversation(String conversationId) {
         if (conversationId == null || conversationId.isBlank()) {
             return List.of();
         }
-        return sessionMapper.selectList(
-                new LambdaQueryWrapper<JngAgentSessionEntity>()
-                        .eq(JngAgentSessionEntity::getConversationId, conversationId)
-                        .orderByAsc(JngAgentSessionEntity::getCreatedAt));
+        List<JngAgentSessionEntity> directSessions =
+                sessionMapper.selectList(
+                        new LambdaQueryWrapper<JngAgentSessionEntity>()
+                                .eq(JngAgentSessionEntity::getConversationId, conversationId)
+                                .orderByAsc(JngAgentSessionEntity::getCreatedAt));
+        Set<String> existingIds = new LinkedHashSet<>();
+        for (JngAgentSessionEntity s : directSessions) {
+            if (s != null && s.getId() != null) {
+                existingIds.add(s.getId());
+            }
+        }
+        List<JngChatMessageEntity> legacyLinkedMsgs =
+                chatMessageMapper.selectList(
+                        new LambdaQueryWrapper<JngChatMessageEntity>()
+                                .select(JngChatMessageEntity::getTaskSessionId)
+                                .eq(JngChatMessageEntity::getConversationId, conversationId)
+                                .isNotNull(JngChatMessageEntity::getTaskSessionId));
+        Set<String> missingIds = new LinkedHashSet<>();
+        for (JngChatMessageEntity msg : legacyLinkedMsgs) {
+            String sid = msg.getTaskSessionId();
+            if (sid != null && !sid.isBlank() && !existingIds.contains(sid)) {
+                missingIds.add(sid);
+            }
+        }
+        if (missingIds.isEmpty()) {
+            return directSessions;
+        }
+        List<JngAgentSessionEntity> merged = new ArrayList<>(directSessions);
+        List<JngAgentSessionEntity> legacySessions = sessionMapper.selectBatchIds(missingIds);
+        if (legacySessions != null) {
+            for (JngAgentSessionEntity s : legacySessions) {
+                if (s != null && s.getId() != null && existingIds.add(s.getId())) {
+                    merged.add(s);
+                }
+            }
+        }
+        merged.sort(
+                Comparator.comparing(
+                        JngAgentSessionEntity::getCreatedAt,
+                        Comparator.nullsLast(Comparator.naturalOrder())));
+        return merged;
     }
 
     /** 按会话主键查询所属 conversationId（用于子任务完成事件反查所属对话并触发未读提醒）。 */

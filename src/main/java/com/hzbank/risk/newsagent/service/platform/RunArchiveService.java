@@ -84,12 +84,20 @@ public class RunArchiveService {
 
     /**
      * 【异步执行 | @Async 线程池: nasArchiveExecutor】
-     * 会话终态 NAS 归档入口。由 SessionExecutionCoordinator（succeeded/failed/interrupt-stopped）
-     * 或 RuntimeCommandService.stopSession() afterCommit（waiting_human 纯 DB stopped）触发；
-     * 内部进程级幂等去重，异常仅记日志不回抛主流程。
+     * 会话终态 NAS 归档入口（供人工停止等非执行线程场景异步触发）。
      */
     @Async("nasArchiveExecutor")
     public void archive(String sessionId, String operNo, String conversationId) {
+        archiveSync(sessionId, operNo, conversationId);
+    }
+
+    /**
+     * 【同步执行】
+     * 会话终态 NAS 归档入口。由 SessionExecutionCoordinator（succeeded/failed/interrupt-stopped）
+     * 在释放计算槽位前同步触发，保证任务到达终态时分析过程与 PDF 报告已完整落库；
+     * 内部进程级幂等去重，异常仅记日志不回抛主流程。
+     */
+    public void archiveSync(String sessionId, String operNo, String conversationId) {
         if (sessionId == null || sessionId.isBlank()) {
             return;
         }

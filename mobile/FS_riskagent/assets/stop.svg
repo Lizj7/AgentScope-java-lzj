@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="32px" height="32px" viewBox="0 0 32 32" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+    <title>停止</title>
+    <defs>
+        <linearGradient x1="100%" y1="100%" x2="11.3445602%" y2="20.4616394%" id="linearGradient-1">
+            <stop stop-color="#FFA1A1" offset="0%"></stop>
+            <stop stop-color="#FF6868" offset="100%"></stop>
+        </linearGradient>
+    </defs>
+    <g id="页面-1" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
+        <g id="智能体任务-任务分析中" transform="translate(-1352, -984)" fill-rule="nonzero">
+            <g id="底部" transform="translate(264, 876)">
+                <g id="输入框备份-3" transform="translate(104, 24)">
+                    <g id="停止" transform="translate(984, 84)">
+                        <rect id="矩形" fill="#000000" opacity="0" x="0" y="0" width="32" height="32"></rect>
+                        <path d="M16,1.33334375 C7.89978125,1.33334375 1.33334375,7.89978125 1.33334375,16 C1.33334375,24.1002188 7.89978125,30.6666563 16,30.6666563 C24.1002188,30.6666563 30.6666563,24.1002188 30.6666563,16 C30.6666563,7.89978125 24.1002188,1.33334375 16,1.33334375 Z M22.6666563,21.5 C22.6659673,22.1440409 22.1440409,22.6659673 21.5,22.6666563 L10.5,22.6666563 C9.85595913,22.6659673 9.33403269,22.1440409 9.33334375,21.5 L9.33334375,10.5 C9.33403269,9.85595913 9.85595913,9.33403269 10.5,9.33334375 L21.5,9.33334375 C22.1440409,9.33403269 22.6659673,9.85595913 22.6666563,10.5 L22.6666563,21.5 Z" id="形状" fill="url(#linearGradient-1)"></path>
+                    </g>
+                </g>
+            </g>
+        </g>
+    </g>
+</svg>

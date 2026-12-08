@@ -12,7 +12,10 @@
 
 ## 后端分层与可维护性
 
-- SQL 和结果映射集中在 `src/main/resources/mapper`，禁止 Java 内 SQL 与 JDBC ResultSet 映射。
+- 简单查询使用 MyBatis-Plus Wrapper，仅复杂查询逻辑在 Mapper XML 中维护。XML 查询的 Mapper 方法须声明具体入参类型，禁止使用 `Map` 传参。
+- 手写 SQL 和自定义结果映射集中在 `src/main/resources/mapper`，禁止 Java 内 SQL 与 JDBC ResultSet 映射。
+- 方法名应准确表达方法的功能。
+- 通过事件或异步方式调用的方法，须在方法注释中标明触发事件或异步执行方式。
 - DTO、Service、Repository、Mapper、Entity 和查询投影按包隔离；统一异常和中文消息分别在 `common.exception`、`common.constant`。
 - 生产类和方法维护注释，关键逻辑添加代码注释；日志使用 SLF4J，依赖通过 `@RequiredArgsConstructor` 注入。
 - 平台与独立 MCP 均提供 dev、sit、uat、prd-st、prd-lp 配置，bootstrap 通过 application 显式导入。

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="24px" height="24px" viewBox="0 0 24 24" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+    <title>下拉</title>
+    <g id="页面-1" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
+        <g id="任务执行" transform="translate(-494, -1386)" fill-rule="nonzero">
+            <g id="编组-3" transform="translate(24, 1370)">
+                <g id="下拉" transform="translate(482, 28) scale(1, -1) translate(-482, -28)translate(470, 16)">
+                    <rect id="矩形" x="0" y="0" width="24" height="24"></rect>
+                    <path d="M12,15.0972157 L19.7522881,7.83685301 C20.0377194,7.56953384 20.5004951,7.56953384 20.7859265,7.83685301 C21.0713578,8.10417219 21.0713578,8.5375822 20.7859265,8.80490137 L12.7235469,16.3556785 C12.323943,16.7299253 11.676057,16.7299253 11.2764531,16.3556785 L3.21407352,8.80490137 C2.92864216,8.5375822 2.92864216,8.10417219 3.21407352,7.83685301 C3.49950489,7.56953384 3.96228057,7.56953384 4.24771193,7.83685301 L12,15.0972157 Z" id="路径" fill="#666666" transform="translate(12, 12.1364) scale(1, -1) translate(-12, -12.1364)"></path>
+                </g>
+            </g>
+        </g>
+    </g>
+</svg>

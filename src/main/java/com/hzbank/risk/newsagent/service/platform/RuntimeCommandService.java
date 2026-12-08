@@ -133,7 +133,8 @@ public class RuntimeCommandService {
                         configurationRepository.bindingSnapshot(agent),
                         stateCodec.emptyEnvelope(cutoverService.currentMode()),
                         operNo,
-                        nodeNo);
+                        nodeNo,
+                        request.conversationId());
         LockedSession locked =
                 sessionCommandRepository.lockSession(created.sessionId()).orElseThrow();
         RuntimeCheckpoint checkpoint =

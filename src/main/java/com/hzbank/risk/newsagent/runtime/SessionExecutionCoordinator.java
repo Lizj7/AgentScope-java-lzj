@@ -160,8 +160,9 @@ public class SessionExecutionCoordinator {
     }
 
     /**
-     * 【异步执行体 | 由 agentRuntimeExecutor 线程运行，并伴随定时租约心跳】
-     * 执行单个检查点：启动定时心跳 -> 调用运行时执行 -> 落库终态 -> 触发异步 NAS 归档 -> 释放槽位。
+     * 【异步执行】由 {@code agentRuntimeExecutor} 执行检查点，运行期间由调度器定时续租。
+     * 记录运行结果后取消心跳。成功、失败或停止时，在当前工作线程同步执行 NAS 归档。
+     * 最后释放执行槽位并发布 {@code SubagentSlotReleasedEvent}。
      */
     private void runCheckpointExecution(RuntimeCheckpoint checkpoint) {
         String sessionId = checkpoint.sessionId();
@@ -208,9 +209,9 @@ public class SessionExecutionCoordinator {
     }
 
     /**
-     * 【异步触发 | 委派至 @Async("nasArchiveExecutor")】
+     * 【同步触发】
      * 终态归档触发：仅 succeeded/failed/stopped 三态触发，WAITING_HUMAN/running 不触发。
-     * 异步提交立即返回，失败仅记日志，绝不影响主流程。
+     * 在释放执行槽位前同步完成过程文件与 PDF 报告归档，确保数据状态一致性；失败仅记日志，绝不影响主流程。
      */
     private void triggerArchiveIfTerminal(RuntimeCheckpoint checkpoint, String status) {
         boolean terminal =
@@ -221,13 +222,13 @@ public class SessionExecutionCoordinator {
             return;
         }
         try {
-            runArchiveService.archive(
+            runArchiveService.archiveSync(
                     checkpoint.sessionId(),
                     checkpoint.operNo(),
                     checkpoint.conversationId());
         } catch (RuntimeException e) {
             LOGGER.warn(
-                    "[NAS-ARCHIVE] submit failed for session {}", checkpoint.sessionId(), e);
+                    "[NAS-ARCHIVE] sync archive failed for session {}", checkpoint.sessionId(), e);
         }
     }
 

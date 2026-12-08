@@ -1,476 +1,79 @@
 <script setup>
-import { computed, nextTick, ref, watch, onMounted, onUnmounted } from 'vue'
 import MarkdownContent from '../common/MarkdownContent.vue'
-import { latestStageResults, stageLabel } from '@/utils/display'
-import {
-  listUidsByConversation,
-  msgPushUsers,
-  searchOperList,
-  fetchWorkspaceFileBlob,
-  downloadWorkspaceFile
-} from "@/apis/agent";
-import { Loading } from '@element-plus/icons-vue';
-import { ElMessage } from 'element-plus';
+import { Loading } from '@element-plus/icons-vue'
+import { useTaskStagesAndCot } from '@/composables/sessions/useTaskStagesAndCot'
+import { useWorkspaceFilePreview } from '@/composables/sessions/useWorkspaceFilePreview'
+import { useTaskPushDialog } from '@/composables/sessions/useTaskPushDialog'
+import { useTaskElapsedTimer } from '@/composables/sessions/useTaskElapsedTimer'
 
 const props = defineProps({
-  task: {
-    type: Object,
-    required: true
-  },
-  allTasks: {
-    type: Array,
-    default: () => []
-  },
-  taskMetaMap: {
-    type: Object,
-    default: () => ({})
-  },
-  workspaceFiles: {
-    type: Array,
-    default: () => []
-  },
-  toolNameMap: {
-    type: Object,
-    default: () => ({})
-  },
-  stageNameMap: {
-    type: Object,
-    default: () => ({})
-  },
-  id: {
-    type: String
-  },
-  collapsed: {
-    type: Boolean,
-    default: false
-  }
+  task: { type: Object, required: true },
+  allTasks: { type: Array, default: () => [] },
+  taskMetaMap: { type: Object, default: () => ({}) },
+  workspaceFiles: { type: Array, default: () => [] },
+  toolNameMap: { type: Object, default: () => ({}) },
+  stageNameMap: { type: Object, default: () => ({}) },
+  id: { type: String },
+  collapsed: { type: Boolean, default: false }
 })
 const emit = defineEmits(['toggle-collapse', 'select-task', 'cancel-task'])
 
-const conversationList = ref([])
-const pushDialogVisible = ref(false)
-const formSearch = ref({ operNo: '' })
-const searchOption = ref([])
-const selectedTags = ref([])
-const pushTableRef = ref(null)
+// 1. 执行阶段、CoT 思考块与实时工具提示
+const {
+  labels,
+  stagesExpanded,
+  cotExpanded,
+  cotScrollRef,
+  currentQueuePos,
+  canCancelActive,
+  stages,
+  cotTextBlocks,
+  activeRunningTool
+} = useTaskStagesAndCot(props)
 
-// 板块折叠控制
-const stagesExpanded = ref(true)
-const cotExpanded = ref(true)
-const workspaceExpanded = ref(true)
-const cotScrollRef = ref(null)
+// 2. 工作区产物作用域筛选、大屏 Blob 预览弹窗与下载
+const {
+  workspaceExpanded,
+  fileScope,
+  currentTaskFiles,
+  supervisorFiles,
+  visibleFiles,
+  showScopeSwitch,
+  previewDialogVisible,
+  previewFile,
+  previewLoading,
+  previewError,
+  previewKind,
+  previewText,
+  previewBlobUrl,
+  formatFileSize,
+  fileBadge,
+  openFilePreviewModal,
+  handlePreviewDialogClosed,
+  handleDownloadFile,
+  openInNewTab
+} = useWorkspaceFilePreview(props)
 
-// 工作区文件筛选 & 弹窗预览状态（按需加载，点击后大屏弹框展示）
-const fileScope = ref('current') // 'current' | 'supervisor' | 'all'
-const previewDialogVisible = ref(false)
-const previewFile = ref(null)
-const previewLoading = ref(false)
-const previewError = ref('')
-const previewKind = ref('') // 'pdf' | 'markdown' | 'text' | 'image' | 'binary'
-const previewText = ref('')
-const previewBlobUrl = ref('')
+// 3. 排查名单推送弹窗
+const {
+  conversationList,
+  pushDialogVisible,
+  formSearch,
+  searchOption,
+  selectedTags,
+  pushTableRef,
+  getlistUidsData,
+  onOperSelect,
+  removeTag,
+  remoteMethod,
+  handlePushConfirm
+} = useTaskPushDialog(props)
 
-const doneStatuses = ['succeeded', 'failed', 'stopped', 'cancelled', 'interrupted']
-const elapsedDisplay = ref('')
-const startTime = ref(null)
-
-const labels = {
-  queued: '排队中',
-  succeeded: '已完成',
-  running: '分析中',
-  waiting_human: '待确认',
-  failed: '执行失败',
-  pending: '等待执行',
-  interrupted: '已中断',
-  stopped: '已暂停',
-  cancelled: '已取消',
-  completed: '已完成',
-  success: '已完成'
-}
-
-const formatElapsed = (ms) => {
-  const totalSec = Math.floor(Math.max(0, ms) / 1000)
-  const h = Math.floor(totalSec / 3600)
-  const m = Math.floor((totalSec % 3600) / 60)
-  const s = totalSec % 60
-  const pad = (n) => String(n).padStart(2, '0')
-  return h > 0 ? `${pad(h)}h${pad(m)}m${pad(s)}s` : `${pad(m)}m${pad(s)}s`
-}
-
-const formatFileSize = (bytes) => {
-  if (!bytes || bytes <= 0) {
-    return ''
-  }
-  if (bytes < 1024) {
-    return `${bytes} B`
-  }
-  if (bytes < 1024 * 1024) {
-    return `${(bytes / 1024).toFixed(1)} KB`
-  }
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
-}
-
-const calcElapsed = () => (startTime.value ? formatElapsed(Date.now() - startTime.value) : '')
-
-const currentQueuePos = computed(() => props.taskMetaMap?.[props.task?.id]?.queuePosition || 0)
-const canCancelActive = computed(() =>
-  ['queued', 'running', 'waiting_human'].includes(props.task?.status)
-)
-
-const stages = computed(() => {
-  const results = latestStageResults(props.task.stageResults ?? []).map(item => ({
-    code: item.stageCode,
-    name: props.stageNameMap[item.stageCode] || item.stageName || stageLabel(item.stageCode),
-    status: item.stageCode === props.task.currentStage ? props.task.status : item.status,
-    summary: item.summary,
-    time: item.createdAtStr,
-    runId: item.runId
-  }))
-  if (props.task.currentStage && !results.some(item => item.code === props.task.currentStage)) {
-    results.push({
-      code: props.task.currentStage,
-      name: props.stageNameMap[props.task.currentStage] || stageLabel(props.task.currentStage),
-      status: props.task.status
-    })
-  }
-  return results
+// 4. 子任务耗时实时计时器
+const { elapsedDisplay } = useTaskElapsedTimer({
+  taskGetter: () => props.task,
+  onTerminalDone: getlistUidsData
 })
-
-/**
- * 提炼过滤后的模型关键思考文本（CoT：THINKING_BLOCK_DELTA / TEXT_BLOCK_DELTA），
- * 不再罗列大量重复的工具调用卡片，保持思考区纯粹易读。
- */
-const cotTextBlocks = computed(() => {
-  const result = []
-  const textBlocks = new Map()
-  const outputTrimmed = (props.task?.outputText || '').trim()
-
-  for (const event of props.task?.events ?? []) {
-    if (!['THINKING_BLOCK_DELTA', 'TEXT_BLOCK_DELTA'].includes(event?.eventType)) {
-      continue
-    }
-    const payload = event.payloadJson ?? {}
-    const chunk = payload.text ?? ''
-    if (!chunk) {
-      continue
-    }
-    const key = `${event.eventType}:${event.runId}:${payload.reply_id}:${payload.block_id}`
-    if (!textBlocks.has(key)) {
-      const entry = {
-        id: event.id || key,
-        isThinking: event.eventType === 'THINKING_BLOCK_DELTA',
-        text: chunk,
-        time: event.createdAtStr || ''
-      }
-      textBlocks.set(key, entry)
-      result.push(entry)
-    } else {
-      textBlocks.get(key).text += chunk
-    }
-  }
-
-  return result.filter(item => {
-    const clean = item.text.trim()
-    return clean.length >= 4 && (!outputTrimmed || clean !== outputTrimmed)
-  })
-})
-
-/** 仅在任务运行中时提取当前正在执行中的工具名作为单行实时状态提示。 */
-const activeRunningTool = computed(() => {
-  if (props.task?.status !== 'running') {
-    return ''
-  }
-  const states = new Map()
-  for (const event of props.task?.events ?? []) {
-    if (!['TOOL_CALL_START', 'TOOL_RESULT_END'].includes(event?.eventType)) {
-      continue
-    }
-    const payload = event.payloadJson ?? {}
-    const key = `${event.runId}:${payload.tool_call_id}`
-    const name = props.toolNameMap[payload.tool_name] || payload.tool_name || ''
-    if (event.eventType === 'TOOL_CALL_START' && name) {
-      states.set(key, { name, running: true })
-    } else if (event.eventType === 'TOOL_RESULT_END' && states.has(key)) {
-      states.get(key).running = false
-    }
-  }
-  for (const item of [...states.values()].reverse()) {
-    if (item.running) {
-      return item.name
-    }
-  }
-  return ''
-})
-
-const currentTaskFiles = computed(() =>
-  (props.workspaceFiles ?? []).filter(f => f.sessionId === props.task?.id)
-)
-const supervisorFiles = computed(() =>
-  (props.workspaceFiles ?? []).filter(f => f.sessionId === 'supervisor')
-)
-const visibleFiles = computed(() => {
-  if (fileScope.value === 'supervisor') {
-    return supervisorFiles.value
-  }
-  if (fileScope.value === 'all') {
-    return props.workspaceFiles ?? []
-  }
-  // 严格隔离：当前任务视图仅展示所选任务自身 output/ 下的产物，不回退混入其他任务的产物
-  return currentTaskFiles.value
-})
-
-const showScopeSwitch = computed(
-  () =>
-    (props.workspaceFiles?.length || 0) > 0 &&
-    (props.allTasks.length > 1 || supervisorFiles.value.length > 0)
-)
-
-const fileBadge = (file) => {
-  const name = (file?.fileName || '').toLowerCase()
-  if (file?.category === 'SUPERVISOR_DOC') {
-    return { text: '汇总', cls: 'is-sup' }
-  }
-  if (name.endsWith('.pdf')) {
-    return { text: 'PDF', cls: 'is-pdf' }
-  }
-  if (name.endsWith('.md')) {
-    return { text: 'MD', cls: 'is-md' }
-  }
-  if (name.endsWith('.png') || name.endsWith('.jpg') || name.endsWith('.jpeg')) {
-    return { text: '图片', cls: 'is-img' }
-  }
-  if (name.endsWith('.json') || name.endsWith('.csv') || name.endsWith('.xlsx')) {
-    return { text: '数据', cls: 'is-data' }
-  }
-  return { text: '文本', cls: 'is-txt' }
-}
-
-const revokePreviewUrl = () => {
-  if (previewBlobUrl.value) {
-    URL.revokeObjectURL(previewBlobUrl.value)
-    previewBlobUrl.value = ''
-  }
-}
-
-let previewSeq = 0
-const openFilePreviewModal = async (file) => {
-  if (!file || !props.id) {
-    return
-  }
-  previewFile.value = file
-  previewDialogVisible.value = true
-  const currentSeq = ++previewSeq
-  previewLoading.value = true
-  previewError.value = ''
-  revokePreviewUrl()
-  previewText.value = ''
-  previewKind.value = ''
-  try {
-    const { blob, contentType } = await fetchWorkspaceFileBlob(props.id, file.target)
-    if (currentSeq !== previewSeq) {
-      return
-    }
-    const lowerName = (file.fileName || '').toLowerCase()
-    const ct = (contentType || '').toLowerCase()
-    if (lowerName.endsWith('.pdf') || ct.includes('pdf')) {
-      const pdfBlob = new Blob([blob], { type: 'application/pdf' })
-      previewBlobUrl.value = URL.createObjectURL(pdfBlob)
-      previewKind.value = 'pdf'
-    } else if (
-      lowerName.endsWith('.png') ||
-      lowerName.endsWith('.jpg') ||
-      lowerName.endsWith('.jpeg') ||
-      ct.startsWith('image/')
-    ) {
-      previewBlobUrl.value = URL.createObjectURL(blob)
-      previewKind.value = 'image'
-    } else if (lowerName.endsWith('.md') || ct.includes('markdown')) {
-      previewText.value = await blob.text()
-      previewKind.value = 'markdown'
-    } else if (
-      lowerName.endsWith('.txt') ||
-      lowerName.endsWith('.json') ||
-      lowerName.endsWith('.csv') ||
-      ct.startsWith('text/') ||
-      ct.includes('json')
-    ) {
-      const raw = await blob.text()
-      previewText.value =
-        raw.length > 150000
-          ? `${raw.slice(0, 150000)}\n\n...（文件较大，仅展示前 15 万字，完整内容请点击右上角“下载文件”）`
-          : raw
-      previewKind.value = 'text'
-    } else {
-      previewKind.value = 'binary'
-    }
-  } catch (e) {
-    if (currentSeq === previewSeq) {
-      previewError.value = '文件预览加载失败，可点击右上角“下载文件”查看。'
-    }
-  } finally {
-    if (currentSeq === previewSeq) {
-      previewLoading.value = false
-    }
-  }
-}
-
-const handlePreviewDialogClosed = () => {
-  previewSeq++
-  revokePreviewUrl()
-  previewText.value = ''
-  previewError.value = ''
-  previewKind.value = ''
-}
-
-const handleDownloadFile = (file) => {
-  if (!props.id || !file?.target) {
-    return
-  }
-  downloadWorkspaceFile(props.id, file.target).catch(() => {
-    ElMessage.error('下载产物文件失败')
-  })
-}
-
-const openInNewTab = () => {
-  if (previewBlobUrl.value) {
-    window.open(previewBlobUrl.value, '_blank', 'noopener,noreferrer')
-  }
-}
-
-const getlistUidsData = async () => {
-  if (!props.id) {
-    return
-  }
-  try {
-    const res = await listUidsByConversation({ conversationId: props.id })
-    conversationList.value = res?.result || []
-  } catch (e) {
-    conversationList.value = []
-  }
-}
-
-// 推送弹窗逻辑
-const onOperSelect = (operNo) => {
-  if (!operNo) {
-    return
-  }
-  const item = searchOption.value.find((v) => v.operNo === operNo)
-  if (item && !selectedTags.value.some((t) => t.operNo === operNo)) {
-    selectedTags.value.push({ operNo: item.operNo, label: `${item.operName}-${item.operNo}` })
-  }
-  formSearch.value.operNo = ''
-}
-const removeTag = (operNo) => {
-  selectedTags.value = selectedTags.value.filter((t) => t.operNo !== operNo)
-}
-const remoteMethod = (query) => {
-  if (query !== '') {
-    searchOperList({ keyword: query }).then((res) => {
-      searchOption.value = res.success ? res.result : []
-    })
-  } else {
-    searchOption.value = []
-  }
-}
-const handlePushConfirm = () => {
-  const selectedRows = pushTableRef.value?.getSelectionRows() || []
-  if (selectedRows.length !== 1) {
-    ElMessage.warning('请选择一个名单推送')
-    return
-  }
-  const operNos = selectedTags.value.map((t) => t.operNo)
-  if (!operNos.length) {
-    ElMessage.warning('请选择操作员')
-    return
-  }
-  const row = selectedRows[0]
-  msgPushUsers({ uid: row.uid, title: row.title, operNos }).then((res) => {
-    if (res.success) {
-      ElMessage.success('推送成功')
-      selectedTags.value = []
-      pushDialogVisible.value = false
-    }
-  })
-}
-
-let elapsedTimer = null
-const startElapsedTimer = () => {
-  if (elapsedTimer) {
-    return
-  }
-  elapsedDisplay.value = calcElapsed()
-  elapsedTimer = setInterval(() => {
-    elapsedDisplay.value = calcElapsed()
-  }, 1000)
-}
-const stopElapsedTimer = () => {
-  if (elapsedTimer) {
-    clearInterval(elapsedTimer)
-    elapsedTimer = null
-  }
-}
-
-onMounted(() => {
-  getlistUidsData()
-})
-onUnmounted(() => {
-  stopElapsedTimer()
-  revokePreviewUrl()
-})
-
-watch(() => props.id, () => {
-  previewDialogVisible.value = false
-  revokePreviewUrl()
-  getlistUidsData()
-})
-
-watch(() => props.task?.id, () => {
-  fileScope.value = 'current'
-})
-
-// 运行中收到新 CoT 思考文本时平滑跟随滚到底部
-watch(
-  () => cotTextBlocks.value.length,
-  async () => {
-    if (props.task?.status === 'running' && cotExpanded.value) {
-      await nextTick()
-      if (cotScrollRef.value) {
-        cotScrollRef.value.scrollTop = cotScrollRef.value.scrollHeight
-      }
-    }
-  }
-)
-
-watch(
-  () => props.task,
-  (newTask, oldTask) => {
-    const created = newTask?.startedAtStr || newTask?.createdAtStr || newTask?.createdAt
-    if (created) {
-      const ts = new Date(created).getTime()
-      startTime.value = Number.isNaN(ts) ? null : ts
-    } else {
-      startTime.value = null
-    }
-    if (doneStatuses.includes(newTask?.status) || newTask?.status === 'queued') {
-      if (['succeeded', 'stopped'].includes(newTask?.status) && oldTask?.status && oldTask.status !== newTask.status) {
-        getlistUidsData()
-      }
-      const finished = newTask?.finishedAtStr || newTask?.finishedAt
-      if (finished && startTime.value && newTask?.status !== 'queued') {
-        const endTs = new Date(finished).getTime()
-        if (!Number.isNaN(endTs)) {
-          elapsedDisplay.value = formatElapsed(endTs - startTime.value)
-        }
-      } else if (newTask?.status === 'queued') {
-        elapsedDisplay.value = ''
-      }
-      stopElapsedTimer()
-    } else {
-      startElapsedTimer()
-    }
-  },
-  { immediate: true, deep: true }
-)
 </script>
 
 <template>
@@ -843,7 +446,7 @@ watch(
 
 .workbench-header {
   flex-shrink: 0;
-  padding: 12px 16px;
+  padding: 13px 18px 12px;
   border-bottom: 1px solid #edf2f8;
   background: #ffffff;
 }
@@ -863,9 +466,10 @@ watch(
 }
 
 .workbench-heading {
-  font-size: 15px;
+  font-size: 17px;
+  line-height: 1.35;
   font-weight: 600;
-  color: #1c2b3e;
+  color: #162338;
   white-space: nowrap;
 }
 
