@@ -130,7 +130,7 @@ function onClear() {
         &.is-disabled {
             vertical-align: top;
         }
-        ::v-deep .el-input-group__append {
+        :deep(.el-input-group__append) {
             height: 32px;
             line-height: 100%;
             min-width: unset;

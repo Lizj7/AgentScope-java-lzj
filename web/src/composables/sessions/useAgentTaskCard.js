@@ -1,6 +1,14 @@
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { sessionsRetryApi, sessionsRespondApi } from '@/apis/sessionsView'
 import { latestStageResults, stageLabel } from '@/utils/display'
+import { useTaskElapsedTimer } from './useTaskElapsedTimer'
+import {
+  extractActiveRunningTool,
+  extractRecentToolActions,
+  formatShortTime,
+  isNearBottom,
+  normalizeStageStatus
+} from './sessionTaskUtils'
 
 const STATUS_LABEL_MAP = {
   queued: '排队中',
@@ -16,7 +24,8 @@ const MAX_RETRY = 2
 
 /**
  * 聊天流子任务卡片交互与状态派生（单一职责）：
- * - 派生任务状态文案、阶段/工具摘要
+ * - 派生任务状态文案、中文阶段摘要时间轴与关键工具动作
+ * - 管理卡片上方无框进度轨迹的展开/收起及运行中自动滚底
  * - 管理失败自动/手动重试上限、取消防抖及人工审核提交
  */
 export function useAgentTaskCard(props, emit) {
@@ -24,7 +33,14 @@ export function useAgentTaskCard(props, emit) {
   const cancelling = ref(false)
   const error = ref('')
   const reviewError = ref('')
+  const traceExpanded = ref(false)
+  const traceScrollRef = ref(null)
+  const tracePinnedToBottom = ref(true)
   const retryCountMap = new Map()
+
+  const { elapsedDisplay } = useTaskElapsedTimer({
+    taskGetter: () => props.task
+  })
 
   const statusText = computed(() => {
     const st = props.task?.status || 'running'
@@ -40,6 +56,38 @@ export function useAgentTaskCard(props, emit) {
 
   const stages = computed(() => latestStageResults(props.task?.stageResults ?? []))
 
+  const stageSteps = computed(() => {
+    const steps = stages.value.map((item) => {
+      const isCurrent = item.stageCode === props.task?.currentStage
+      const rawStatus = isCurrent ? props.task?.status : item.status
+      return {
+        code: item.stageCode,
+        name:
+          props.stageNameMap[item.stageCode] ||
+          item.stageName ||
+          stageLabel(item.stageCode),
+        status: normalizeStageStatus(rawStatus),
+        summary: item.summary || '',
+        time: formatShortTime(item.createdAtStr)
+      }
+    })
+    if (
+      props.task?.currentStage &&
+      !steps.some((item) => item.code === props.task.currentStage)
+    ) {
+      steps.push({
+        code: props.task.currentStage,
+        name:
+          props.stageNameMap[props.task.currentStage] ||
+          stageLabel(props.task.currentStage),
+        status: normalizeStageStatus(props.task.status),
+        summary: '',
+        time: ''
+      })
+    }
+    return steps
+  })
+
   const currentStageText = computed(() => {
     if (!props.task?.currentStage) {
       return ''
@@ -53,19 +101,80 @@ export function useAgentTaskCard(props, emit) {
     )
   })
 
-  const latestToolHint = computed(() => {
-    const events = props.task?.events ?? []
-    for (let i = events.length - 1; i >= 0; i--) {
-      const e = events[i]
-      if (
-        ['TOOL_CALL_START', 'TOOL_RESULT_END'].includes(e.eventType) &&
-        e.payloadJson?.tool_name
-      ) {
-        const name = props.toolNameMap[e.payloadJson.tool_name] || e.payloadJson.tool_name
-        return e.eventType === 'TOOL_CALL_START' ? `正在调用 ${name}` : `已完成 ${name}`
+  const activeRunningTool = computed(() =>
+    extractActiveRunningTool(props.task, props.toolNameMap)
+  )
+
+  const recentToolActions = computed(() =>
+    extractRecentToolActions(props.task, props.toolNameMap, 6)
+  )
+
+  const hasTracePanel = computed(
+    () =>
+      !['queued', 'cancelled'].includes(props.task?.status) &&
+      (props.task?.status === 'running' ||
+        stageSteps.value.length > 0 ||
+        recentToolActions.value.length > 0)
+  )
+
+  const traceSummaryText = computed(() => {
+    const status = props.task?.status
+    if (status === 'running') {
+      if (currentStageText.value && activeRunningTool.value) {
+        return `正在推进「${currentStageText.value}」· 调用 ${activeRunningTool.value}`
       }
+      if (currentStageText.value) {
+        return `正在推进「${currentStageText.value}」· 深度分析中…`
+      }
+      if (activeRunningTool.value) {
+        return `正在调用 ${activeRunningTool.value}…`
+      }
+      return '子智能体正在初始化分析…'
     }
-    return ''
+    if (status === 'succeeded') {
+      const count = stageSteps.value.length || stages.value.length
+      return count > 0 ? `已完成 ${count} 个分析阶段` : '分析任务已完成'
+    }
+    if (status === 'waiting_human') {
+      return `等待人工确认「${currentStageText.value || '排查范围'}」`
+    }
+    const count = stageSteps.value.length
+    return count > 0 ? `已执行 ${count} 个阶段` : '执行过程记录'
+  })
+
+  async function scrollTraceToBottom() {
+    await nextTick()
+    if (traceScrollRef.value) {
+      traceScrollRef.value.scrollTop = traceScrollRef.value.scrollHeight
+    }
+  }
+
+  function onTraceScroll() {
+    tracePinnedToBottom.value = isNearBottom(traceScrollRef.value)
+  }
+
+  function toggleTrace() {
+    traceExpanded.value = !traceExpanded.value
+    if (traceExpanded.value) {
+      tracePinnedToBottom.value = true
+      scrollTraceToBottom()
+    }
+  }
+
+  const traceScrollSignature = computed(() => {
+    const list = stageSteps.value
+    const last = list[list.length - 1]
+    return `${list.length}:${last?.status || ''}:${last?.summary?.length || 0}:${recentToolActions.value.length}:${activeRunningTool.value}`
+  })
+
+  watch(traceScrollSignature, async () => {
+    if (
+      traceExpanded.value &&
+      props.task?.status === 'running' &&
+      tracePinnedToBottom.value
+    ) {
+      await scrollTraceToBottom()
+    }
   })
 
   const currentCount = computed(() => {
@@ -162,8 +271,17 @@ export function useAgentTaskCard(props, emit) {
     statusText,
     canCancel,
     stages,
+    stageSteps,
+    elapsedDisplay,
     currentStageText,
-    latestToolHint,
+    activeRunningTool,
+    recentToolActions,
+    hasTracePanel,
+    traceSummaryText,
+    traceExpanded,
+    traceScrollRef,
+    toggleTrace,
+    onTraceScroll,
     handleReset,
     respond,
     handleCancel

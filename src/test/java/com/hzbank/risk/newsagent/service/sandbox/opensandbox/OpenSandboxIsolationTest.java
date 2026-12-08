@@ -2,6 +2,7 @@ package com.hzbank.risk.newsagent.service.sandbox.opensandbox;
 
 import com.alibaba.opensandbox.sandbox.domain.models.sandboxes.Volume;
 import io.agentscope.harness.agent.sandbox.ExecResult;
+import io.agentscope.harness.agent.sandbox.SandboxState;
 import io.agentscope.harness.agent.sandbox.WorkspaceSpec;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -9,92 +10,164 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** 验证子智能体 OpenSandbox 最小任务子树挂载、路径穿越拦截、密钥不落快照及宿主机工作区防误删保护。 */
+/**
+ * 验证子智能体 OpenSandbox BatchSandbox 声明式多卷挂载、路径穿越拦截、
+ * {@code poolRef} 互斥过滤、状态 JSON 往返（密钥不落快照）及宿主机工作区防误删保护。
+ */
 class OpenSandboxIsolationTest {
 
     @Test
-    void buildsHostAndPvcTaskSubtreeVolumesAndRejectsTraversal() {
+    void buildsHostAndPvcBatchVolumesSkipsIncompleteAndRejectsTraversal() {
         OpenSandboxClient client = new OpenSandboxClient();
 
-        // 1. host 模式：严格挂载当前任务根目录至 /workspace
+        // 1. 本地 Docker hostPath 模式：严格挂载当前任务根目录至 /workspace
+        VolumeMount hostMount = new VolumeMount();
+        hostMount.setName("task-workspace");
+        hostMount.setHostPath("/nas/workspaces/local-dev/conv-1/tasks/session-1");
+        hostMount.setMountPath("/workspace");
+        hostMount.setReadOnly(false);
+
         OpenSandboxClientOptions hostOpts = new OpenSandboxClientOptions();
         hostOpts.setDomain("http://127.0.0.1:8099");
         hostOpts.setImage("opensandbox/code-interpreter:v1.0.2");
         hostOpts.setApiKey("local-dev-sandbox-key");
         hostOpts.setWorkspaceRoot("/workspace");
-        hostOpts.setVolumeMountMode("host");
-        hostOpts.setHostMountPath("/nas/workspaces/local-dev/conv-1/tasks/session-1");
+        hostOpts.setVolumes(List.of(hostMount));
         hostOpts.setTimeoutSeconds(1800);
         hostOpts.setMetadata(Map.of("session_id", "session-1", "agent_name", "ext-news-analyst"));
 
         OpenSandboxSandbox hostSandbox = (OpenSandboxSandbox) client.create(null, null, hostOpts);
         OpenSandboxState hostState = (OpenSandboxState) hostSandbox.getState();
         assertTrue(hostState.hasMountedWorkspace());
-        Volume hostVol = hostSandbox.buildTaskVolume();
-        assertNotNull(hostVol);
+        List<Volume> hostVols = OpenSandboxSandbox.buildVolumes(hostState.getVolumes());
+        assertEquals(1, hostVols.size());
+        Volume hostVol = hostVols.get(0);
         assertEquals("task-workspace", hostVol.getName());
         assertEquals("/workspace", hostVol.getMountPath());
         assertNotNull(hostVol.getHost());
         assertEquals("/nas/workspaces/local-dev/conv-1/tasks/session-1", hostVol.getHost().getPath());
+        assertFalse(hostVol.getReadOnly());
 
-        // 验证 @JsonIgnore 生效：序列化状态中绝不包含明文 API Key
+        // 验证 @JsonIgnore 与完整 JSON 往返：序列化状态中绝不包含明文 API Key，且 volumes/metadata/timeout 完整还原
         String serialized = client.serializeState(hostState);
         assertFalse(serialized.contains("local-dev-sandbox-key"));
         assertTrue(serialized.contains("session-1"));
+        assertTrue(serialized.contains("task-workspace"));
+        SandboxState deserialized = client.deserializeState(serialized);
+        OpenSandboxState restored = assertInstanceOf(OpenSandboxState.class, deserialized);
+        assertNull(restored.getApiKey());
+        assertEquals(1800, restored.getTimeoutSeconds());
+        assertEquals("session-1", restored.getMetadata().get("session_id"));
+        assertEquals(1, restored.getVolumes().size());
+        assertEquals("/nas/workspaces/local-dev/conv-1/tasks/session-1", restored.getVolumes().get(0).getHostPath());
 
-        // 2. pvc 模式：通过 subPath 锁定到当前任务子树
+        // 2. 内网 BatchSandbox PVC 模式：多卷声明（只读卷 + 读写任务子树卷），且跳过不完整条目
+        VolumeMount roArchive = new VolumeMount();
+        roArchive.setName("public-dict");
+        roArchive.setClaimName("pvc-agentrisksandbox-nas");
+        roArchive.setSubPath("archives/public-dict");
+        roArchive.setMountPath("/home/app/nas-data/public-dict");
+        roArchive.setReadOnly(true);
+
+        VolumeMount rwTask = new VolumeMount();
+        rwTask.setName("task-workspace");
+        rwTask.setClaimName("pvc-agentrisksandbox-nas");
+        rwTask.setSubPath("workspaces/oper01/conv-1/tasks/session-1");
+        rwTask.setMountPath("/workspace");
+        rwTask.setReadOnly(false);
+
+        VolumeMount incomplete = new VolumeMount();
+        incomplete.setName("empty-claim");
+        incomplete.setMountPath("/tmp/unused");
+
         OpenSandboxClientOptions pvcOpts = new OpenSandboxClientOptions();
         pvcOpts.setWorkspaceRoot("/workspace");
-        pvcOpts.setVolumeMountMode("pvc");
-        pvcOpts.setPvcClaimName("nas-workspaces-pvc");
-        pvcOpts.setPvcSubPath("oper01/conv-1/tasks/session-1");
+        pvcOpts.setVolumes(List.of(roArchive, rwTask, incomplete));
 
         OpenSandboxSandbox pvcSandbox = (OpenSandboxSandbox) client.create(null, null, pvcOpts);
-        Volume pvcVol = pvcSandbox.buildTaskVolume();
-        assertNotNull(pvcVol);
-        assertNotNull(pvcVol.getPvc());
-        assertEquals("nas-workspaces-pvc", pvcVol.getPvc().getClaimName());
-        assertEquals("oper01/conv-1/tasks/session-1", pvcVol.getSubPath());
+        List<Volume> pvcVols = OpenSandboxSandbox.buildVolumes(((OpenSandboxState) pvcSandbox.getState()).getVolumes());
+        assertEquals(2, pvcVols.size());
+        assertEquals("public-dict", pvcVols.get(0).getName());
+        assertEquals("pvc-agentrisksandbox-nas", pvcVols.get(0).getPvc().getClaimName());
+        assertEquals("archives/public-dict", pvcVols.get(0).getSubPath());
+        assertTrue(pvcVols.get(0).getReadOnly());
+        assertEquals("task-workspace", pvcVols.get(1).getName());
+        assertEquals("workspaces/oper01/conv-1/tasks/session-1", pvcVols.get(1).getSubPath());
+        assertEquals("/workspace", pvcVols.get(1).getMountPath());
+        assertFalse(pvcVols.get(1).getReadOnly());
 
-        // 3. none 模式：不挂载宿主机卷
+        // 3. 空卷列表：不挂载宿主机卷
         OpenSandboxClientOptions noneOpts = new OpenSandboxClientOptions();
-        noneOpts.setVolumeMountMode("none");
         OpenSandboxSandbox noneSandbox = (OpenSandboxSandbox) client.create(null, null, noneOpts);
         assertFalse(((OpenSandboxState) noneSandbox.getState()).hasMountedWorkspace());
-        assertNull(noneSandbox.buildTaskVolume());
+        assertTrue(OpenSandboxSandbox.buildVolumes(((OpenSandboxState) noneSandbox.getState()).getVolumes()).isEmpty());
 
-        // 4. 路径穿越必须被拒绝
-        OpenSandboxState badHost = new OpenSandboxState();
-        badHost.setWorkspaceSpec(new WorkspaceSpec());
-        badHost.setVolumeMountMode("host");
-        badHost.setHostMountPath("/nas/workspaces/../archives");
-        assertThrows(IllegalArgumentException.class, () -> new OpenSandboxSandbox(badHost).buildTaskVolume());
+        // 4. 同时配置 claimName 与 hostPath 必须被拒绝
+        VolumeMount ambiguous = new VolumeMount();
+        ambiguous.setName("ambiguous");
+        ambiguous.setClaimName("pvc-a");
+        ambiguous.setHostPath("/tmp/host-a");
+        ambiguous.setMountPath("/workspace");
+        assertThrows(IllegalArgumentException.class, () -> OpenSandboxSandbox.buildVolumes(List.of(ambiguous)));
 
-        OpenSandboxState badPvc = new OpenSandboxState();
-        badPvc.setWorkspaceSpec(new WorkspaceSpec());
-        badPvc.setVolumeMountMode("pvc");
-        badPvc.setPvcClaimName("nas-pvc");
-        badPvc.setPvcSubPath("../archives/secret");
-        assertThrows(IllegalArgumentException.class, () -> new OpenSandboxSandbox(badPvc).buildTaskVolume());
+        // 5. 路径穿越必须被拒绝
+        VolumeMount badHost = new VolumeMount();
+        badHost.setName("bad-host");
+        badHost.setHostPath("/nas/workspaces/../archives");
+        badHost.setMountPath("/workspace");
+        assertThrows(IllegalArgumentException.class, () -> OpenSandboxSandbox.buildVolumes(List.of(badHost)));
+
+        VolumeMount badPvc = new VolumeMount();
+        badPvc.setName("bad-pvc");
+        badPvc.setClaimName("pvc-agentrisksandbox-nas");
+        badPvc.setSubPath("../archives/secret");
+        badPvc.setMountPath("/workspace");
+        assertThrows(IllegalArgumentException.class, () -> OpenSandboxSandbox.buildVolumes(List.of(badPvc)));
+
+        VolumeMount leadingSlashSub = new VolumeMount();
+        leadingSlashSub.setName("bad-sub");
+        leadingSlashSub.setClaimName("pvc-agentrisksandbox-nas");
+        leadingSlashSub.setSubPath("/workspaces/oper01");
+        leadingSlashSub.setMountPath("/workspace");
+        assertThrows(IllegalArgumentException.class, () -> OpenSandboxSandbox.buildVolumes(List.of(leadingSlashSub)));
+    }
+
+    @Test
+    void filtersPoolRefExtensionWhenVolumesPresent() {
+        Map<String, String> input = Map.of("poolRef", "opsb-riskpool-pool", "customKey", "customVal");
+
+        Map<String, String> withVolumes = OpenSandboxSandbox.filterExtensionsForVolumes(input, true);
+        assertFalse(withVolumes.containsKey("poolRef"));
+        assertEquals("customVal", withVolumes.get("customKey"));
+
+        Map<String, String> withoutVolumes = OpenSandboxSandbox.filterExtensionsForVolumes(input, false);
+        assertEquals("opsb-riskpool-pool", withoutVolumes.get("poolRef"));
+        assertEquals("customVal", withoutVolumes.get("customKey"));
     }
 
     @Test
     void skipsDestructiveRmRfWhenWorkspaceIsMountedToHostOrPvc() throws Exception {
+        VolumeMount mount = new VolumeMount();
+        mount.setName("task-workspace");
+        mount.setHostPath("/nas/workspaces/local-dev/conv-1/tasks/session-1");
+        mount.setMountPath("/workspace");
+
         OpenSandboxState mountedState = new OpenSandboxState();
         mountedState.setWorkspaceSpec(new WorkspaceSpec());
         mountedState.setWorkspaceRoot("/workspace");
-        mountedState.setVolumeMountMode("host");
-        mountedState.setHostMountPath("/nas/workspaces/local-dev/conv-1/tasks/session-1");
+        mountedState.setVolumes(List.of(mount));
         OpenSandboxSandbox sandbox = new OpenSandboxSandbox(mountedState);
         // handle 为 null 时若尝试 execRaw("rm -rf ...") 会抛 IllegalStateException；
         // 返回正常即证明 doDestroyWorkspace 已安全跳过 rm -rf，保护宿主机/NAS 产物。
@@ -123,6 +196,12 @@ class OpenSandboxIsolationTest {
                 "{\"items\":[{\"custNo\":\"C001\"},{\"custNo\":\"C002\"}]}");
         Files.writeString(siblingDir.resolve("secret.txt"), "SIBLING_SECRET");
 
+        VolumeMount taskMount = new VolumeMount();
+        taskMount.setName("task-workspace");
+        taskMount.setHostPath(taskDir.toAbsolutePath().toString());
+        taskMount.setMountPath("/workspace");
+        taskMount.setReadOnly(false);
+
         OpenSandboxClientOptions opts = new OpenSandboxClientOptions();
         opts.setDomain(System.getProperty("opensandbox.test.domain", "http://127.0.0.1:8099"));
         opts.setProtocol("http");
@@ -130,8 +209,7 @@ class OpenSandboxIsolationTest {
         opts.setImage(System.getProperty("opensandbox.test.image", "opensandbox/code-interpreter:v1.0.2"));
         opts.setApiKey(System.getProperty("opensandbox.test.apiKey", "local-dev-sandbox-key"));
         opts.setWorkspaceRoot("/workspace");
-        opts.setVolumeMountMode("host");
-        opts.setHostMountPath(taskDir.toAbsolutePath().toString());
+        opts.setVolumes(List.of(taskMount));
         opts.setTimeoutSeconds(300);
         opts.setResource(Map.of("cpu", "1", "memory", "1Gi"));
         opts.setMetadata(Map.of("session_id", "session-sandbox-smoke", "agent_name", "live-smoke"));

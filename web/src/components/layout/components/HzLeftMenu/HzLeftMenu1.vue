@@ -1,5 +1,5 @@
 <template>
-  <div class="menu-box el-menu el-menu-wrapper">
+  <div class="menu-box el-menu el-menu-wrapper" :class="{ 'has-chat-sidebar': hasChatSidebar }">
     <div class="marginBottom16">
       <img src="../../../../assets/images/modules/menu/logo.svg" />
       <span v-if="!isCollapse" style="color: #689bff; margin-left: 8px"
@@ -151,6 +151,10 @@ const props = defineProps({
     default: true,
   },
   childrenMenus: Array,
+  hasChatSidebar: {
+    type: Boolean,
+    default: false,
+  },
 });
 
 const isCollapse = ref(props.isClose);
@@ -325,8 +329,10 @@ onBeforeMount(() => {
   height: 100%;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   .el-menu-ul {
     flex: 1;
+    min-height: 0;
     overflow-y: auto;
     background-color: transparent !important; // 菜单背景色
     :deep(.el-sub-menu__title),
@@ -335,6 +341,14 @@ onBeforeMount(() => {
       overflow: hidden;
       text-overflow: ellipsis;
       background-color: transparent !important;
+    }
+  }
+  &.has-chat-sidebar {
+    .el-menu-ul {
+      flex: 0 1 auto;
+      max-height: 42%;
+      border-bottom: 1px solid #edf2f8;
+      padding-bottom: 6px;
     }
   }
 }

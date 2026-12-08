@@ -293,10 +293,10 @@ export default defineComponent({
   max-height: 274px;
   overflow-y: auto;
 }
-::v-deep .el-scrollbar__wrap{
+:deep(.el-scrollbar__wrap){
   overflow-y:hidden;
 }
-::v-deep .el-checkbox .el-checkbox__input {
+:deep(.el-checkbox) .el-checkbox__input {
   .el-checkbox__inner {
     border-color: #cddbee;
   }
@@ -310,7 +310,7 @@ export default defineComponent({
   height: 41px !important;
   line-height: 41px !important;
 }
-::v-deep .el-tree {
+:deep(.el-tree) {
   .el-tree-node.is-current > .el-tree-node__content > .el-tree-node__label {
     color: #1b6bef;
     font-weight: bold;

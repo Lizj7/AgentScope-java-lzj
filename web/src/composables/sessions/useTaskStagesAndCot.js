@@ -1,5 +1,11 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { latestStageResults, stageLabel } from '@/utils/display'
+import {
+  extractActiveRunningTool,
+  extractCotTextBlocks,
+  isNearBottom,
+  normalizeStageStatus
+} from './sessionTaskUtils'
 
 const TASK_STATUS_LABELS = {
   queued: '排队中',
@@ -17,14 +23,17 @@ const TASK_STATUS_LABELS = {
 
 /**
  * 子任务执行阶段与 CoT 思考文本聚合（单一职责）：
- * - 计算阶段列表、排队位次与可取消态
- * - 聚合 THINKING_BLOCK_DELTA / TEXT_BLOCK_DELTA 关键思考块并自动滚底
- * - 提取当前运行中工具名称作为单行实时提示
+ * - 计算阶段列表、排队位次与可取消态，并归一化已完成阶段状态
+ * - 聚合 THINKING_BLOCK_DELTA / TEXT_BLOCK_DELTA 关键思考块并智能自动滚底
+ * - 提取当前运行中工具名称与标题栏实时加载状态文案
  */
 export function useTaskStagesAndCot(props) {
   const stagesExpanded = ref(true)
   const cotExpanded = ref(true)
+  const stagesScrollRef = ref(null)
   const cotScrollRef = ref(null)
+  const stagesPinnedToBottom = ref(true)
+  const cotPinnedToBottom = ref(true)
 
   const currentQueuePos = computed(
     () => props.taskMetaMap?.[props.task?.id]?.queuePosition || 0
@@ -34,18 +43,21 @@ export function useTaskStagesAndCot(props) {
   )
 
   const stages = computed(() => {
-    const results = latestStageResults(props.task.stageResults ?? []).map((item) => ({
-      code: item.stageCode,
-      name:
-        props.stageNameMap[item.stageCode] ||
-        item.stageName ||
-        stageLabel(item.stageCode),
-      status:
-        item.stageCode === props.task.currentStage ? props.task.status : item.status,
-      summary: item.summary,
-      time: item.createdAtStr,
-      runId: item.runId
-    }))
+    const results = latestStageResults(props.task.stageResults ?? []).map((item) => {
+      const isCurrent = item.stageCode === props.task.currentStage
+      const rawStatus = isCurrent ? props.task.status : item.status
+      return {
+        code: item.stageCode,
+        name:
+          props.stageNameMap[item.stageCode] ||
+          item.stageName ||
+          stageLabel(item.stageCode),
+        status: normalizeStageStatus(rawStatus),
+        summary: item.summary,
+        time: item.createdAtStr,
+        runId: item.runId
+      }
+    })
     if (
       props.task.currentStage &&
       !results.some((item) => item.code === props.task.currentStage)
@@ -55,94 +67,106 @@ export function useTaskStagesAndCot(props) {
         name:
           props.stageNameMap[props.task.currentStage] ||
           stageLabel(props.task.currentStage),
-        status: props.task.status
+        status: normalizeStageStatus(props.task.status)
       })
     }
     return results
   })
 
-  const cotTextBlocks = computed(() => {
-    const result = []
-    const textBlocks = new Map()
-    const outputTrimmed = (props.task?.outputText || '').trim()
+  const cotTextBlocks = computed(() => extractCotTextBlocks(props.task))
 
-    for (const event of props.task?.events ?? []) {
-      if (!['THINKING_BLOCK_DELTA', 'TEXT_BLOCK_DELTA'].includes(event?.eventType)) {
-        continue
-      }
-      const payload = event.payloadJson ?? {}
-      const chunk = payload.text ?? ''
-      if (!chunk) {
-        continue
-      }
-      const key = `${event.eventType}:${event.runId}:${payload.reply_id}:${payload.block_id}`
-      if (!textBlocks.has(key)) {
-        const entry = {
-          id: event.id || key,
-          isThinking: event.eventType === 'THINKING_BLOCK_DELTA',
-          text: chunk,
-          time: event.createdAtStr || ''
-        }
-        textBlocks.set(key, entry)
-        result.push(entry)
-      } else {
-        textBlocks.get(key).text += chunk
-      }
-    }
+  const activeRunningTool = computed(() =>
+    extractActiveRunningTool(props.task, props.toolNameMap)
+  )
 
-    return result.filter((item) => {
-      const clean = item.text.trim()
-      return clean.length >= 4 && (!outputTrimmed || clean !== outputTrimmed)
-    })
-  })
-
-  const activeRunningTool = computed(() => {
+  const cotLiveStatusText = computed(() => {
     if (props.task?.status !== 'running') {
       return ''
     }
-    const states = new Map()
-    for (const event of props.task?.events ?? []) {
-      if (!['TOOL_CALL_START', 'TOOL_RESULT_END'].includes(event?.eventType)) {
-        continue
-      }
-      const payload = event.payloadJson ?? {}
-      const key = `${event.runId}:${payload.tool_call_id}`
-      const name = props.toolNameMap[payload.tool_name] || payload.tool_name || ''
-      if (event.eventType === 'TOOL_CALL_START' && name) {
-        states.set(key, { name, running: true })
-      } else if (event.eventType === 'TOOL_RESULT_END' && states.has(key)) {
-        states.get(key).running = false
-      }
+    if (activeRunningTool.value) {
+      return `正在执行：${activeRunningTool.value}…`
     }
-    for (const item of [...states.values()].reverse()) {
-      if (item.running) {
-        return item.name
-      }
+    const latestBlock = cotTextBlocks.value[cotTextBlocks.value.length - 1]
+    if (latestBlock?.isThinking) {
+      return '模型正在深度推理…'
     }
-    return ''
+    return '模型正在思考分析中…'
+  })
+
+  function onStagesScroll() {
+    stagesPinnedToBottom.value = isNearBottom(stagesScrollRef.value)
+  }
+
+  function onCotScroll() {
+    cotPinnedToBottom.value = isNearBottom(cotScrollRef.value)
+  }
+
+  async function scrollStagesToBottom() {
+    await nextTick()
+    if (stagesScrollRef.value) {
+      stagesScrollRef.value.scrollTop = stagesScrollRef.value.scrollHeight
+    }
+  }
+
+  async function scrollCotToBottom() {
+    await nextTick()
+    if (cotScrollRef.value) {
+      cotScrollRef.value.scrollTop = cotScrollRef.value.scrollHeight
+    }
+  }
+
+  const stagesScrollSignature = computed(() => {
+    const list = stages.value
+    const last = list[list.length - 1]
+    return `${list.length}:${props.task?.currentStage || ''}:${last?.status || ''}:${last?.summary?.length || 0}`
+  })
+
+  const cotScrollSignature = computed(() => {
+    const list = cotTextBlocks.value
+    const last = list[list.length - 1]
+    return `${list.length}:${last?.text?.length || 0}`
   })
 
   watch(
-    () => cotTextBlocks.value.length,
+    () => props.task?.id,
     async () => {
-      if (props.task?.status === 'running' && cotExpanded.value) {
-        await nextTick()
-        if (cotScrollRef.value) {
-          cotScrollRef.value.scrollTop = cotScrollRef.value.scrollHeight
-        }
+      stagesPinnedToBottom.value = true
+      cotPinnedToBottom.value = true
+      if (stagesExpanded.value) {
+        await scrollStagesToBottom()
       }
-    }
+      if (cotExpanded.value) {
+        await scrollCotToBottom()
+      }
+    },
+    { immediate: true }
   )
+
+  watch(stagesScrollSignature, async () => {
+    if (stagesExpanded.value && stagesPinnedToBottom.value) {
+      await scrollStagesToBottom()
+    }
+  })
+
+  watch(cotScrollSignature, async () => {
+    if (props.task?.status === 'running' && cotExpanded.value && cotPinnedToBottom.value) {
+      await scrollCotToBottom()
+    }
+  })
 
   return {
     labels: TASK_STATUS_LABELS,
     stagesExpanded,
     cotExpanded,
+    stagesScrollRef,
     cotScrollRef,
+    onStagesScroll,
+    onCotScroll,
     currentQueuePos,
     canCancelActive,
     stages,
     cotTextBlocks,
-    activeRunningTool
+    activeRunningTool,
+    cotLiveStatusText
   }
 }

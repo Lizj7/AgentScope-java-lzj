@@ -119,6 +119,6 @@
   }
 }
 
-::v-deep .allLine > .el-form-item__content {
+:deep(.allLine) > .el-form-item__content {
   width: unset;
 }

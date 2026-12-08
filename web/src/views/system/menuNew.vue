@@ -1186,7 +1186,7 @@ onMounted(() => {
 
 <style lang="scss" scoped>
 /* 样式保持不变 */
-::v-deep .el-input-number .el-input__inner {
+:deep(.el-input-number) .el-input__inner {
   text-align: left;
 }
 .app-container {

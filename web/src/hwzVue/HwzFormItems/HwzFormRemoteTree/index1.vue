@@ -250,7 +250,7 @@ function onBlur() {
     max-height: 274px;
     overflow-y: auto;
 }
-::v-deep .el-checkbox .el-checkbox__input {
+:deep(.el-checkbox) .el-checkbox__input {
     .el-checkbox__inner {
         border-color: #cddbee;
     }
@@ -264,7 +264,7 @@ function onBlur() {
     height: 41px !important;
     line-height: 41px !important;
 }
-::v-deep .el-tree {
+:deep(.el-tree) {
     .el-tree-node.is-current > .el-tree-node__content > .el-tree-node__label {
         color: vars.$theme;
         font-weight: bold;

@@ -71,7 +71,7 @@ const handleClick = () => {
 
 <style scoped lang="scss" src="@/styles/modules/demo/index.scss"></style>
 <style scoped lang="scss">
-::v-deep .code-dialog {
+:deep(.code-dialog) {
   max-height: 70vh;
 
   .el-dialog__body {
@@ -95,7 +95,7 @@ const handleClick = () => {
     margin-left: 28px;
   }
 
-  ::v-deep .line-numbers-rows {
+  :deep(.line-numbers-rows) {
     position: absolute;
     top: 0;
     left: 0;

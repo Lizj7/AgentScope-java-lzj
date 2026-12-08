@@ -10,10 +10,14 @@ import org.commonmark.node.Node;
 import org.commonmark.parser.Parser;
 import org.commonmark.renderer.html.HtmlRenderer;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -32,6 +36,9 @@ public class PatrolReportPdfService {
 
     private static final DateTimeFormatter TS_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final String CJK_FONT_FAMILY = "PatrolCJK";
+
+    /** 项目内置中文字体 classpath 路径（随 JAR 打包，解决内网 Linux 容器无中文字体问题）。 */
+    private static final String BUNDLED_FONT_CLASSPATH = "fonts/ArialUnicode.ttf";
 
     private static final List<String> DEFAULT_FONT_CANDIDATES =
             List.of(
@@ -115,7 +122,14 @@ public class PatrolReportPdfService {
         return renderReportPdf(title, uid, sessionId, warningDate, summary, markdown, customers);
     }
 
-    /** 自动加载可用中文字体（优先配置项，其次系统常见 TTF 字体）。 */
+    /**
+     * 自动加载可用中文字体（按以下优先级）：
+     * <ol>
+     *   <li>{@code platform.pdf-font-path} 显式指定的磁盘字体文件；</li>
+     *   <li>项目内置 classpath 字体 {@code fonts/ArialUnicode.ttf}（随 JAR 打包，免宿主机安装）；</li>
+     *   <li>宿主机系统常见 TTF 字体候选路径兜底。</li>
+     * </ol>
+     */
     private void registerCjkFont(PdfRendererBuilder builder) {
         if (configuredFontPath != null && !configuredFontPath.isBlank()) {
             File configured = new File(configuredFontPath.trim());
@@ -123,7 +137,13 @@ public class PatrolReportPdfService {
                 builder.useFont(configured, CJK_FONT_FAMILY);
                 return;
             }
-            log.warn("[PDF] 配置字体不存在: {}，尝试系统默认中文字体", configuredFontPath);
+            log.warn("[PDF] 配置字体不存在: {}，尝试加载项目内置中文字体", configuredFontPath);
+        }
+        ClassPathResource bundled = new ClassPathResource(BUNDLED_FONT_CLASSPATH);
+        if (bundled.exists()) {
+            builder.useFont(() -> openClassPathFont(bundled), CJK_FONT_FAMILY);
+            log.debug("[PDF] 使用项目内置 classpath 字体: {}", BUNDLED_FONT_CLASSPATH);
+            return;
         }
         for (String candidate : DEFAULT_FONT_CANDIDATES) {
             File fontFile = new File(candidate);
@@ -134,6 +154,15 @@ public class PatrolReportPdfService {
             }
         }
         log.warn("[PDF] 未找到可用 TTF 中文字体，PDF 中文字形可能回退");
+    }
+
+    /** 打开 classpath 内置字体输入流（每次渲染按需打开，兼容 Fat JAR 嵌套资源）。 */
+    private InputStream openClassPathFont(ClassPathResource resource) {
+        try {
+            return resource.getInputStream();
+        } catch (IOException e) {
+            throw new UncheckedIOException("读取内置 PDF 中文字体失败: " + resource.getPath(), e);
+        }
     }
 
     /** 组装符合 XHTML 规范的 HTML 字符串。 */

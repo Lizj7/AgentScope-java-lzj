@@ -258,32 +258,32 @@ $i: 24;
 .hwz-form-label- {
   &span {
     margin-bottom: 8px !important;
-    ::v-deep.el-form-item__label {
+    :deep(.el-form-item__label) {
       line-height: 20px;
       height: 20px;
     }
-    ::v-deep.hwz-form-span-item {
+    :deep(.hwz-form-span-item) {
       font-size: 13px;
       color: #445c86;
       word-break: break-all;
     }
   }
   &justify {
-    ::v-deep.el-form-item__label {
+    :deep(.el-form-item__label) {
       text-justify: distribute;
       text-align-last: justify;
     }
   }
   &keep {
-    ::v-deep.el-form-item__label {
+    :deep(.el-form-item__label) {
       width: unset !important;
     }
-    ::v-deep.el-form-item__content {
+    :deep(.el-form-item__content) {
       margin-left: unset !important;
     }
   }
   &span-ellipsis {
-    ::v-deep.hwz-form-span-item {
+    :deep(.hwz-form-span-item) {
       @include ele;
       & > div {
         @include ele;

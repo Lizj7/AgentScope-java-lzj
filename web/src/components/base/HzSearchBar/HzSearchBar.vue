@@ -96,13 +96,13 @@ function handleToggle() {
     display: flex;
     justify-content: center;
     align-items: center;
-    ::v-deep .el-form {
+    :deep(.el-form) {
       width: 100%;
       display: flex;
       flex-wrap: wrap;
     }
 
-    ::v-deep .el-form-item {
+    :deep(.el-form-item) {
       margin: 8px 0;
 
       .el-form-item__error {
@@ -119,7 +119,7 @@ function handleToggle() {
     .hz-search-control-btn {
       margin-top: 8px;
 
-      ::v-deep .el-button + .el-button {
+      :deep(.el-button) + .el-button {
         margin-left: 8px;
       }
       .el-icon {

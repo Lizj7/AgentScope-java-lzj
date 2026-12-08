@@ -39,7 +39,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 运行产物归档服务：会话终态（succeeded/failed/stopped）落库后，按四级 NAS 目录约定
- * 输出压缩短标题命名的分析过程 txt 与终态 PDF 报告（含分析总结 + 排查客户名单），
+ * 输出压缩短标题命名的分析过程 Markdown（`.md`）与终态 PDF 报告（含分析总结 + 排查客户名单），
  * 并受控归档至 {@code archives/artifacts/} 且登记到 {@code jng_file_asset}。
  *
  * <p>NAS 目录布局对齐主子 Agent 架构规范：
@@ -124,22 +124,22 @@ public class RunArchiveService {
             String compactBaseName = resolveCompactBaseName(sessionId, sessionSummary);
             String artifactId = IdGenerator.artifactId();
 
-            // 3. 渲染并落盘分析过程 txt（工作区 output/ + 受控归档 archives/artifacts/）
-            String processText = renderProcessArchive(sessionId, operNo, conversationId, sessionSummary, stages, events);
-            String txtFileName = compactBaseName + "_分析过程.txt";
-            Path wsTxtPath = resolveWorkspaceOutputPath(sessionId, operNo, conversationId, txtFileName);
-            Path archiveTxtPath = resolveArchiveArtifactPath(sessionId, operNo, conversationId, artifactId, txtFileName);
-            nasTextWriter.writeAtomic(wsTxtPath, processText);
-            nasTextWriter.writeAtomic(archiveTxtPath, processText);
-            byte[] txtBytes = processText.getBytes(StandardCharsets.UTF_8);
+            // 3. 渲染并落盘分析过程 Markdown（工作区 output/ + 受控归档 archives/artifacts/）
+            String processMarkdown = renderProcessArchive(sessionId, operNo, conversationId, sessionSummary, stages, events);
+            String mdFileName = compactBaseName + "_分析过程.md";
+            Path wsMdPath = resolveWorkspaceOutputPath(sessionId, operNo, conversationId, mdFileName);
+            Path archiveMdPath = resolveArchiveArtifactPath(sessionId, operNo, conversationId, artifactId, mdFileName);
+            nasTextWriter.writeAtomic(wsMdPath, processMarkdown);
+            nasTextWriter.writeAtomic(archiveMdPath, processMarkdown);
+            byte[] mdBytes = processMarkdown.getBytes(StandardCharsets.UTF_8);
             persistFileAsset(
                     sessionId,
                     conversationId,
                     "ANALYSIS",
-                    txtFileName,
-                    "text/plain",
-                    txtBytes.length,
-                    archiveTxtPath.toString());
+                    mdFileName,
+                    "text/markdown",
+                    mdBytes.length,
+                    archiveMdPath.toString());
             registerTaskArtifact(
                     artifactId,
                     operNo,
@@ -147,12 +147,12 @@ public class RunArchiveService {
                     sessionId,
                     sessionSummary == null ? null : sessionSummary.getCurrentStage(),
                     "ANALYSIS",
-                    txtFileName,
-                    "text/plain",
-                    archiveTxtPath,
-                    txtBytes,
+                    mdFileName,
+                    "text/markdown",
+                    archiveMdPath,
+                    mdBytes,
                     extractBriefSummary(stages, sessionSummary));
-            log.info("[NAS-ARCHIVE] session {} process archived to {} (ws={})", sessionId, archiveTxtPath, wsTxtPath);
+            log.info("[NAS-ARCHIVE] session {} process archived to {} (ws={})", sessionId, archiveMdPath, wsMdPath);
 
             // 4. 生成并归档排查报告 PDF（含分析总结 + 排查客户名单）
             archiveReportPdfIfApplicable(
@@ -363,8 +363,8 @@ public class RunArchiveService {
         return value.replaceAll("[^A-Za-z0-9._-]", "_");
     }
 
-    /** 聚合渲染运行分析过程 txt 全文。 */
-    private String renderProcessArchive(
+    /** 聚合渲染运行分析过程 Markdown 全文。 */
+    String renderProcessArchive(
             String sessionId,
             String operNo,
             String conversationId,
@@ -372,57 +372,60 @@ public class RunArchiveService {
             List<JngAgentStageResultEntity> stages,
             List<JngAgentRunEventEntity> events) {
         StringBuilder sb = new StringBuilder(64 * 1024);
-        String sep = "================================================================\n";
-        String sub = "----------------------------------------------------------------\n";
+        String heading =
+                session != null && session.getTitle() != null && !session.getTitle().isBlank()
+                        ? session.getTitle().trim()
+                        : sessionId;
 
-        sb.append(sep).append("RUN ARCHIVE\n");
-        sb.append("sessionId     = ").append(sessionId).append('\n');
-        sb.append("operNo        = ").append(orDash(operNo)).append('\n');
-        sb.append("conversationId= ").append(orDash(conversationId)).append('\n');
+        sb.append("# ").append(heading).append(" - 分析过程\n\n");
+        sb.append("- **会话 ID**：`").append(sessionId).append("`\n");
+        sb.append("- **操作员**：`").append(orDash(operNo)).append("`\n");
+        sb.append("- **对话 ID**：`").append(orDash(conversationId)).append("`\n");
         if (session != null) {
-            sb.append("agentId       = ").append(orDash(session.getAgentId())).append('\n');
-            sb.append("title         = ").append(orDash(session.getTitle())).append('\n');
-            sb.append("status        = ").append(orDash(session.getStatus())).append('\n');
-            sb.append("currentStage  = ").append(orDash(session.getCurrentStage())).append('\n');
-            sb.append("model         = ").append(orDash(session.getModelName())).append('\n');
-            sb.append("startedAt     = ").append(fmtTs(session.getStartedAt())).append('\n');
-            sb.append("finishedAt    = ").append(fmtTs(session.getFinishedAt())).append('\n');
+            sb.append("- **智能体 ID**：`").append(orDash(session.getAgentId())).append("`\n");
+            sb.append("- **执行状态**：`").append(orDash(session.getStatus())).append("`\n");
+            sb.append("- **当前阶段**：`").append(orDash(session.getCurrentStage())).append("`\n");
+            sb.append("- **使用模型**：`").append(orDash(session.getModelName())).append("`\n");
+            sb.append("- **开始时间**：").append(fmtTs(session.getStartedAt())).append('\n');
+            sb.append("- **结束时间**：").append(fmtTs(session.getFinishedAt())).append('\n');
         }
-        sb.append("archivedAt    = ").append(fmtTs(LocalDateTime.now())).append('\n');
+        sb.append("- **归档时间**：").append(fmtTs(LocalDateTime.now())).append("\n\n");
 
-        sb.append(sep).append("INPUT\n");
+        sb.append("## 任务输入\n\n");
         sb.append(session != null && session.getInputText() != null ? session.getInputText() : "(no input)")
-                .append('\n');
+                .append("\n\n");
 
-        sb.append(sep).append("STAGE RESULTS (").append(stages.size()).append(")\n");
-        for (int i = 0; i < stages.size(); i++) {
-            JngAgentStageResultEntity s = stages.get(i);
-            sb.append(sub)
-                    .append('[').append(i + 1).append('/').append(stages.size()).append("] ")
-                    .append(orDash(s.getStageCode()))
-                    .append(" (").append(orDash(s.getStageName())).append(", ")
-                    .append(orDash(s.getStatus())).append(", seq=").append(s.getSequenceNo()).append(")\n");
-            sb.append("summary   : ").append(orDash(s.getSummary())).append('\n');
-            sb.append("-- markdown --\n");
-            sb.append(s.getContentMarkdown() == null ? "" : s.getContentMarkdown()).append('\n');
-            sb.append("-- data(json) --\n");
-            sb.append(prettyJson(s.getDataJson()));
+        List<JngAgentStageResultEntity> safeStages = stages == null ? List.of() : stages;
+        sb.append("## 阶段执行结果（").append(safeStages.size()).append("）\n\n");
+        for (int i = 0; i < safeStages.size(); i++) {
+            JngAgentStageResultEntity s = safeStages.get(i);
+            sb.append("### [").append(i + 1).append('/').append(safeStages.size()).append("] ")
+                    .append(orDash(s.getStageName()))
+                    .append(" (`").append(orDash(s.getStageCode())).append("`)\n\n");
+            sb.append("- **状态**：`").append(orDash(s.getStatus()))
+                    .append("` ｜ **序号**：").append(s.getSequenceNo()).append('\n');
+            sb.append("- **摘要**：").append(orDash(s.getSummary())).append("\n\n");
+            if (s.getContentMarkdown() != null && !s.getContentMarkdown().isBlank()) {
+                sb.append(s.getContentMarkdown().trim()).append("\n\n");
+            }
+            if (s.getDataJson() != null && !s.getDataJson().isBlank()) {
+                sb.append("```json\n").append(prettyJson(s.getDataJson())).append("```\n\n");
+            }
         }
 
-        sb.append(sep).append("REASONING & KEY TRACE\n");
+        sb.append("## 推理与过程记录\n\n");
         appendFilteredReasoningTrace(sb, events, session == null ? null : session.getOutputText());
 
-        sb.append(sep).append("OUTPUT\n");
+        sb.append("## 最终输出\n\n");
         sb.append(session != null && session.getOutputText() != null ? session.getOutputText() : "(no output)")
                 .append('\n');
-        sb.append(sep).append("END OF ARCHIVE\n");
 
         byte[] bytes = sb.toString().getBytes(StandardCharsets.UTF_8);
         if (bytes.length > MAX_FILE_BYTES) {
             log.warn("[NAS-ARCHIVE] session {} rendered {} bytes exceeds limit {}, truncating tail",
                     sessionId, bytes.length, MAX_FILE_BYTES);
             String cut = new String(bytes, 0, (int) MAX_FILE_BYTES, StandardCharsets.UTF_8);
-            return cut + "\n[TRUNCATED BY SIZE LIMIT]\n" + sep + "END OF ARCHIVE\n";
+            return cut + "\n\n> [TRUNCATED BY SIZE LIMIT]\n";
         }
         return sb.toString();
     }
@@ -434,7 +437,7 @@ public class RunArchiveService {
     private void appendFilteredReasoningTrace(
             StringBuilder sb, List<JngAgentRunEventEntity> events, String finalOutputText) {
         if (events == null || events.isEmpty()) {
-            sb.append("(暂无模型推理文本记录)\n");
+            sb.append("> 暂无模型推理文本记录\n\n");
             return;
         }
         String finalTrimmed = finalOutputText == null ? "" : finalOutputText.trim();
@@ -476,11 +479,11 @@ public class RunArchiveService {
             index++;
             String kind = blockKind.getOrDefault(entry.getKey(), "思考");
             String ts = blockTime.getOrDefault(entry.getKey(), "-");
-            sb.append('[').append(index).append("][").append(kind).append("] ").append(ts).append('\n');
+            sb.append("### [").append(index).append("] ").append(kind).append("（").append(ts).append("）\n\n");
             sb.append(text).append("\n\n");
         }
         if (index == 0) {
-            sb.append("(本次运行未输出中间推理文本，完整结论见阶段产物与 OUTPUT)\n");
+            sb.append("> 本次运行未输出中间推理文本，完整结论见阶段产物与最终输出\n\n");
         }
     }
 

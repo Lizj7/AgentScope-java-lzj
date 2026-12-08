@@ -29,7 +29,6 @@ import java.time.LocalDateTime;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
-import java.util.UUID;
 
 /** SKILL 写操作仓储（单表操作使用 MyBatis-Plus Wrapper，行锁与子查询/JOIN 使用强类型 XML）。 */
 @Repository
@@ -304,7 +303,7 @@ public class SkillCommandRepository {
     private void copyAssets(String versionId, List<? extends SkillAssetValue> assets) {
         for (SkillAssetValue asset : assets) {
             PmgSkillAssetEntity entity = new PmgSkillAssetEntity();
-            entity.setId(IdGenerator.bindingId());
+            entity.setId(IdGenerator.skillAssetId());
             entity.setSkillVersionId(versionId);
             entity.setResourceType(asset.resourceType());
             entity.setRelativePath(asset.relativePath());
@@ -323,7 +322,7 @@ public class SkillCommandRepository {
                         .eq(PmgSkillMcpRequirementEntity::getSkillId, skillId));
         for (McpRequirementSource requirement : requirements) {
             PmgSkillMcpRequirementEntity entity = new PmgSkillMcpRequirementEntity();
-            entity.setId(IdGenerator.bindingId());
+            entity.setId(IdGenerator.skillMcpReqId());
             entity.setSkillId(skillId);
             entity.setMcpServerId(requirement.id());
             entity.setRequiredToolsJson(jsonColumnMapper.toJson(requirement.toolAllowlist()));

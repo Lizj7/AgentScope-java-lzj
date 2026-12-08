@@ -12,7 +12,7 @@
 | 独立 MCP 服务 | Java 17、Spring Boot 3.5.6、MCP HTTP/Stdio Server（无数据库直连，统一经平台内部数据 API 访问） | `risk-news-mcp/` |
 | 前端应用 | Vue 3、JavaScript、Vite、Pinia、Element Plus | `web/src/` |
 | 持久化数据库 | TiDB（独立库 `riskagent` / `agentscope_platform`，32 张表，遵循 `pmg_` / `jng_` / `bsg_` 前缀） | `scripts/sql/tidb_schema.sql` |
-| 隔离执行沙箱 | OpenSandbox（支持本地 Docker `host` 绑定挂载 / 内网 K8s `pvc`+`subPath` 挂载 / `none`） | `service/sandbox/opensandbox/` |
+| 隔离执行沙箱 | OpenSandbox BatchSandbox（声明式 `volumes` 挂载：内网 K8s `claim-name`+`sub-path` / 本地 Docker `host-path`） | `service/sandbox/opensandbox/` |
 | 共享存储 | NAS 双根挂载（`nas.read` 归档只读根、`nas.readWirte` 工作区可写根） | `workspaces/`、`archives/` |
 
 ---
@@ -161,10 +161,10 @@ sequenceDiagram
 
 ### 4.2 OpenSandbox 隔离执行（`service/sandbox/opensandbox/`）
 
-- **挂载模式（`platform.sandbox.mount-mode`）**：
-  - `host`：本地 Docker 开发环境，将宿主机 `<nas.readWirte>/<operNo>/<conversationId>/tasks/<taskId>` 绑定挂载至容器 `/workspace`。
-  - `pvc`：内网 K8s 生产环境，挂载共享 PVC（`platform.sandbox.pvc-claim-name`）的 `subPath`，容器仅可见当前任务子树，无法访问 NAS 根、`archives/`、`supervisor/` 或兄弟任务目录。
-  - `none`：无共享卷挂载模式。
+- **声明式多卷挂载（`platform.sandbox.volumes`，对齐内网 BatchSandbox 规范）**：
+  - 内网 K8s BatchSandbox 模式：通过 `claim-name`（如 `pvc-agentrisksandbox-nas`）+ `sub-path: "workspaces/{taskSubPath}"` 将共享 NAS PVC 的当前任务子树挂载到容器 `/workspace`，容器仅可见当前任务目录，无法访问 NAS 根、`archives/`、`supervisor/` 或兄弟任务目录。
+  - 本地 Docker 开发模式：复用同一 `volumes` 列表结构，配置 `host-path: "{taskRootDir}"` 将宿主机任务目录绑定挂载至容器 `/workspace`。
+  - 动态占位符与互斥保护：支持 `{taskSubPath}`、`{taskRootDir}`、`{operNo}`、`{conversationId}`、`{sessionId}` 动态替换并自动预建非只读卷宿主机目录；存在有效 `volumes` 挂载时自动剔除互斥的 `extensions.poolRef` 参数（防止 BatchSandbox 服务端拒绝创建）。
 - **生命周期与防泄漏**：
   - 沙箱创建时配置服务端兜底 TTL（`platform.sandbox.timeout-seconds`，默认 `1800` 秒）与可选 CPU/内存配额。
   - 由本适配层创建的容器在任务结束或进入 `waiting_human` 时主动 `kill()` 销毁并释放算力；若任务需从检查点恢复，由平台重建沙箱并复用同一 `tasks/<taskId>` 工作区与固定 SKILL 版本。

@@ -1,8 +1,11 @@
 package com.hzbank.risk.newsagent.service.sandbox.opensandbox;
 
-import java.util.UUID;
+import java.util.ArrayList;
+import java.util.Objects;
+import java.util.stream.Collectors;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hzbank.risk.newsagent.util.IdGenerator;
 
 import io.agentscope.harness.agent.sandbox.Sandbox;
 import io.agentscope.harness.agent.sandbox.SandboxClient;
@@ -58,7 +61,7 @@ public class OpenSandboxClient implements SandboxClient<OpenSandboxClientOptions
             WorkspaceSpec workspaceSpec,
             SandboxSnapshotSpec snapshotSpec,
             OpenSandboxClientOptions options) {
-        String sessionId = UUID.randomUUID().toString();
+        String sessionId = IdGenerator.sandboxSessionId();
 
         OpenSandboxState state = new OpenSandboxState();
         state.setSessionId(sessionId);
@@ -83,10 +86,13 @@ public class OpenSandboxClient implements SandboxClient<OpenSandboxClientOptions
             state.setEntrypoint(options.getEntrypoint());
             state.setUseServerProxy(options.isUseServerProxy());
             state.setExtensions(options.getExtensions());
-            state.setVolumeMountMode(options.getVolumeMountMode());
-            state.setHostMountPath(options.getHostMountPath());
-            state.setPvcClaimName(options.getPvcClaimName());
-            state.setPvcSubPath(options.getPvcSubPath());
+            if (options.getVolumes() != null && !options.getVolumes().isEmpty()) {
+                state.setVolumes(
+                        options.getVolumes().stream()
+                                .filter(Objects::nonNull)
+                                .map(VolumeMount::copy)
+                                .collect(Collectors.toCollection(ArrayList::new)));
+            }
             state.setTimeoutSeconds(options.getTimeoutSeconds());
             state.setMetadata(options.getMetadata());
         }

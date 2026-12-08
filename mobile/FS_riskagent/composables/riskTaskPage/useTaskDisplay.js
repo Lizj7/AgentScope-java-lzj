@@ -73,6 +73,69 @@ function parseDateSafe(value) {
   return new Date(value).getTime();
 }
 
+/** 将阶段状态中的 completed / success 统一归一化为 succeeded，避免已完成阶段样式回退置灰 */
+export function normalizeStageStatus(status) {
+  if (status === 'completed' || status === 'success') {
+    return 'succeeded';
+  }
+  return status;
+}
+
+/** 提取 HH:mm:ss 紧凑时间 */
+export function formatShortTime(tsStr) {
+  if (!tsStr) return '';
+  const match = String(tsStr).match(/\b(\d{2}:\d{2}:\d{2})\b/);
+  return match ? match[1] : String(tsStr);
+}
+
+/** 判断滚动容器是否接近底部（用于自动滚底与手动上滑暂停） */
+export function isNearBottom(el, threshold = 48) {
+  if (!el) return true;
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= threshold;
+}
+
+/**
+ * 构建子任务完整阶段列表（含已落库阶段 + 尚未落库的当前运行阶段），统一归一化状态
+ */
+export function buildTaskStages(task, stageNameMap = {}) {
+  if (!task) return [];
+  const list = latestStageResults(task.stageResults ?? []).map((item) => {
+    const isCurrent = item.stageCode === task.currentStage;
+    const rawStatus = isCurrent ? task.status : item.status;
+    return {
+      code: item.stageCode,
+      name: stageNameMap[item.stageCode] || item.stageName || stageLabel(item.stageCode),
+      status: normalizeStageStatus(rawStatus),
+      summary: item.summary || '',
+      time: formatShortTime(item.createdAtStr),
+      raw: item,
+    };
+  });
+  if (task.currentStage && !list.some((item) => item.code === task.currentStage)) {
+    list.push({
+      code: task.currentStage,
+      name: stageNameMap[task.currentStage] || stageLabel(task.currentStage),
+      status: normalizeStageStatus(task.status),
+      summary: '',
+      time: '',
+      raw: null,
+    });
+  }
+  return list;
+}
+
+/** 派生模型思考过程标题栏的实时加载文案 */
+export function getCotLiveStatusText(task, cotBlocks = []) {
+  if (task?.status !== 'running') {
+    return '';
+  }
+  const latest = cotBlocks[cotBlocks.length - 1];
+  if (latest?.isThinking) {
+    return '模型正在深度推理…';
+  }
+  return '模型正在思考分析中…';
+}
+
 export function useTaskDisplay() {
   // 阶段状态文案映射
   const statusText = (status) => STATUS_TEXT_MAP[status] || status || '--';
@@ -203,5 +266,10 @@ export function useTaskDisplay() {
     extractMessageTasks,
     getTaskScreeningUid,
     formatFileSize,
+    normalizeStageStatus,
+    formatShortTime,
+    isNearBottom,
+    buildTaskStages,
+    getCotLiveStatusText,
   };
 }

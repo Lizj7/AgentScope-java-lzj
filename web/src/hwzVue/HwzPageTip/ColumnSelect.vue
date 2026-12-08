@@ -199,7 +199,7 @@ const onLeave = () => {
     padding: 0 8px;
     border-bottom: 1px solid #e6effa;
   }
-  ::v-deep .el-checkbox__input.is-indeterminate .el-checkbox__inner::before {
+  :deep(.el-checkbox__input).is-indeterminate .el-checkbox__inner::before {
     top: 5px;
   }
   &-drag > div {
@@ -227,7 +227,7 @@ const onLeave = () => {
 .hz-cs-drag {
   .el-checkbox:not(.sort) {
     color: #cddbee !important;
-    ::v-deep.el-checkbox__input.is-checked + .el-checkbox__label {
+    :deep(.el-checkbox__input).is-checked + .el-checkbox__label {
       color: #cddbee !important;
     }
   }

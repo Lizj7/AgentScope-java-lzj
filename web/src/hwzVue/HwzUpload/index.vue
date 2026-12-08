@@ -255,7 +255,7 @@ const beforeUpload = () => {
   /*display: flex;*/
   /*align-items: center;*/
   /*justify-content: center;*/
-  ::v-deep .el-upload-dragger {
+  :deep(.el-upload-dragger) {
     height: 164px;
     width: 352px;
     background: #f6f9fd;

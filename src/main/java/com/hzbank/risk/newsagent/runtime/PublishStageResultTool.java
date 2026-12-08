@@ -38,7 +38,29 @@ public final class PublishStageResultTool extends ToolBase {
                                                         "stage_code", Map.of("type", "string"),
                                                         "stage_name", Map.of("type", "string"),
                                                         "status", Map.of("type", "string"),
-                                                        "summary", Map.of("type", "string"),
+                                                        "summary",
+                                                                Map.of(
+                                                                        "type",
+                                                                        "string",
+                                                                        "description",
+                                                                        "Concise Markdown stage"
+                                                                                + " summary"
+                                                                                + " strictly around"
+                                                                                + " 40-60 Chinese"
+                                                                                + " characters"
+                                                                                + " (about 50"
+                                                                                + " chars). Must"
+                                                                                + " use Markdown"
+                                                                                + " **bold** to"
+                                                                                + " highlight the"
+                                                                                + " core verdict"
+                                                                                + " and key numbers"
+                                                                                + " in 1 compact"
+                                                                                + " line so the UI"
+                                                                                + " renders bold"
+                                                                                + " highlights; keep"
+                                                                                + " full details in"
+                                                                                + " content_markdown."),
                                                         "content_markdown",
                                                                 Map.of("type", "string"),
                                                         "data",

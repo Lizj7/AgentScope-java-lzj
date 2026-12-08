@@ -3,6 +3,7 @@ import {
   useTaskDisplay,
   getTaskScreeningUid,
 } from '@/pages/FS_riskagent/composables/riskTaskPage/useTaskDisplay';
+import { useMobileElapsedTimer } from '@/pages/FS_riskagent/composables/riskTaskPage/useMobileElapsedTimer';
 
 /**
  * 任务工作台抽屉内部视图状态（单一职责）：
@@ -11,7 +12,8 @@ import {
  * - 管理抽屉内思考过程展开/收起状态
  */
 export function useWorkbenchTaskView(props) {
-  const { statusText, formatDuration } = useTaskDisplay();
+  const { statusText } = useTaskDisplay();
+  const { elapsedDisplay } = useMobileElapsedTimer(() => props.activeTask);
   const innerTab = ref('progress');
   const expandedThoughts = ref({});
 
@@ -27,9 +29,7 @@ export function useWorkbenchTaskView(props) {
     return statusText(props.activeTask.status);
   });
 
-  const elapsedText = computed(() =>
-    props.activeTask ? formatDuration(props.activeTask) : ''
-  );
+  const elapsedText = computed(() => elapsedDisplay.value);
 
   const canCancelActive = computed(() =>
     ['queued', 'running', 'waiting_human'].includes(props.activeTask?.status)

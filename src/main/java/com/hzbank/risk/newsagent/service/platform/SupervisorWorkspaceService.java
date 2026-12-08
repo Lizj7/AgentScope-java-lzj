@@ -650,12 +650,12 @@ public class SupervisorWorkspaceService {
         return "text/plain";
     }
 
-    private String classifyOutputCategory(String fileName) {
+    String classifyOutputCategory(String fileName) {
         String lower = fileName == null ? "" : fileName.toLowerCase(Locale.ROOT);
         if (lower.endsWith(".pdf")) {
             return "REPORT_PDF";
         }
-        if (lower.endsWith("_分析过程.txt")) {
+        if (lower.endsWith("_分析过程.md") || lower.endsWith("_分析过程.txt")) {
             return "ANALYSIS";
         }
         if (lower.endsWith(".md")) {

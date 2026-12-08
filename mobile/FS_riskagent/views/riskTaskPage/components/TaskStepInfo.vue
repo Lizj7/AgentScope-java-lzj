@@ -5,8 +5,8 @@
       :active="activeStepIndex(task)"
     >
       <el-step
-        v-for="(stage, idx) in completedStages(task)"
-        :key="idx"
+        v-for="(stage, idx) in stageList"
+        :key="stage.code || idx"
         :status="stepStatus(stage.status)"
         :class="`step-status--${stage.status}`"
       >
@@ -14,18 +14,25 @@
           <div class="step-header">
             <span class="step-name"
               >{{ idx < 9 ? "0" + (idx + 1) : idx + 1 }} ·
-              {{
-                stage.stageName || stageLabel(stage.stageCode)
-              }}</span
+              {{ stage.name }}</span
             >
-            <span class="step-status" :class="stage.status">{{
-              statusText(stage.status)
-            }}</span>
+            <span class="step-status" :class="stage.status">
+              <van-loading
+                v-if="stage.status === 'running'"
+                size="12px"
+                color="#1d6fe2"
+                class="step-status-loading"
+              />
+              <span>{{ statusText(stage.status) }}</span>
+            </span>
           </div>
         </template>
         <template #description>
           <div v-if="stage.summary" class="step-summary">
             <MarkdownContent :options="{ html: true }" :content="getSummaryContent(stage.summary)" />
+          </div>
+          <div v-else-if="stage.status === 'running'" class="step-summary is-pending">
+            正在执行本阶段分析…
           </div>
         </template>
       </el-step>
@@ -39,20 +46,27 @@
 </template>
 
 <script setup>
+import { computed } from 'vue';
 import MarkdownContent from "@/pages/FS_riskagent/component/Common/MarkdownContent.vue";
-import { useTaskDisplay } from "@/pages/FS_riskagent/composables/riskTaskPage/useTaskDisplay";
+import { buildTaskStages, useTaskDisplay } from "@/pages/FS_riskagent/composables/riskTaskPage/useTaskDisplay";
 
-defineProps({
+const props = defineProps({
   // 当前任务的 task 对象
   task: {
     type: Object,
     required: true,
   },
+  stageNameMap: {
+    type: Object,
+    default: () => ({}),
+  },
 });
 
 defineEmits(['viewScreening']);
 
-const { stageLabel, statusText, stepStatus, completedStages, activeStepIndex, isAnalysisCompleted } = useTaskDisplay();
+const { statusText, stepStatus, activeStepIndex, isAnalysisCompleted } = useTaskDisplay();
+
+const stageList = computed(() => buildTaskStages(props.task, props.stageNameMap));
 
 const getSummaryContent = (summary) => `<span style='color: #666'>摘要：</span>${summary}`;
 </script>
@@ -159,6 +173,9 @@ const getSummaryContent = (summary) => `<span style='color: #666'>摘要：</spa
     }
 
     .step-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
       font-family: PingFangSC-Regular;
       font-size: 24px;
       padding: 2px 12px;
@@ -166,15 +183,19 @@ const getSummaryContent = (summary) => `<span style='color: #666'>摘要：</spa
       line-height: 28px;
       white-space: nowrap;
 
+      .step-status-loading {
+        display: inline-flex;
+      }
+
       // 已完成类（succeeded / completed / success）：绿色
       &.succeeded,
       &.completed,
       &.success {
-        color: #31b6af;
+        color: #1b8c4e;
       }
       // 分析中（running）：蓝色
       &.running {
-        color: #5491ff;
+        color: #1d6fe2;
       }
       // 待确认（waiting_human）：深灰
       &.waiting_human {

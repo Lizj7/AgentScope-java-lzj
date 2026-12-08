@@ -4,6 +4,8 @@ import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -145,11 +147,11 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         this.handle = created;
         sandboxState.setSandboxId(created.getId());
         log.info(
-                "[sandbox-opensandbox] Created sandbox: id={}, image={}, workspaceRoot={}, mountMode={}",
+                "[sandbox-opensandbox] Created sandbox: id={}, image={}, workspaceRoot={}, volumesCount={}",
                 created.getId(),
                 sandboxState.getImage(),
                 sandboxState.getWorkspaceRoot(),
-                sandboxState.getVolumeMountMode());
+                sandboxState.getVolumes() == null ? 0 : sandboxState.getVolumes().size());
     }
 
     /** 按沙箱 id 重连既有沙箱。 */
@@ -176,8 +178,11 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         if (sandboxState.getEntrypoint() != null && !sandboxState.getEntrypoint().isEmpty()) {
             builder.entrypoint(sandboxState.getEntrypoint());
         }
-        if (sandboxState.getExtensions() != null && !sandboxState.getExtensions().isEmpty()) {
-            builder.extensions(sandboxState.getExtensions());
+        List<Volume> volumes = buildVolumes(sandboxState.getVolumes());
+        Map<String, String> effectiveExtensions =
+                filterExtensionsForVolumes(sandboxState.getExtensions(), !volumes.isEmpty());
+        if (!effectiveExtensions.isEmpty()) {
+            builder.extensions(effectiveExtensions);
         }
         if (sandboxState.getMetadata() != null && !sandboxState.getMetadata().isEmpty()) {
             builder.metadata(sandboxState.getMetadata());
@@ -185,68 +190,116 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         if (sandboxState.getTimeoutSeconds() != null && sandboxState.getTimeoutSeconds() > 0) {
             builder.timeout(Duration.ofSeconds(sandboxState.getTimeoutSeconds()));
         }
-        Volume taskVolume = buildTaskVolume();
-        if (taskVolume != null) {
-            builder.volume(taskVolume);
+        if (!volumes.isEmpty()) {
+            builder.volumes(volumes);
         }
+        log.info(
+                "[sandbox-opensandbox] Creating sandbox: image={}, workspaceRoot={}, volumes={}, extensions={}",
+                sandboxState.getImage(),
+                sandboxState.getWorkspaceRoot(),
+                sandboxState.getVolumes(),
+                effectiveExtensions);
         return builder.build();
     }
 
     /**
-     * 构造当前子任务的最小挂载卷（严格隔离在当前任务子树内，禁止路径穿越）。
-     *
-     * <ul>
-     *   <li>{@code host} 模式：将宿主机任务目录绑定挂载到容器 {@code workspaceRoot}（如 {@code /workspace}）；</li>
-     *   <li>{@code pvc} 模式：挂载指定 PVC 并以 {@code subPath} 锁定在当前任务子树；</li>
-     *   <li>{@code none} 或未配置：返回 {@code null}，仅使用容器内部临时文件系统。</li>
-     * </ul>
+     * 过滤沙箱扩展参数：当存在 {@code volumes} 挂载时强制剔除池化参数 {@code poolRef}，
+     * 避免内网 OpenSandbox BatchSandbox 服务端因 poolRef 与 volumes 互斥拒绝创建。
      */
-    Volume buildTaskVolume() {
-        String mode = sandboxState.getVolumeMountMode();
-        if (!notBlank(mode) || "none".equalsIgnoreCase(mode.trim())) {
-            return null;
+    static Map<String, String> filterExtensionsForVolumes(
+            Map<String, String> extensions, boolean hasVolumes) {
+        if (extensions == null || extensions.isEmpty()) {
+            return Map.of();
         }
-        String mountPath =
-                notBlank(sandboxState.getWorkspaceRoot())
-                        ? sandboxState.getWorkspaceRoot().trim()
-                        : "/workspace";
-        if ("host".equalsIgnoreCase(mode.trim())) {
-            String hostPath = sandboxState.getHostMountPath();
-            if (!notBlank(hostPath)) {
-                return null;
-            }
-            String trimmed = hostPath.trim();
-            if (trimmed.contains("..") || trimmed.contains("\0")) {
-                throw new IllegalArgumentException("非法沙箱宿主机挂载路径: " + hostPath);
-            }
-            return Volume.builder()
-                    .name("task-workspace")
-                    .host(Host.builder().path(trimmed).build())
-                    .mountPath(mountPath)
-                    .readOnly(false)
-                    .build();
+        Map<String, String> filtered = new LinkedHashMap<>();
+        extensions.forEach(
+                (key, value) -> {
+                    if (!notBlank(key) || !notBlank(value)) {
+                        return;
+                    }
+                    if (hasVolumes && "poolRef".equalsIgnoreCase(key.trim())) {
+                        log.warn(
+                                "[sandbox-opensandbox] Ignore extension poolRef={} because volumes mount is incompatible with pool mode",
+                                value.trim());
+                        return;
+                    }
+                    filtered.put(key.trim(), value.trim());
+                });
+        return filtered;
+    }
+
+    /**
+     * 把状态中的声明式存储卷列表转换为 SDK {@link Volume} 列表（对齐内网 BatchSandbox 规范）。
+     *
+     * <p>支持两种存储后端（二选一）：
+     * <ul>
+     *   <li>{@code claimName}（内网 K8s PVC + 可选 {@code subPath}）：锁定当前任务子树，禁止路径穿越；</li>
+     *   <li>{@code hostPath}（本地 Docker 绑定挂载）：将宿主机目录挂载到容器 {@code mountPath}，禁止路径穿越。</li>
+     * </ul>
+     * {@code name}、{@code mountPath} 或存储后端缺失的条目视为未配置完成：跳过并告警，不阻断其他合法卷。
+     */
+    static List<Volume> buildVolumes(List<VolumeMount> mounts) {
+        if (mounts == null || mounts.isEmpty()) {
+            return List.of();
         }
-        if ("pvc".equalsIgnoreCase(mode.trim())) {
-            String claim = sandboxState.getPvcClaimName();
-            if (!notBlank(claim)) {
-                return null;
+        List<Volume> result = new ArrayList<>();
+        for (VolumeMount mount : mounts) {
+            if (mount == null || !notBlank(mount.getName()) || !notBlank(mount.getMountPath())) {
+                log.warn("[sandbox-opensandbox] Skip incomplete volume mount definition: {}", mount);
+                continue;
             }
-            String subPath = sandboxState.getPvcSubPath();
-            if (notBlank(subPath) && (subPath.contains("..") || subPath.startsWith("/") || subPath.contains("\0"))) {
-                throw new IllegalArgumentException("非法沙箱 PVC subPath: " + subPath);
+            boolean hasClaim = notBlank(mount.getClaimName());
+            boolean hasHost = notBlank(mount.getHostPath());
+            if (!hasClaim && !hasHost) {
+                log.warn("[sandbox-opensandbox] Skip incomplete volume mount definition: {}", mount);
+                continue;
             }
-            Volume.Builder vb =
-                    Volume.builder()
-                            .name("task-workspace")
-                            .pvc(PVC.builder().claimName(claim.trim()).build())
-                            .mountPath(mountPath)
-                            .readOnly(false);
-            if (notBlank(subPath)) {
-                vb.subPath(subPath.trim());
+            if (hasClaim && hasHost) {
+                throw new IllegalArgumentException(
+                        "存储卷不能同时配置 claimName 与 hostPath: " + mount.getName());
             }
-            return vb.build();
+
+            String mountPath = mount.getMountPath().trim();
+            if (!mountPath.startsWith("/") || mountPath.contains("..") || mountPath.contains("\0")) {
+                throw new IllegalArgumentException("非法沙箱容器挂载路径: " + mount.getMountPath());
+            }
+
+            if (hasClaim) {
+                String subPath = mount.getSubPath();
+                if (notBlank(subPath)) {
+                    String trimmedSub = subPath.trim();
+                    if (trimmedSub.contains("..")
+                            || trimmedSub.startsWith("/")
+                            || trimmedSub.contains("\0")) {
+                        throw new IllegalArgumentException("非法沙箱 PVC subPath: " + subPath);
+                    }
+                }
+                Volume.Builder vb =
+                        Volume.builder()
+                                .name(mount.getName().trim())
+                                .pvc(PVC.of(mount.getClaimName().trim()))
+                                .mountPath(mountPath)
+                                .readOnly(mount.isReadOnly());
+                if (notBlank(subPath)) {
+                    vb.subPath(subPath.trim());
+                }
+                result.add(vb.build());
+            } else {
+                String trimmedHost = mount.getHostPath().trim();
+                if (trimmedHost.contains("..") || trimmedHost.contains("\0")) {
+                    throw new IllegalArgumentException(
+                            "非法沙箱宿主机挂载路径: " + mount.getHostPath());
+                }
+                result.add(
+                        Volume.builder()
+                                .name(mount.getName().trim())
+                                .host(Host.of(trimmedHost))
+                                .mountPath(mountPath)
+                                .readOnly(mount.isReadOnly())
+                                .build());
+            }
         }
-        throw new IllegalArgumentException("不支持的沙箱挂载模式: " + mode);
+        return result;
     }
 
     /** 构建连接配置；API Key 从 state 读取（@JsonIgnore，不随快照持久化）。 */

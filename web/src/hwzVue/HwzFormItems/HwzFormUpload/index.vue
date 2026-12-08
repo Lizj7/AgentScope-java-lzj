@@ -293,11 +293,11 @@ watch(
 
 <style scoped lang="scss">
 .hwz-upload-show {
-  ::v-deep .el-upload {
+  :deep(.el-upload) {
     display: none;
-    &-list__item:first-child {
-      margin-top: 0;
-    }
+  }
+  :deep(.el-upload-list__item:first-child) {
+    margin-top: 0;
   }
 }
 </style>

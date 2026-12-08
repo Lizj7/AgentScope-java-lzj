@@ -33,7 +33,13 @@
             :class="{ active: activeTab === tab.value }"
             @click="onTabChange(tab.value)"
           >
-            {{ tab.label }}
+            <span>{{ tab.label }}</span>
+            <span
+              v-if="tab.value === 'active' && unreadCount > 0"
+              class="tab-unread-badge"
+            >
+              {{ unreadCount > 99 ? '99+' : unreadCount }}
+            </span>
           </div>
         </div>
 
@@ -165,6 +171,7 @@
 </template>
 
 <script setup>
+import { computed } from 'vue';
 import { useRouter } from 'vue-router';
 import { useHistoryFilter } from '@/pages/FS_riskagent/composables/riskScreening/useHistoryFilter';
 import { useRenameModal } from '@/pages/FS_riskagent/composables/riskScreening/useRenameModal';
@@ -188,6 +195,10 @@ const {
   onSearch,
   onTabChange,
 } = useHistoryFilter(props, emit);
+
+const unreadCount = computed(() =>
+  (props.historyList || []).filter((item) => hasUnread(item)).length
+);
 
 const {
   renameVisible,
@@ -221,8 +232,9 @@ const onItemClick = (item) => {
   .card-title {
     background: url(/assets/card_title.png) top center no-repeat;
     background-size: cover;
-    height: 296px;
-    padding: 96px 30px 0;
+    height: auto;
+    padding: 68px 30px 16px;
+    flex-shrink: 0;
 
     .card-title-top {
       display: flex;
@@ -273,6 +285,9 @@ const onItemClick = (item) => {
       padding: 12px 0;
 
       .tab-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
         font-size: 24px;
         color: #7c8ea6;
         text-align: center;
@@ -286,6 +301,19 @@ const onItemClick = (item) => {
           color: #1f2d3d;
           font-weight: 600;
         }
+      }
+
+      .tab-unread-badge {
+        min-width: 28px;
+        height: 28px;
+        padding: 0 8px;
+        border-radius: 999px;
+        background: #1ea85a;
+        color: #ffffff;
+        font-size: 19px;
+        font-weight: 600;
+        line-height: 28px;
+        text-align: center;
       }
     }
 
@@ -306,7 +334,7 @@ const onItemClick = (item) => {
       }
 
       .content-list {
-        padding-bottom: 200px;
+        padding-bottom: 140px;
       }
 
       .content-item {
@@ -413,12 +441,13 @@ const onItemClick = (item) => {
     bottom: 0;
     left: 0;
     width: 100%;
-    height: 180px;
+    height: 124px;
     background: #ffffff;
+    border-top: 1px solid #edf2f8;
     z-index: 1;
 
     .bottom-btns {
-      padding: 10px 30px 0 30px;
+      padding: 16px 30px 0 30px;
 
       .btn {
         background-image: linear-gradient(

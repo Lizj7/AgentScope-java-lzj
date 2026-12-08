@@ -1,23 +1,16 @@
 <template>
-  <aside class="chat-history" aria-label="聊天历史">
-    <div class="chat-history-heading">
-      <img
-        class="agent-task-img"
-        src="@/assets/images/modules/agent/history.svg"
-        alt=""
-      />
-      <strong v-if="!isCollapse">对话历史</strong>
-      <span v-if="!isCollapse && unreadCount > 0 && historyTab === 'active'" class="history-unread-badge">
-        {{ unreadCount > 99 ? '99+' : unreadCount }}
-      </span>
-      <el-icon
-        v-if="!isCollapse"
-        size="18px"
+  <aside class="chat-history" :class="{ 'is-collapsed': isCollapse }" aria-label="聊天历史">
+    <div class="new-chat-action">
+      <button
+        type="button"
+        class="new-chat-btn"
+        :class="{ 'is-icon-only': isCollapse }"
         title="发起新对话"
         @click="newConversation"
       >
-        <Plus />
-      </el-icon>
+        <el-icon :size="15"><Plus /></el-icon>
+        <span v-if="!isCollapse">新对话</span>
+      </button>
     </div>
 
     <!-- 正常对话 / 已归档 切换 -->
@@ -28,7 +21,10 @@
         :class="{ active: historyTab === 'active' }"
         @click="switchTab('active')"
       >
-        全部
+        <span>全部</span>
+        <span v-if="unreadCount > 0" class="history-unread-badge">
+          {{ unreadCount > 99 ? '99+' : unreadCount }}
+        </span>
       </button>
       <button
         type="button"
@@ -110,12 +106,34 @@
         </span>
       </li>
     </ul>
+
+    <!-- 重命名对话弹窗 -->
+    <el-dialog
+      v-model="renameDialogVisible"
+      title="重命名对话"
+      width="420px"
+      :close-on-click-modal="false"
+      append-to-body
+    >
+      <el-input
+        v-model="renameInputValue"
+        placeholder="请输入新的会话标题"
+        maxlength="120"
+        show-word-limit
+        clearable
+        @keyup.enter="confirmRename"
+      />
+      <template #footer>
+        <el-button @click="renameDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="renameSubmitting" @click="confirmRename">确定</el-button>
+      </template>
+    </el-dialog>
   </aside>
 </template>
 
 <script setup>
 import { useRoute } from 'vue-router'
-import { EditPen, FolderAdd, RefreshLeft } from '@element-plus/icons-vue'
+import { EditPen, FolderAdd, Plus, RefreshLeft } from '@element-plus/icons-vue'
 import useAgentStore from '@/stores/base/agent'
 import { useChatHistorySidebar } from '@/composables/history/useChatHistorySidebar'
 import { useHistoryFormatting } from '@/composables/history/useHistoryFormatting'
@@ -137,6 +155,10 @@ const {
   newConversation,
   open,
   handleRename,
+  confirmRename,
+  renameDialogVisible,
+  renameInputValue,
+  renameSubmitting,
   handleArchive,
   handleUnarchive
 } = useChatHistorySidebar({ props, route, agentStore })
@@ -156,64 +178,88 @@ const {
   display: flex;
   flex-direction: column;
   height: 100%;
-  padding: 10px 0;
+  min-height: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+  padding: 8px 0 6px;
   font-size: 13px;
+  line-height: 1.4;
 }
 
-.chat-history-heading {
+.new-chat-action {
+  flex-shrink: 0;
+  padding: 0 12px 8px;
+  line-height: normal;
+}
+
+.chat-history.is-collapsed .new-chat-action {
+  padding: 2px 8px 8px;
   display: flex;
+  justify-content: center;
+}
+
+.new-chat-btn {
+  display: inline-flex;
   align-items: center;
-  padding: 8px 12px;
-  color: #34465e;
-  background: #ffffff90;
-  border-radius: 7px;
-  line-height: 1;
-}
-
-.chat-history-heading strong {
-  margin-left: 8px;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid #bfd7ff;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #eef5ff 0%, #e4f0ff 100%);
+  color: #1961d4;
+  font-size: 13.5px;
   font-weight: 600;
-}
-
-.history-unread-badge {
-  margin-left: 6px;
-  min-width: 17px;
-  height: 17px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: #1ea85a;
-  color: #ffffff;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 17px;
-  text-align: center;
-}
-
-.chat-history-heading > .el-icon {
-  width: 22px;
-  height: 22px;
-  display: grid;
-  place-items: center;
-  margin-left: auto;
-  padding: 0;
-  border-radius: 5px;
-  color: #607591;
   cursor: pointer;
+  transition: all 0.16s ease;
 
   &:hover {
-    background: #eaf1fb;
-    color: #1d6fe2;
+    background: #2b6be6;
+    border-color: #2b6be6;
+    color: #ffffff;
+    box-shadow: 0 3px 10px rgba(43, 107, 230, 0.24);
+  }
+
+  &:active {
+    transform: translateY(0.5px);
+  }
+
+  &.is-icon-only {
+    width: 34px;
+    height: 34px;
+    padding: 0;
   }
 }
 
+.history-unread-badge {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #1ea85a;
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+}
+
 .history-tabs {
+  flex-shrink: 0;
   display: flex;
   gap: 4px;
-  padding: 4px 12px 6px;
+  padding: 0 12px 6px;
+  line-height: normal;
 }
 
 .history-tab-btn {
   flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   border: 1px solid transparent;
   background: #f2f5fa;
   color: #64768e;
@@ -236,12 +282,19 @@ const {
 }
 
 .history-search {
-  padding: 2px 12px 6px;
-  line-height: 0;
+  flex-shrink: 0;
+  padding: 0 12px 6px;
+  line-height: normal;
 }
 
 .history-search :deep(.el-input__wrapper) {
   justify-content: space-between;
+}
+
+.empty-state-container {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .chat-history .form-hint {
@@ -252,11 +305,11 @@ const {
 }
 
 .chat-history-list {
+  flex: 1;
+  min-height: 0;
   list-style: none;
   margin: 0;
   padding: 0 6px;
-  max-height: 34vh;
-  min-height: 150px;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: #dce5ef transparent;
@@ -269,7 +322,7 @@ const {
   gap: 7px;
   width: 100%;
   min-width: 0;
-  padding: 9px 10px;
+  padding: 0 10px;
   margin-bottom: 2px;
   border-radius: 7px;
   color: #5b6d85;
@@ -277,7 +330,8 @@ const {
   text-align: left;
   font-size: 13px;
   cursor: pointer;
-  line-height: 1.3;
+  height: 35px;
+  line-height: 35px;
   transition: background-color 0.15s;
 
   &.is-unread {

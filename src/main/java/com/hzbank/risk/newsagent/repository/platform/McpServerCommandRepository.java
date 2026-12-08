@@ -10,7 +10,6 @@ import com.hzbank.risk.newsagent.util.IdGenerator;
 import org.springframework.stereotype.Repository;
 
 import java.time.LocalDateTime;
-import java.util.UUID;
 
 /** MCP 服务配置写操作仓储（全部单表操作使用 MyBatis-Plus BaseMapper / Wrapper）。 */
 @Repository

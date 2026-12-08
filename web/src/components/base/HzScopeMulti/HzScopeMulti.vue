@@ -140,7 +140,7 @@ watch(() => props.value, initValue, { immediate: true });
   overflow-y: auto;
 }
 
-::v-deep .el-checkbox .el-checkbox__input {
+:deep(.el-checkbox) .el-checkbox__input {
   .el-checkbox__inner {
     border-color: #cddbee;
   }
@@ -150,7 +150,7 @@ watch(() => props.value, initValue, { immediate: true });
   }
 }
 
-::v-deep .el-tree {
+:deep(.el-tree) {
   .el-tree-node__content {
     &:hover {
       background: #ddedfc;

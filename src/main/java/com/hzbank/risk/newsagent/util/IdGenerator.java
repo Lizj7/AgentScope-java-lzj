@@ -42,8 +42,12 @@ public final class IdGenerator {
     private static final String PREFIX_AGENT = "agent";
     private static final String PREFIX_SKILL = "skill";
     private static final String PREFIX_SKILL_VERSION = "sver";
+    private static final String PREFIX_SKILL_ASSET = "sast";
+    private static final String PREFIX_SKILL_MCP_REQ = "sreq";
     private static final String PREFIX_MCP_SERVER = "mcp";
     private static final String PREFIX_BINDING = "bind";
+    private static final String PREFIX_SANDBOX_SESSION = "sbox";
+    private static final String PREFIX_ROUTING_CONFIG = "route";
     private static final String PREFIX_SKILL_BUILDER_SESSION = "sb";
     private static final String PREFIX_SKILL_BUILDER_MESSAGE = "sbmsg";
     private static final String PREFIX_SKILL_BUILDER_ASSET = "sbast";
@@ -136,14 +140,34 @@ public final class IdGenerator {
         return generate(PREFIX_SKILL_VERSION);
     }
 
+    /** pmg_skill_asset 技能附件资产主键（{@code sast-yyyyMMdd-xxxxxxxxxxxx}）。 */
+    public static String skillAssetId() {
+        return generate(PREFIX_SKILL_ASSET);
+    }
+
+    /** pmg_skill_mcp_requirement 技能 MCP 依赖主键（{@code sreq-yyyyMMdd-xxxxxxxxxxxx}）。 */
+    public static String skillMcpReqId() {
+        return generate(PREFIX_SKILL_MCP_REQ);
+    }
+
     /** pmg_mcp_server MCP 服务主键（{@code mcp-yyyyMMdd-xxxxxxxxxxxx}）。 */
     public static String mcpServerId() {
         return generate(PREFIX_MCP_SERVER);
     }
 
-    /** 绑定关系/资产依赖主键（{@code bind-yyyyMMdd-xxxxxxxxxxxx}）。 */
+    /** 绑定关系主键（{@code bind-yyyyMMdd-xxxxxxxxxxxx}）。 */
     public static String bindingId() {
         return generate(PREFIX_BINDING);
+    }
+
+    /** OpenSandbox 沙箱会话主键（{@code sbox-yyyyMMdd-xxxxxxxxxxxx}）。 */
+    public static String sandboxSessionId() {
+        return generate(PREFIX_SANDBOX_SESSION);
+    }
+
+    /** pmg_agent_routing_config 路由配置主键（{@code route-yyyyMMdd-xxxxxxxxxxxx}）。 */
+    public static String routingConfigId() {
+        return generate(PREFIX_ROUTING_CONFIG);
     }
 
     /** jng_skill_builder_session 构建会话主键（{@code sb-yyyyMMdd-xxxxxxxxxxxx}）。 */

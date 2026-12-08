@@ -315,7 +315,7 @@ defineExpose({
   top: 8px;
   right: 8px;
 }
-::v-deep .other-notice {
+:deep(.other-notice) {
   color: #445c86;
   font-size: 13px;
   .fix {

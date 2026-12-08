@@ -157,7 +157,7 @@ function onToggleAll(v) {
   line-height: 32px;
   font-size: 13px;
   padding: 0 8px 0 8px;
-  ::v-deep .el-checkbox__inner {
+  :deep(.el-checkbox__inner) {
     width: 16px;
     height: 16px;
     &::after {
@@ -165,7 +165,7 @@ function onToggleAll(v) {
       top: 2px;
     }
   }
-  ::v-deep .el-checkbox__label {
+  :deep(.el-checkbox__label) {
     padding-left: 4px;
     font-weight: 700;
   }

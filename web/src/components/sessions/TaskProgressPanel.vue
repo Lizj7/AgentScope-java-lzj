@@ -23,12 +23,16 @@ const {
   labels,
   stagesExpanded,
   cotExpanded,
+  stagesScrollRef,
   cotScrollRef,
+  onStagesScroll,
+  onCotScroll,
   currentQueuePos,
   canCancelActive,
   stages,
   cotTextBlocks,
-  activeRunningTool
+  activeRunningTool,
+  cotLiveStatusText
 } = useTaskStagesAndCot(props)
 
 // 2. 工作区产物作用域筛选、大屏 Blob 预览弹窗与下载
@@ -130,10 +134,13 @@ const { elapsedDisplay } = useTaskElapsedTimer({
         </div>
       </header>
 
-      <!-- 2. 主体滚动区：执行阶段 + 关键思考轨迹(CoT) + 紧凑工作区产物列表(点击弹框预览) -->
+      <!-- 2. 主体弹性区：工作区产物 + 执行阶段 + 模型思考过程同屏展示 -->
       <div class="workbench-body">
         <!-- 板块一：工作区产物（紧凑文件行，点击后大屏弹窗预览，不再硬塞 iframe） -->
-        <section class="wb-section">
+        <section
+          class="wb-section wb-section-artifacts"
+          :class="{ 'is-collapsed-section': !workspaceExpanded }"
+        >
           <div class="wb-section-head">
             <h3>
               工作区产物
@@ -206,7 +213,10 @@ const { elapsedDisplay } = useTaskElapsedTimer({
         </section>
 
         <!-- 板块二：执行阶段 -->
-        <section class="wb-section">
+        <section
+          class="wb-section wb-section-stages"
+          :class="{ 'is-collapsed-section': !stagesExpanded }"
+        >
           <div class="wb-section-head">
             <h3>
               执行阶段
@@ -217,7 +227,12 @@ const { elapsedDisplay } = useTaskElapsedTimer({
             </button>
           </div>
 
-          <div v-show="stagesExpanded" class="wb-stages-list">
+          <div
+            v-show="stagesExpanded"
+            ref="stagesScrollRef"
+            class="wb-stages-list"
+            @scroll="onStagesScroll"
+          >
             <div v-if="task.status === 'queued'" class="wb-empty-state is-warn">
               任务排队等待执行{{ currentQueuePos > 0 ? `（当前第 ${currentQueuePos} 位）` : '' }}，空出并发槽位后将自动启动。
             </div>
@@ -243,6 +258,9 @@ const { elapsedDisplay } = useTaskElapsedTimer({
                 <div class="wb-stage-right">
                   <time v-if="stage.time">{{ stage.time }}</time>
                   <span class="wb-stage-state" :class="`is-${stage.status}`">
+                    <el-icon v-if="stage.status === 'running'" class="is-loading" :size="11">
+                      <Loading />
+                    </el-icon>
                     {{ labels[stage.status] || stage.status }}
                   </span>
                 </div>
@@ -267,19 +285,38 @@ const { elapsedDisplay } = useTaskElapsedTimer({
           </div>
         </section>
 
-        <!-- 板块三：模型思考过程（仅过滤并展示关键 CoT 文本，不再堆砌工具清单） -->
-        <section v-if="cotTextBlocks.length || task.status === 'running'" class="wb-section">
+        <!-- 板块三：模型思考过程（仅过滤并展示关键 CoT 文本，实时状态固定在标题栏） -->
+        <section
+          v-if="cotTextBlocks.length || task.status === 'running'"
+          class="wb-section wb-section-cot"
+          :class="{ 'is-collapsed-section': !cotExpanded }"
+        >
           <div class="wb-section-head">
-            <h3>
-              模型思考过程
-              <span class="wb-count-pill">{{ cotTextBlocks.length }}</span>
-            </h3>
+            <div class="wb-section-head-left">
+              <h3>
+                模型思考过程
+                <span class="wb-count-pill">{{ cotTextBlocks.length }}</span>
+              </h3>
+              <span
+                v-if="cotLiveStatusText"
+                class="wb-cot-head-live"
+                :title="cotLiveStatusText"
+              >
+                <el-icon class="is-loading" :size="12"><Loading /></el-icon>
+                <span class="wb-cot-head-live-text">{{ cotLiveStatusText }}</span>
+              </span>
+            </div>
             <button type="button" class="wb-link-btn" @click="cotExpanded = !cotExpanded">
               {{ cotExpanded ? '收起' : '展开' }}
             </button>
           </div>
 
-          <div v-show="cotExpanded" ref="cotScrollRef" class="wb-cot-stream">
+          <div
+            v-show="cotExpanded"
+            ref="cotScrollRef"
+            class="wb-cot-stream"
+            @scroll="onCotScroll"
+          >
             <div v-if="!cotTextBlocks.length && task.status === 'running'" class="wb-empty-state">
               <el-icon class="is-loading" :size="14"><Loading /></el-icon>
               <span>{{ activeRunningTool ? `正在调用 ${activeRunningTool}，等待模型输出下一步思考...` : '模型正在思考分析...' }}</span>
@@ -292,10 +329,6 @@ const { elapsedDisplay } = useTaskElapsedTimer({
                 <time v-if="entry.time">{{ entry.time }}</time>
               </div>
               <MarkdownContent class="wb-cot-md" :content="entry.text" />
-            </div>
-            <div v-if="cotTextBlocks.length && activeRunningTool" class="wb-cot-live-hint">
-              <el-icon class="is-loading" :size="12"><Loading /></el-icon>
-              <span>正在执行：{{ activeRunningTool }}…</span>
             </div>
           </div>
         </section>
@@ -425,7 +458,7 @@ const { elapsedDisplay } = useTaskElapsedTimer({
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  transition: opacity 0.2s ease;
+  transition: opacity 0.28s ease;
 
   &.is-collapsed {
     opacity: 0;
@@ -564,30 +597,76 @@ const { elapsedDisplay } = useTaskElapsedTimer({
   flex-shrink: 0;
   background: #9aa8bd;
 
-  &.dot-running { background: #2678f3; }
+  &.dot-running {
+    background: #2678f3;
+    box-shadow: 0 0 0 3px rgba(38, 120, 243, 0.2);
+    animation: wbStagePulse 1.5s ease-in-out infinite;
+  }
   &.dot-queued { background: #e68a00; }
   &.dot-waiting_human { background: #ef6c00; }
-  &.dot-succeeded { background: #1ea85a; }
+  &.dot-succeeded,
+  &.dot-completed,
+  &.dot-success { background: #1ea85a; }
   &.dot-failed { background: #df3232; }
+}
+
+@keyframes wbStagePulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
 }
 
 .workbench-body {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  padding: 14px 16px 20px;
+  overflow: hidden;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
   scrollbar-width: thin;
   scrollbar-color: #dce5ef transparent;
+}
+
+@media (max-height: 620px) {
+  .workbench-body {
+    overflow-y: auto;
+  }
 }
 
 .wb-section {
   border: 1px solid #edf2f8;
   border-radius: 10px;
   background: #ffffff;
-  padding: 12px 14px;
+  padding: 11px 13px;
+
+  &.is-collapsed-section {
+    flex: 0 0 auto;
+    min-height: 0;
+
+    .wb-section-head {
+      margin-bottom: 0;
+    }
+  }
+}
+
+.wb-section-artifacts {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.wb-section-stages,
+.wb-section-cot {
+  flex: 1 1 0;
+  min-height: 140px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .wb-section-head {
@@ -596,6 +675,7 @@ const { elapsedDisplay } = useTaskElapsedTimer({
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 10px;
+  flex-shrink: 0;
 
   h3 {
     margin: 0;
@@ -606,7 +686,39 @@ const { elapsedDisplay } = useTaskElapsedTimer({
     align-items: center;
     gap: 6px;
     white-space: nowrap;
+    flex-shrink: 0;
   }
+}
+
+.wb-section-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.wb-cot-head-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #edf4ff;
+  border: 1px solid #d2e4ff;
+  color: #1e60cc;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.wb-cot-head-live-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .wb-count-pill {
@@ -667,6 +779,11 @@ const { elapsedDisplay } = useTaskElapsedTimer({
   display: flex;
   flex-direction: column;
   gap: 6px;
+  max-height: 128px;
+  overflow-y: auto;
+  padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: #dce5ef transparent;
 }
 
 .wb-file-row {
@@ -761,9 +878,15 @@ const { elapsedDisplay } = useTaskElapsedTimer({
 
 /* 执行阶段 */
 .wb-stages-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  scrollbar-width: thin;
+  scrollbar-color: #dce5ef transparent;
 }
 
 .wb-stage-card {
@@ -772,9 +895,19 @@ const { elapsedDisplay } = useTaskElapsedTimer({
   border-radius: 8px;
   padding: 10px 12px;
   background: #ffffff;
+  flex-shrink: 0;
 
-  &.stage-succeeded { border-left-color: #22a85f; }
-  &.stage-running { border-left-color: #2b7bf3; background: #fbfdff; }
+  &.stage-succeeded,
+  &.stage-completed,
+  &.stage-success {
+    border-left-color: #22a85f;
+    background: #ffffff;
+  }
+  &.stage-running {
+    border-color: #cfe2ff;
+    border-left-color: #2b7bf3;
+    background: #f5f9ff;
+  }
   &.stage-waiting_human { border-left-color: #ef6c00; }
   &.stage-failed { border-left-color: #df3232; }
 }
@@ -815,8 +948,13 @@ const { elapsedDisplay } = useTaskElapsedTimer({
 }
 
 .wb-stage-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-weight: 600;
-  &.is-succeeded { color: #1b8c4e; }
+  &.is-succeeded,
+  &.is-completed,
+  &.is-success { color: #1b8c4e; }
   &.is-running { color: #1d6fe2; }
   &.is-waiting_human { color: #cf5614; }
   &.is-failed { color: #cf2a2a; }
@@ -862,12 +1000,13 @@ const { elapsedDisplay } = useTaskElapsedTimer({
   color: #8797ad;
 }
 
-/* 关键思考过程（CoT 文本 + 工具节点） */
+/* 关键思考过程（CoT 文本） */
 .wb-cot-stream {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 320px;
   overflow-y: auto;
   overflow-x: hidden;
   padding-right: 4px;
@@ -984,15 +1123,6 @@ const { elapsedDisplay } = useTaskElapsedTimer({
     background: #f2edff;
     color: #6a44cc;
   }
-}
-
-.wb-cot-live-hint {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: #2468d6;
-  padding: 4px 2px 0;
 }
 
 .wb-empty-state {

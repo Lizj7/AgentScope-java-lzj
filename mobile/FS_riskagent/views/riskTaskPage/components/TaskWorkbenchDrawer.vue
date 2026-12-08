@@ -101,6 +101,7 @@
 
           <TaskStepInfo
             :task="activeTask"
+            :stageNameMap="stageNameMap"
             @viewScreening="innerTab = 'screening'"
           />
 

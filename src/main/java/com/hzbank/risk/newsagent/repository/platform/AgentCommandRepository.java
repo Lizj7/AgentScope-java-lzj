@@ -24,7 +24,6 @@ import org.springframework.stereotype.Repository;
 
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.UUID;
 
 /** 智能体配置写操作仓储（简单单表读写使用 MyBatis-Plus Wrapper）。 */
 @Repository

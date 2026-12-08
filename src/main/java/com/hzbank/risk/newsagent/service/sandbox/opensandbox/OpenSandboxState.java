@@ -2,6 +2,7 @@ package com.hzbank.risk.newsagent.service.sandbox.opensandbox;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.agentscope.harness.agent.sandbox.SandboxState;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -46,17 +47,8 @@ public class OpenSandboxState extends SandboxState {
     /** 是否使用服务端代理访问沙箱内端口。 */
     private boolean useServerProxy;
 
-    /** 卷挂载模式（host / pvc / none）。 */
-    private String volumeMountMode;
-
-    /** host 模式下宿主机当前任务根目录绝对路径。 */
-    private String hostMountPath;
-
-    /** pvc 模式下的持久化卷名。 */
-    private String pvcClaimName;
-
-    /** pvc 模式下的任务相对子路径。 */
-    private String pvcSubPath;
+    /** 重建沙箱时重放的存储卷挂载定义。 */
+    private List<VolumeMount> volumes = new ArrayList<>();
 
     /** 服务端容器超时时间（秒）。 */
     private Integer timeoutSeconds;
@@ -70,12 +62,9 @@ public class OpenSandboxState extends SandboxState {
 
     /** 判断当前沙箱是否挂载了宿主机/NAS 持久化工作区（挂载场景关闭沙箱时严禁 rm -rf 破坏宿主机产物）。 */
     public boolean hasMountedWorkspace() {
-        if ("host".equalsIgnoreCase(volumeMountMode)) {
-            return hostMountPath != null && !hostMountPath.isBlank();
+        if (volumes == null || volumes.isEmpty()) {
+            return false;
         }
-        if ("pvc".equalsIgnoreCase(volumeMountMode)) {
-            return pvcClaimName != null && !pvcClaimName.isBlank();
-        }
-        return false;
+        return volumes.stream().anyMatch(mount -> mount != null && mount.hasMountSpec());
     }
 }

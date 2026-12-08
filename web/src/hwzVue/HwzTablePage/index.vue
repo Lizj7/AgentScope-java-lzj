@@ -397,7 +397,7 @@ onUpdated(() => {
 .hz-table-page {
   margin-top: 16px;
 }
-::v-deep .el-table {
+:deep(.el-table) {
   overflow: hidden;
   &.hz-table-is_empty {
     &:before {
@@ -435,29 +435,30 @@ onUpdated(() => {
       margin-bottom: 12px;
     }
   }
-  &--border {
-    border: none;
-    th,
-    td {
-      border-right: none;
-    }
+}
+// el-table 带后缀的修饰类，:deep() 内部无法用 & 拼接后缀，单独声明
+:deep(.el-table--border) {
+  border: none;
+  th,
+  td {
+    border-right: none;
   }
-  &--group::after,
-  &--border::after {
-    display: none;
-  }
+}
+:deep(.el-table--group::after),
+:deep(.el-table--border::after) {
+  display: none;
 }
 .hwz-table-empty {
   margin: 60px 0;
 }
-/*::v-deep .el-table--scrollable-x .el-table__body-wrapper {*/
+/*:deep(.el-table--scrollable-x) .el-table__body-wrapper {*/
 /*overflow-x: scroll !important;*/
 /*}*/
 
 //rowspan 合并右侧border样式问题
 //需要合并的列加class ht-span
 .hwz-span-table {
-  ::v-deep tr td.ht-span {
+  :deep(tr) td.ht-span {
     border-right: 1px solid rgba(31, 43, 68, 0.15);
   }
 }

@@ -121,12 +121,8 @@ onMounted(() => {
 </script>
 
 <style>
-/* :root 变量需放在非 scoped 块中，否则 scoped 会将其编译为 :root[data-v-xxx] 导致无法命中 html 根元素 */
+/* CSS 变量需放在非 scoped 块中，否则 scoped 会将其编译为 :root[data-v-xxx] 导致无法命中 html 根元素 */
 :root {
-  font-family: Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-  color: #34465e;
-  background: #f1f7ff;
-  font-synthesis: none;
   --ink: #34465e;
   --muted: #8a9ab1;
   --line: #e0ebfa;
@@ -141,6 +137,10 @@ onMounted(() => {
 </style>
 <style scoped>
 .skill-library {
+  font-family: Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--bg);
+  font-synthesis: none;
   display: flex;
   flex-direction: column;
   min-height: 0;

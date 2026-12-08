@@ -28,6 +28,7 @@ const routes = [
   {
     path: "/",
     name: "",
+    redirect: "/agentTask",
     component: () => import("@/router/layout"),
     children: [
       {

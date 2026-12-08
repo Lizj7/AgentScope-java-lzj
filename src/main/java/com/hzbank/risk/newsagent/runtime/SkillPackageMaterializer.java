@@ -4,6 +4,7 @@ import com.hzbank.risk.newsagent.common.platform.constant.ErrorMessages;
 import com.hzbank.risk.newsagent.common.platform.constant.ResourceLimits;
 import com.hzbank.risk.newsagent.runtime.RuntimeModels.SkillAsset;
 import com.hzbank.risk.newsagent.runtime.RuntimeModels.SkillPackage;
+import com.hzbank.risk.newsagent.service.sandbox.opensandbox.VolumeMount;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import lombok.extern.slf4j.Slf4j;
@@ -103,6 +104,81 @@ public class SkillPackageMaterializer {
     public Path resolveTaskWorkDir(String conversationId, String sessionId, String operNo) {
         Path taskRoot = resolveTaskRootDir(conversationId, sessionId, operNo);
         return taskRoot.resolve("work").normalize();
+    }
+
+    /**
+     * 为非只读动态存储卷在宿主机安全预建挂载源目录，防止 K8s PVC {@code subPath} 或 Docker {@code hostPath} 挂载因目录不存在而失败。
+     *
+     * <p>安全边界：绝不对容器内部路径（如 {@code /workspace}）盲目建目录；PVC 卷仅将落在 {@code nas.readWirte} 对应的
+     * {@code workspaces/...} 子路径映射到宿主机真实 NAS 目录并校验防穿越。
+     */
+    public void ensureHostDirectoryForVolume(VolumeMount mount) {
+        if (mount == null || mount.isReadOnly()) {
+            return;
+        }
+        String hostPath = mount.getHostPath();
+        if (hostPath != null && !hostPath.isBlank()) {
+            String trimmed = hostPath.trim();
+            if (trimmed.contains("..") || trimmed.contains("\0")) {
+                log.warn("跳过非法宿主机挂载路径目录预建: {}", hostPath);
+                return;
+            }
+            try {
+                Path target = Path.of(trimmed).toAbsolutePath().normalize();
+                Files.createDirectories(target);
+                log.debug("Ensured host mount directory exists: {}", target);
+            } catch (Exception e) {
+                log.warn("预建宿主机挂载目录失败 {}: {}", trimmed, e.getMessage());
+            }
+            return;
+        }
+
+        String claimName = mount.getClaimName();
+        if (claimName == null || claimName.isBlank()) {
+            return;
+        }
+        Path wsRoot = Path.of(workspaceRoot).toAbsolutePath().normalize();
+        String wsDirName = wsRoot.getFileName() != null ? wsRoot.getFileName().toString() : "";
+        Path targetDir = null;
+
+        String subPath = mount.getSubPath();
+        if (subPath != null && !subPath.isBlank()) {
+            String normalizedSub = subPath.trim().replace('\\', '/');
+            if (normalizedSub.contains("..") || normalizedSub.contains("\0") || normalizedSub.startsWith("/")) {
+                log.warn("跳过非法 PVC subPath 目录预建: {}", subPath);
+                return;
+            }
+            if (!wsDirName.isEmpty() && normalizedSub.equals(wsDirName)) {
+                targetDir = wsRoot;
+            } else if (!wsDirName.isEmpty() && normalizedSub.startsWith(wsDirName + "/")) {
+                String rel = normalizedSub.substring(wsDirName.length() + 1);
+                Path candidate = wsRoot.resolve(rel).normalize();
+                if (candidate.startsWith(wsRoot)) {
+                    targetDir = candidate;
+                }
+            }
+        }
+
+        // 兼容 origin/sit 同构路径写法（mountPath 本身位于 nas.readWirte 之下）
+        if (targetDir == null && mount.getMountPath() != null && !mount.getMountPath().isBlank()) {
+            String trimmedMount = mount.getMountPath().trim();
+            if (!trimmedMount.contains("..") && !trimmedMount.contains("\0")) {
+                Path candidate = Path.of(trimmedMount).toAbsolutePath().normalize();
+                if (candidate.startsWith(wsRoot)) {
+                    targetDir = candidate;
+                }
+            }
+        }
+
+        if (targetDir != null) {
+            try {
+                ensureContained(wsRoot, targetDir);
+                Files.createDirectories(targetDir);
+                log.info("Ensured NAS mount directory exists: {}", targetDir);
+            } catch (Exception e) {
+                log.warn("预建 NAS 挂载目录失败 {}: {}", targetDir, e.getMessage());
+            }
+        }
     }
 
     /**

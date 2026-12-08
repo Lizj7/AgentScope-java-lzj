@@ -29,6 +29,7 @@ import com.hzbank.risk.newsagent.runtime.taskworkspace.TaskWorkspaceDataService;
 import com.hzbank.risk.newsagent.runtime.taskworkspace.TaskWorkspaceToolSupport;
 import com.hzbank.risk.newsagent.service.platform.RuntimeJournalService;
 import com.hzbank.risk.newsagent.service.sandbox.opensandbox.OpenSandboxFilesystemSpec;
+import com.hzbank.risk.newsagent.service.sandbox.opensandbox.VolumeMount;
 import com.hzbank.risk.newsagent.workflow.platform.WorkflowGuard;
 import com.hzbank.risk.newsagent.workflow.platform.WorkflowManifestValidator;
 import com.hzbank.risk.newsagent.workflow.platform.WorkflowState;
@@ -84,6 +85,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /** AgentScope 智能体执行运行时，负责装配模型、SKILL、MCP 工具与沙箱并驱动事件流执行。 */
 @Component
@@ -102,6 +104,10 @@ public class AgentScopeRuntime {
 
     /** 重试退避上限秒数。 */
     private static final long STREAM_RETRY_MAX_DELAY_SECONDS = 15L;
+
+    /** 检测存储卷路径中尚未被替换的动态占位符（如 {conversationId} / {taskSubPath}）。 */
+    private static final Pattern UNRESOLVED_PLACEHOLDER_PATTERN =
+            Pattern.compile("\\{[A-Za-z0-9_.-]+\\}");
 
     /** 沙箱开启时需要保留的内置文件/命令执行工具名集合（仅对子智能体生效，主智能体绝不开放沙箱）。 */
     private static final java.util.Set<String> SANDBOX_BUILTIN_TOOLS =
@@ -412,12 +418,13 @@ public class AgentScopeRuntime {
                                         .sessionId("debug-" + runId)
                                         .build())
                         .build();
-        // debug run 无真实对话/任务会话：conversationId 传 null，sessionId 用 "debug-"+runId 占位，
-        // 便于留痕表中区分 debug 流量。
+        // debug run 无真实对话/任务会话：使用 "debug-"+runId 作为隔离标识（对齐内网 sit 做法），
+        // 便于留痕表中区分 debug 流量并隔离挂载目录。
+        String debugId = "debug-" + runId;
         try (ConnectedMcps ignored =
                         mcpClientFactory.connect(
-                                definition.mcps(), toolkit, null, "debug-" + runId, runId);
-                HarnessAgent agent = buildDebugAgent(definition, toolkit)) {
+                                definition.mcps(), toolkit, null, debugId, runId);
+                HarnessAgent agent = buildDebugAgent(definition, toolkit, debugId)) {
             List<AgentEvent> events = agent.streamEvents(prompt, context).collectList().block();
             String output = null;
             for (AgentEvent event : events == null ? List.<AgentEvent>of() : events) {
@@ -607,7 +614,8 @@ public class AgentScopeRuntime {
     }
 
     /** 装配调试运行使用的 HarnessAgent。 */
-    private HarnessAgent buildDebugAgent(AgentDefinition definition, Toolkit toolkit) {
+    private HarnessAgent buildDebugAgent(
+            AgentDefinition definition, Toolkit toolkit, String debugId) {
         Set<String> allowedTools = new LinkedHashSet<>(toolkit.getToolNames());
         HarnessAgent.Builder builder =
                 HarnessAgent.builder()
@@ -636,7 +644,17 @@ public class AgentScopeRuntime {
                         .disableCompaction()
                         .disableToolResultEviction();
         if (sandboxProperties.isEnabled()) {
-            builder.filesystem(buildSandboxFilesystemSpec(null, null, null, null, null, definition.name()));
+            Path debugTaskRoot = skillMaterializer.resolveTaskRootDir(debugId, debugId, null);
+            String debugSubPath =
+                    skillMaterializer.resolveTaskRelativeSubPath(debugId, debugId, null);
+            builder.filesystem(
+                    buildSandboxFilesystemSpec(
+                            debugTaskRoot,
+                            debugSubPath,
+                            debugId,
+                            debugId,
+                            null,
+                            definition.name()));
         } else {
             builder.disableFilesystemTools().disableShellTool();
         }
@@ -646,11 +664,11 @@ public class AgentScopeRuntime {
     }
 
     /**
-     * 根据 SandboxProperties 构建子智能体专属 OpenSandbox 文件系统规格。
+     * 根据 SandboxProperties 构建子智能体专属 OpenSandbox 文件系统规格（对齐内网 BatchSandbox {@code volumes} 规范）。
      *
-     * <p>最小挂载隔离：容器内工作区固定为 {@code workspaceRoot}（默认 {@code /workspace}），
-     * 仅挂载当前子任务目录 {@code tasks/<sessionId>}（host 模式按宿主机绝对路径挂载，pvc 模式按 PVC + subPath 挂载），
-     * 严禁暴露兄弟任务、其他用户或归档区目录。
+     * <p>支持动态占位符替换（{@code {taskRootDir}}、{@code {taskSubPath}}、{@code {operNo}}、{@code {conversationId}}、
+     * {@code {sessionId}}），自动跳过不完整或残留未解析占位符的卷，并对非只读卷安全预建宿主机目录；
+     * 存在有效 {@code volumes} 挂载时自动剔除互斥的 {@code poolRef} 扩展参数。
      */
     OpenSandboxFilesystemSpec buildSandboxFilesystemSpec(
             Path taskRootDir,
@@ -675,27 +693,6 @@ public class AgentScopeRuntime {
             spec.getOptions().setApiKey(sandboxProperties.getApiKey().trim());
         }
         spec.getOptions().setUseServerProxy(sandboxProperties.isUseServerProxy());
-        String mode =
-                sandboxProperties.getMountMode() == null
-                        ? "none"
-                        : sandboxProperties.getMountMode().trim().toLowerCase();
-        if (sandboxProperties.getExtensions() != null && !sandboxProperties.getExtensions().isEmpty()) {
-            Map<String, String> filteredExt = new LinkedHashMap<>();
-            sandboxProperties.getExtensions().forEach(
-                    (k, v) -> {
-                        if (k == null || k.isBlank() || v == null || v.isBlank()) {
-                            return;
-                        }
-                        // Docker provider 不支持 K8s BatchSandbox 专属的 poolRef 扩展参数；host 模式自动剔除避免 400
-                        if ("host".equals(mode) && "poolRef".equalsIgnoreCase(k.trim())) {
-                            return;
-                        }
-                        filteredExt.put(k, v.trim());
-                    });
-            if (!filteredExt.isEmpty()) {
-                spec.getOptions().setExtensions(filteredExt);
-            }
-        }
         if (sandboxProperties.getTimeoutSeconds() > 0) {
             spec.getOptions().setTimeoutSeconds(sandboxProperties.getTimeoutSeconds());
         }
@@ -726,34 +723,147 @@ public class AgentScopeRuntime {
             spec.getOptions().setMetadata(metadata);
         }
 
-        // 最小任务子树挂载配置
-        if ("host".equals(mode) && taskRootDir != null) {
-            spec.getOptions().setVolumeMountMode("host");
-            spec.getOptions().setHostMountPath(taskRootDir.toAbsolutePath().normalize().toString());
-        } else if ("pvc".equals(mode)
-                && sandboxProperties.getPvcClaimName() != null
-                && !sandboxProperties.getPvcClaimName().isBlank()
-                && taskRelativeSubPath != null
-                && !taskRelativeSubPath.isBlank()) {
-            spec.getOptions().setVolumeMountMode("pvc");
-            spec.getOptions().setPvcClaimName(sandboxProperties.getPvcClaimName().trim());
-            spec.getOptions().setPvcSubPath(taskRelativeSubPath);
-        } else {
-            spec.getOptions().setVolumeMountMode("none");
+        List<VolumeMount> resolvedVolumes =
+                resolveSandboxVolumes(
+                        sandboxProperties.getVolumes(),
+                        taskRootDir,
+                        taskRelativeSubPath,
+                        sessionId,
+                        conversationId,
+                        operNo);
+        if (!resolvedVolumes.isEmpty()) {
+            spec.getOptions().setVolumes(resolvedVolumes);
+        }
+
+        // 池化模式（poolRef）与 BatchSandbox volumes 挂载互斥：存在任意有效卷挂载时自动剔除 poolRef
+        if (sandboxProperties.getExtensions() != null && !sandboxProperties.getExtensions().isEmpty()) {
+            boolean hasVolumes = !resolvedVolumes.isEmpty();
+            Map<String, String> filteredExt = new LinkedHashMap<>();
+            sandboxProperties.getExtensions().forEach(
+                    (k, v) -> {
+                        if (k == null || k.isBlank() || v == null || v.isBlank()) {
+                            return;
+                        }
+                        if (hasVolumes && "poolRef".equalsIgnoreCase(k.trim())) {
+                            LOGGER.warn(
+                                    "[SANDBOX] 检测到 volumes 挂载，自动剔除互斥的 poolRef={} 扩展参数以兼容 BatchSandbox",
+                                    v.trim());
+                            return;
+                        }
+                        filteredExt.put(k.trim(), v.trim());
+                    });
+            if (!filteredExt.isEmpty()) {
+                spec.getOptions().setExtensions(filteredExt);
+            }
         }
 
         LOGGER.info(
-                "[SANDBOX] 装配子智能体沙箱规格: session={}, domain={}, image={}, mountMode={}, hostPath={}, pvcSubPath={}, containerRoot={}, ttl={}s",
+                "[SANDBOX] 装配子智能体沙箱规格: session={}, domain={}, image={}, volumes={}, containerRoot={}, ttl={}s",
                 sessionId,
                 spec.getOptions().getDomain(),
                 spec.getOptions().getImage(),
-                spec.getOptions().getVolumeMountMode(),
-                spec.getOptions().getHostMountPath(),
-                spec.getOptions().getPvcSubPath(),
+                resolvedVolumes,
                 containerRoot,
                 spec.getOptions().getTimeoutSeconds());
         spec.setIsolationScope(IsolationScope.SESSION);
         return spec;
+    }
+
+    /** 解析并展开配置中的存储卷占位符，跳过不完整或残留未解析占位符的条目，并为非只读卷预建宿主机目录。 */
+    private List<VolumeMount> resolveSandboxVolumes(
+            List<VolumeMount> configuredVolumes,
+            Path taskRootDir,
+            String taskRelativeSubPath,
+            String sessionId,
+            String conversationId,
+            String operNo) {
+        if (configuredVolumes == null || configuredVolumes.isEmpty()) {
+            return List.of();
+        }
+        String taskRootStr =
+                taskRootDir != null ? taskRootDir.toAbsolutePath().normalize().toString() : null;
+        List<VolumeMount> resolvedList = new ArrayList<>();
+        for (VolumeMount raw : configuredVolumes) {
+            if (raw == null) {
+                continue;
+            }
+            VolumeMount vm = raw.copy();
+            vm.setMountPath(
+                    replaceVolumePlaceholders(
+                            vm.getMountPath(),
+                            taskRootStr,
+                            taskRelativeSubPath,
+                            operNo,
+                            conversationId,
+                            sessionId));
+            vm.setSubPath(
+                    replaceVolumePlaceholders(
+                            vm.getSubPath(),
+                            taskRootStr,
+                            taskRelativeSubPath,
+                            operNo,
+                            conversationId,
+                            sessionId));
+            vm.setHostPath(
+                    replaceVolumePlaceholders(
+                            vm.getHostPath(),
+                            taskRootStr,
+                            taskRelativeSubPath,
+                            operNo,
+                            conversationId,
+                            sessionId));
+
+            if (hasUnresolvedPlaceholder(vm.getMountPath())
+                    || hasUnresolvedPlaceholder(vm.getSubPath())
+                    || hasUnresolvedPlaceholder(vm.getHostPath())) {
+                LOGGER.warn("[SANDBOX] 跳过包含未解析占位符的存储卷挂载配置: {}", vm);
+                continue;
+            }
+            if (!vm.hasMountSpec()) {
+                LOGGER.warn("[SANDBOX] 跳过配置不完整的存储卷挂载定义: {}", vm);
+                continue;
+            }
+            if (!vm.isReadOnly()) {
+                skillMaterializer.ensureHostDirectoryForVolume(vm);
+            }
+            resolvedList.add(vm);
+        }
+        return resolvedList;
+    }
+
+    /** 替换单条路径字符串中的动态会话/任务占位符。 */
+    private static String replaceVolumePlaceholders(
+            String template,
+            String taskRootDir,
+            String taskSubPath,
+            String operNo,
+            String conversationId,
+            String sessionId) {
+        if (template == null || template.isBlank()) {
+            return template;
+        }
+        String result = template;
+        if (taskRootDir != null && !taskRootDir.isBlank()) {
+            result = result.replace("{taskRootDir}", taskRootDir);
+        }
+        if (taskSubPath != null && !taskSubPath.isBlank()) {
+            result = result.replace("{taskSubPath}", taskSubPath);
+        }
+        if (operNo != null && !operNo.isBlank()) {
+            result = result.replace("{operNo}", operNo);
+        }
+        if (conversationId != null && !conversationId.isBlank()) {
+            result = result.replace("{conversationId}", conversationId);
+        }
+        if (sessionId != null && !sessionId.isBlank()) {
+            result = result.replace("{sessionId}", sessionId);
+        }
+        return result;
+    }
+
+    /** 判断路径中是否仍残留未替换的 {@code {...}} 占位符。 */
+    private static boolean hasUnresolvedPlaceholder(String value) {
+        return value != null && UNRESOLVED_PLACEHOLDER_PATTERN.matcher(value).find();
     }
 
     /** 移除未经审批的 Harness 内置工具（开启沙箱时保留受控文件与命令工具）。 */
@@ -1008,7 +1118,7 @@ public class AgentScopeRuntime {
     }
 
     /** 组装智能体运行时系统提示词（包含会话上下文、总控 SKILL 与能力 SKILL 目录）。 */
-    private String buildSystemPrompt(
+    String buildSystemPrompt(
             AgentDefinition definition,
             WorkflowManifestValidator.WorkflowSpec spec,
             String sessionId,
@@ -1037,11 +1147,29 @@ public class AgentScopeRuntime {
                             + "and call task_verify_screening_ledger to guarantee 100% coverage with zero missing records.\n");
         }
         if (sandboxActive) {
+            String wsRoot =
+                    sandboxProperties.getWorkspaceRoot() != null
+                                    && !sandboxProperties.getWorkspaceRoot().isBlank()
+                            ? sandboxProperties.getWorkspaceRoot().trim()
+                            : "/workspace";
             sb.append(
-                    "An isolated Python/Shell execution sandbox is enabled for this subagent task at /workspace "
-                            + "(mounted exclusively to this task's directory: /workspace/skills, /workspace/work/tool_results, "
-                            + "/workspace/work/ledgers, /workspace/output). You may use execute/read_file/write_file when Python "
-                            + "data processing, SKILL scripts, or chart/file generation into /workspace/output is helpful.\n");
+                    "An isolated Python/Shell execution sandbox is enabled for this subagent task at "
+                            + wsRoot
+                            + " (mounted exclusively to this task's directory: "
+                            + wsRoot
+                            + "/skills, "
+                            + wsRoot
+                            + "/work/tool_results, "
+                            + wsRoot
+                            + "/work/ledgers, "
+                            + wsRoot
+                            + "/output). You may use execute/read_file/write_file for SKILL scripts or Python "
+                            + "data processing. Place ALL intermediate scripts, temporary data, and working files under "
+                            + wsRoot
+                            + "/work/. Do NOT write extra files into "
+                            + wsRoot
+                            + "/output/ unless the active SKILL or the user explicitly instructs you to export deliverable files there "
+                            + "(the platform automatically archives the standard PDF report and process Markdown file).\n");
         }
         sb.append("</runtime-context>\n\n");
         sb.append("<orchestrator-skill>\n");

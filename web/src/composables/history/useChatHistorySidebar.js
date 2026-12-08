@@ -1,6 +1,6 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import {
   agentConversation,
   archiveConversation,
@@ -23,6 +23,12 @@ export function useChatHistorySidebar({ props, route, agentStore }) {
   let searchTimer = null
   let pollTimer = null
   let fetchSeq = 0
+
+  // 重命名对话弹窗状态
+  const renameDialogVisible = ref(false)
+  const renameInputValue = ref('')
+  const renameTargetItem = ref(null)
+  const renameSubmitting = ref(false)
 
   async function fetchConversations(silent = false) {
     const seq = ++fetchSeq
@@ -82,32 +88,40 @@ export function useChatHistorySidebar({ props, route, agentStore }) {
     agentStore.setChatHistoryId(item.id)
   }
 
-  async function handleRename(item) {
+  function handleRename(item) {
+    renameTargetItem.value = item
+    renameInputValue.value = item.title || ''
+    renameDialogVisible.value = true
+  }
+
+  async function confirmRename() {
+    const item = renameTargetItem.value
+    if (!item) {
+      return
+    }
+    const newTitle = (renameInputValue.value || '').trim()
+    if (!newTitle) {
+      ElMessage.warning('标题不能为空')
+      return
+    }
+    if (newTitle.length > 120) {
+      ElMessage.warning('标题长度不能超过 120 字')
+      return
+    }
+    if (newTitle === item.title) {
+      renameDialogVisible.value = false
+      return
+    }
+    renameSubmitting.value = true
     try {
-      const { value } = await ElMessageBox.prompt('请输入新的会话标题', '重命名对话', {
-        confirmButtonText: '确定',
-        cancelButtonText: '取消',
-        inputValue: item.title || '',
-        inputValidator: (val) => {
-          const trimmed = (val || '').trim()
-          if (!trimmed) {
-            return '标题不能为空'
-          }
-          if (trimmed.length > 120) {
-            return '标题长度不能超过 120 字'
-          }
-          return true
-        }
-      })
-      const newTitle = (value || '').trim()
-      if (!newTitle || newTitle === item.title) {
-        return
-      }
       await renameConversation(item.id, newTitle)
       ElMessage.success('重命名成功')
+      renameDialogVisible.value = false
       await fetchConversations(true)
     } catch (err) {
-      // 用户取消弹窗忽略
+      ElMessage.error('重命名失败')
+    } finally {
+      renameSubmitting.value = false
     }
   }
 
@@ -184,6 +198,10 @@ export function useChatHistorySidebar({ props, route, agentStore }) {
     newConversation,
     open,
     handleRename,
+    confirmRename,
+    renameDialogVisible,
+    renameInputValue,
+    renameSubmitting,
     handleArchive,
     handleUnarchive
   }

@@ -83,14 +83,16 @@ platform:
     image: ${PLATFORM_SANDBOX_IMAGE:opensandbox/code-interpreter:v1.0.2}
     api-key: ${PLATFORM_SANDBOX_API_KEY:}
     workspace-root: /workspace
-    mount-mode: ${PLATFORM_SANDBOX_MOUNT_MODE:host}
-    pvc-claim-name: ${PLATFORM_SANDBOX_PVC_CLAIM:}
     timeout-seconds: ${PLATFORM_SANDBOX_TIMEOUT_SECONDS:1800}
     cpu: ${PLATFORM_SANDBOX_CPU:1}
     memory: ${PLATFORM_SANDBOX_MEMORY:2Gi}
     use-server-proxy: ${PLATFORM_SANDBOX_USE_SERVER_PROXY:true}
-    extensions:
-      poolRef: ""
+    # 与内网 BatchSandbox 统一采用 volumes 声明式挂载；本地 Docker 环境通过 host-path 绑定挂载当前任务最小子树
+    volumes:
+      - name: task-workspace
+        host-path: "{taskRootDir}"
+        mount-path: /workspace
+        read-only: false
 
   data-cleanup-retention-days: ${PLATFORM_DATA_CLEANUP_RETENTION_DAYS:15}
   application-root: ${PLATFORM_APPLICATION_ROOT:.}

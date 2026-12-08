@@ -230,7 +230,7 @@ const clearTree = () => {
   max-height: 274px;
   overflow-y: auto;
 }
-::v-deep .el-checkbox .el-checkbox__input {
+:deep(.el-checkbox) .el-checkbox__input {
   .el-checkbox__inner {
     border-color: vars.$theme; // 使用主题变量
   }
@@ -244,13 +244,13 @@ const clearTree = () => {
   height: 41px !important;
   line-height: 41px !important;
 }
-::v-deep .el-tree {
+:deep(.el-tree) {
   .el-tree-node.is-current > .el-tree-node__content > .el-tree-node__label {
     color: #1b6bef;
     font-weight: bold;
   }
 }
-::v-deep .el-input__inner {
+:deep(.el-input__inner) {
   overflow: hidden;
   word-wrap: normal;
   white-space: nowrap;

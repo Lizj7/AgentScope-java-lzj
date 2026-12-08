@@ -394,11 +394,18 @@ platform:
     protocol: http
     image: "harbor.kubewave.hzbtest/hzbank-kaiyang-agent-docker/opensandbox-code-interpreter:v1.0.1"
     api-key: "${PLATFORM_SANDBOX_API_KEY:}"
-    workspace-root: /home/app/nas-data
+    workspace-root: /workspace
+    timeout-seconds: ${PLATFORM_SANDBOX_TIMEOUT_SECONDS:1800}
     use-server-proxy: true
-    extensions: {
-      "poolRef": "opsb-riskpool-pool"
-    }
+    # 池化模式（poolRef）与 volumes 挂载互斥，服务端会拒绝该组合，故移除 poolRef 改用 BatchSandbox 镜像模式创建沙箱
+    # extensions: {}
+    # 沙箱存储挂载：基于内网 BatchSandbox PVC + subPath 按当前任务最小子树隔离；留空的条目启动时跳过并告警
+    volumes:
+      - name: task-workspace
+        claim-name: "${PLATFORM_SANDBOX_PVC_CLAIM:pvc-agentrisksandbox-nas}"
+        sub-path: "workspaces/{taskSubPath}"
+        mount-path: /workspace
+        read-only: false
   # Skill 缓存和运行目录
   skill-cache-root: ${PLATFORM_SKILL_CACHE_ROOT:data/skill-cache}
   runtime-run-root: ${PLATFORM_RUNTIME_RUN_ROOT:data/runtime-runs}

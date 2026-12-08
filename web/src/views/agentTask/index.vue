@@ -7,11 +7,16 @@
       emptyConversation ? 'container-height1' : 'container-height2'
     ]"
   >
-      <div :class="[
-          isMainLoad ? 'agent-task-layout1' : 'agent-task-layout',
-          { 'has-task': activeTask },
-          { 'isPanelCollapse': panelCollapsed}
-      ]">
+      <div
+          ref="layoutRef"
+          :class="[
+            isMainLoad ? 'agent-task-layout1' : 'agent-task-layout',
+            { 'has-task': activeTask },
+            { 'isPanelCollapse': panelCollapsed },
+            { 'is-resizing': isResizing }
+          ]"
+          :style="splitLayoutStyle"
+      >
         <section v-if="!isMainLoad" class="panel chat-main" :class="{ 'is-empty': emptyConversation }">
           <div class="chat-heading">
             <div class="chat-heading-left">
@@ -125,6 +130,7 @@
                         :key="subTask.id"
                         :task="subTask"
                         :active="activeTask?.id === subTask.id"
+                        :workbench-collapsed="panelCollapsed"
                         :queue-position="taskMetaMap[subTask.id]?.queuePosition || 0"
                         :agent-name="taskMetaMap[subTask.id]?.agentName || agents.find(a => a.id === subTask.agentId)?.name || ''"
                         :tool-name-map="toolNameMap"
@@ -324,6 +330,19 @@
               </div>
             </div>
         </section>
+        <div
+          v-if="activeTask"
+          class="split-resizer"
+          :class="{ 'is-active': isResizing, 'is-hidden': panelCollapsed }"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="拖动调整对话区与工作台宽度"
+          title="拖动调整左右宽度，双击恢复默认比例"
+          @mousedown="startResize"
+          @dblclick="resetSplitRatio"
+        >
+          <span class="split-resizer-handle" />
+        </div>
         <div v-if="activeTask" class="task-progress-cell">
           <TaskProgressPanel
             :id="conversationId"
@@ -358,6 +377,7 @@ import { useImageAttachment } from '@/composables/agentTask/useImageAttachment'
 import { useMessageDisplay } from '@/composables/agentTask/useMessageDisplay'
 import { useConversationTaskBoard } from '@/composables/agentTask/useConversationTaskBoard'
 import { useConversationPolling } from '@/composables/agentTask/useConversationPolling'
+import { useSplitPaneResize } from '@/composables/agentTask/useSplitPaneResize'
 import { useConversationChat } from '@/composables/agentTask/useConversationChat'
 
 const agentStore = useAgentStore()
@@ -416,6 +436,18 @@ const {
   conversation,
   messageList,
   onAfterCancel: () => (refreshFn ? refreshFn() : undefined)
+})
+
+// 3.5 对话区与工作台拖动分栏调宽
+const {
+  layoutRef,
+  isResizing,
+  splitLayoutStyle,
+  startResize,
+  resetSplitRatio
+} = useSplitPaneResize({
+  activeTask,
+  panelCollapsed
 })
 
 // 4. 后台轮询与终态补拉产物
@@ -797,6 +829,7 @@ onMounted(async () => {
   grid-template-columns: minmax(0, 1fr); 
   grid-template-rows: minmax(0, 1fr); 
   gap: 22px;
+  transition: gap 0.28s ease;
 
   .chat-main { 
     display: flex; 
@@ -1403,6 +1436,8 @@ onMounted(async () => {
   .task-progress-cell {
     height: 100%;
     position: relative;
+    overflow: hidden;
+    transition: opacity 0.28s ease, transform 0.28s ease;
   }
   .task-collapse-toggle,.task-collapse-toggle1 {
     position: absolute;
@@ -2225,7 +2260,7 @@ onMounted(async () => {
     position: relative;
     flex-shrink: 0;
     gap: 0;
-    width: calc(100% - 64px);
+    width: calc(100% - 40px);
     max-width: 1055px;
     margin: 0 auto 14px;
     padding: 12px 14px 10px;
@@ -2233,7 +2268,7 @@ onMounted(async () => {
     border: 1px solid #e4ebf5;
     border-radius: 14px;
     box-shadow: 0 3px 12px rgba(87, 124, 170, 0.06);
-    min-width: 520px;
+    min-width: 0;
     transition: border-color 0.18s ease, box-shadow 0.18s ease;
   }
 
@@ -2272,7 +2307,8 @@ onMounted(async () => {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    flex-wrap: wrap;
+    gap: 8px 10px;
     margin-top: 8px;
   }
   .chat-agent-picker-wrapper{
@@ -2662,12 +2698,80 @@ onMounted(async () => {
   }
 
   .agent-task-layout.has-task { 
-    grid-template-columns: minmax(0, 1.05fr) minmax(420px, 0.95fr);
-    gap: 16px;
+    grid-template-columns: minmax(0, 52.5fr) 14px minmax(0, 47.5fr);
+    gap: 0px;
   }
   .agent-task-layout.isPanelCollapse{
     gap: 0px;
-    grid-template-columns: minmax(0, 1fr) 0px; 
+    grid-template-columns: minmax(0, 1fr) 0px 0px; 
+
+    .task-progress-cell {
+      opacity: 0;
+      transform: translateX(30px);
+    }
+  }
+  .agent-task-layout.is-resizing {
+    transition: none !important;
+    user-select: none;
+
+    .task-progress-cell {
+      transition: none !important;
+    }
+
+    iframe {
+      pointer-events: none;
+    }
+  }
+  .split-resizer {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 100%;
+    cursor: col-resize;
+    user-select: none;
+    z-index: 4;
+    transition: opacity 0.2s ease;
+
+    &::before {
+      content: '';
+      position: absolute;
+      top: 12px;
+      bottom: 12px;
+      left: 50%;
+      width: 1px;
+      transform: translateX(-50%);
+      background: transparent;
+      transition: background-color 0.16s ease;
+    }
+
+    &:hover::before,
+    &.is-active::before {
+      background: rgba(59, 126, 255, 0.28);
+    }
+
+    &:hover .split-resizer-handle,
+    &.is-active .split-resizer-handle {
+      width: 4px;
+      height: 52px;
+      background: #3b7eff;
+      box-shadow: 0 0 0 2px rgba(59, 126, 255, 0.16);
+    }
+
+    &.is-hidden {
+      width: 0;
+      opacity: 0;
+      pointer-events: none;
+      overflow: hidden;
+    }
+  }
+  .split-resizer-handle {
+    width: 3px;
+    height: 36px;
+    border-radius: 999px;
+    background: #d4e0ef;
+    transition: all 0.16s ease;
   }
   .header-title-group {
     display: flex;

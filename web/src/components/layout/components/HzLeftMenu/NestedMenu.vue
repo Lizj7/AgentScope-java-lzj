@@ -112,7 +112,9 @@ const handleSelect = (key, keyPath) => {
   height: 100%;
   .el-menu-ul {
     text-align: left;
-    height: calc(100% - 48px - 400px);
+    flex: 1 1 auto;
+    height: auto;
+    min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
   }

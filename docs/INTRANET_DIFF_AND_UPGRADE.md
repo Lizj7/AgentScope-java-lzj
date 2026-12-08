@@ -4,6 +4,8 @@
 
 ---
 
+> **内网开发与发版速查**：完整的代码调整清单、内置 PDF 字体说明、以及最新整合的 **内网 SQL 交付包（含 2 个内网 Agent 与全部 v1 版本 SKILL）** 请优先查阅 [`docs/INTRANET_DEV_HANDOVER.md`](INTRANET_DEV_HANDOVER.md) 与 `scripts/sql/intranet-release/` 目录。
+
 ## 1. 核心演进对比总览
 
 | 维度 | 内网基线项目（`SUBSYS_RISK_AGAS` / `AGWB`） | 当前重构项目（`refactor/intranet-supervisor`） |
@@ -22,6 +24,7 @@
 
 内网基线数据库包含 30 张表（`pmg_` 9 张、`jng_` 17 张、`bsg_` 4 张）。当前项目的全部结构与存量数据变更已整合至**单份可幂等执行的升级脚本**：
 
+- **内网发布 SQL 交付包**：[`scripts/sql/intranet-release/`](../scripts/sql/intranet-release/)（包含 `01_intranet_schema_upgrade.sql`、`02_intranet_full_schema.sql`、`03_intranet_seed_supervisor_agents_v1.sql`）
 - **内网一次性增量升级脚本**：[`scripts/sql/intranet_upgrade_supervisor.sql`](../scripts/sql/intranet_upgrade_supervisor.sql)（合并了历史拆分脚本 `V0013__supervisor_architecture.sql` 与 `V0014__conversation_history_archive.sql`，并补全了 `read_status` 列默认值校正）
 - **空库全量初始化脚本**：[`scripts/sql/tidb_schema.sql`](../scripts/sql/tidb_schema.sql)（已基于内网 30 张真实表 + 本次 2 张新增表与扩展列重构为完整 32 张表，移除了早年外网演示阶段已废弃的 7 张 `bsg_*` 旧表）
 
@@ -62,7 +65,7 @@
   - `RiskProfileSnapshotController` 新增 `POST /whiteList/mcp/riskProfile/batchQueryCustInfoByCustNos`，`searchByIndustry` 返回补充 `industryAgg` 字段。
 - **运行时与沙箱（`AgentScopeRuntime`、`SessionExecutionCoordinator`、`SkillPackageMaterializer`、`RunArchiveService`、`OpenSandboxClient`/`Sandbox`/`State`、`SandboxProperties`、`PlatformProperties`、`OpenAIModelFactory`）**：
   - 任务级隔离工作区初始化与按任务复制只读 SKILL 副本；挂载 `StructuredToolResultOffloadMiddleware` 与确定性工作区工具。
-  - OpenSandbox 支持 `host`/`pvc`/`none` 三种挂载模式、服务端超时 TTL 及 CPU/内存配额；结束或待审时主动销毁自建容器。
+  - OpenSandbox 对齐内网 BatchSandbox 声明式 `volumes` 挂载（支持内网 PVC `claim-name`+`sub-path` 与本地 Docker `host-path`，动态占位符替换、自动剔除互斥 `poolRef`）、服务端超时 TTL 及 CPU/内存配额；结束或待审时主动销毁自建容器。
   - `RunArchiveService` 集成 `PatrolReportPdfService` 自动生成 PDF 并登记 `jng_task_artifact`。
   - `BsgNewsCustProfileSnapshotMapper.xml` 与 `RelaAtlasServiceImpl` 补齐确定性排序；`PmgSkillVersionMapper.xml` 新增 `findLatestPublishedMarkdownBySkillName`。
 - **数据清理（`DataCleanupServiceImpl`）**：适配新工作区目录与可配置保留天数 `platform.data-cleanup-retention-days`（默认 15 天）。
@@ -113,8 +116,8 @@
    - 检查 `RiskNewsAgentApplication.java`、`AuthJetInterceptor.java`、`OperBaseInfo.java`、`MsgPushServiceImpl.java` 中的本地兼容分支，确保内网环境严格从行内登录态获取可信 `operNo`/`nodeNo` 并恢复消息推送。
 3. **环境配置与敏感凭据（`application.yml` / `bootstrap.yml`）**：
    - 本仓库已消除全部硬编码密钥；在内网 Nacos / 启动环境变量中注入：`DB_USERNAME`、`DB_PASSWORD`、`NACOS_USERNAME`、`NACOS_PASSWORD`、`LLM_API_KEY`、`PLATFORM_SANDBOX_API_KEY`、`ECM_ACCESS_KEY`、`ECM_SECRET_KEY`、`JASYPT_ENCRYPTOR_PASSWORD` 等。
-   - **OpenSandbox 生产配置**：将 `platform.sandbox.mount-mode` 设为 `pvc`，配置真实的 `platform.sandbox.pvc-claim-name` 与内网 `domain`/`image`；核对容器对 `tasks/<taskId>` 子目录的挂载与读写权限。
-   - **中文字体配置**：内网 Linux 容器若未预装 CJK 字体，需在镜像中安装（如 NotoSansCJK / 文泉驿）或通过 `platform.pdf-font-path` 指定 `.ttf`/`.ttc` 路径，确保 PDF 报告中文正常渲染。
+   - **OpenSandbox 生产配置**：采用 BatchSandbox 声明式 `platform.sandbox.volumes` 挂载（如 `claim-name: "pvc-agentrisksandbox-nas"`、`sub-path: "workspaces/{taskSubPath}"`、`mount-path: /workspace`），**务必移除或注释 `extensions.poolRef`**（池化模式与 `volumes` 互斥），并核对内网 `domain`/`image` 与容器对任务子目录的读写权限。
+   - **中文字体配置**：项目已内置 `src/main/resources/fonts/ArialUnicode.ttf` 并通过 `ClassPathResource` 优先加载（随 JAR 打包，内网 Linux 容器无需额外安装字体即可正常渲染中文 PDF）；若需替换为其他字体，可通过 `platform.pdf-font-path` 指定 `.ttf` 路径覆盖。
 4. **外网回归专用入口屏蔽**：
    - 内网生产环境勿注册/禁用 `ExternalCommonMcpServer`（`ext_web_search`/`ext_lookup_customer_by_name`），子智能体继续绑定内网真实 MCP（`RiskCommonMcpServer` + `PublicOpinionAnalyzerMcpServer`），并在 `pmg_agent_mcp_binding` / `pmg_mcp_server` 的工具白名单中按需放开新增的 `batch_query_cust_info_by_cust_nos`。
    - 核查主智能体 `platform.supervisor.web-search-enabled`：若内网无法访问公网检索源，请将该项设为 `false` 或对接行内 `bd_search`。
