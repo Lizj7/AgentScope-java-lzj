@@ -65,6 +65,67 @@ public class RuntimeJournalService {
         return jngAgentRunMapper.claimExecution(checkpoint.runId(), checkpoint.sessionId()) == 1;
     }
 
+    /** 独立事务记录会话当前关联的 OpenSandbox 容器 ID，供跨副本停止与僵尸清理使用。 */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void updateSandboxId(String sessionId, String sandboxId) {
+        if (sessionId == null || sessionId.isBlank() || sandboxId == null || sandboxId.isBlank()) {
+            return;
+        }
+        jngAgentSessionMapper.update(
+                null,
+                new LambdaUpdateWrapper<JngAgentSessionEntity>()
+                        .set(JngAgentSessionEntity::getSandboxId, sandboxId.trim())
+                        .eq(JngAgentSessionEntity::getId, sessionId)
+                        .eq(JngAgentSessionEntity::getStatus, RecordStatus.RUNNING));
+    }
+
+    /** 独立事务清空会话关联的 OpenSandbox 容器 ID（传入 expectedSandboxId 时仅匹配清除）。 */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void clearSandboxId(String sessionId, String expectedSandboxId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return;
+        }
+        LambdaUpdateWrapper<JngAgentSessionEntity> wrapper =
+                new LambdaUpdateWrapper<JngAgentSessionEntity>()
+                        .set(JngAgentSessionEntity::getSandboxId, null)
+                        .eq(JngAgentSessionEntity::getId, sessionId);
+        if (expectedSandboxId != null && !expectedSandboxId.isBlank()) {
+            wrapper.eq(JngAgentSessionEntity::getSandboxId, expectedSandboxId.trim());
+        }
+        jngAgentSessionMapper.update(null, wrapper);
+    }
+
+    /**
+     * 将已认领执行权但被本地线程池拒绝的排队任务原子退回 {@code queued}，
+     * 释放并发槽位以便其他空闲副本接手执行。
+     */
+    @Transactional
+    public void requeueClaimedExecution(RuntimeCheckpoint checkpoint) {
+        lockSession(checkpoint.sessionId());
+        LocalDateTime now = LocalDateTime.now();
+        jngAgentRunMapper.update(
+                null,
+                new LambdaUpdateWrapper<JngAgentRunEntity>()
+                        .set(JngAgentRunEntity::getStatus, RecordStatus.QUEUED)
+                        .set(JngAgentRunEntity::getUpdatedAt, now)
+                        .eq(JngAgentRunEntity::getId, checkpoint.runId())
+                        .eq(JngAgentRunEntity::getSessionId, checkpoint.sessionId())
+                        .eq(JngAgentRunEntity::getStatus, RecordStatus.RUNNING));
+        jngAgentSessionMapper.update(
+                null,
+                new LambdaUpdateWrapper<JngAgentSessionEntity>()
+                        .set(JngAgentSessionEntity::getStatus, RecordStatus.QUEUED)
+                        .set(JngAgentSessionEntity::getStartedAt, null)
+                        .set(JngAgentSessionEntity::getSandboxId, null)
+                        .set(JngAgentSessionEntity::getUpdatedAt, now)
+                        .eq(JngAgentSessionEntity::getId, checkpoint.sessionId())
+                        .eq(JngAgentSessionEntity::getStatus, RecordStatus.RUNNING));
+        LOGGER.warn(
+                "Requeued claimed execution for session {} and run {} because local executor is full",
+                checkpoint.sessionId(),
+                checkpoint.runId());
+    }
+
     /** 独立事务续约当前运行中的 run 与 session 租约时间戳。 */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public boolean heartbeat(RuntimeCheckpoint checkpoint) {
@@ -186,6 +247,7 @@ public class RuntimeJournalService {
                         .set(JngAgentSessionEntity::getStateJson, result.stateJson().toString())
                         .set(JngAgentSessionEntity::getWorkflowStateJson, workflowStateText)
                         .set(JngAgentSessionEntity::getFinishedAt, terminal ? now : null)
+                        .set(JngAgentSessionEntity::getSandboxId, null)
                         .set(JngAgentSessionEntity::getUpdatedAt, now)
                         .eq(JngAgentSessionEntity::getId, checkpoint.sessionId()));
         if (result.outputText() != null && !result.outputText().isBlank()) {
@@ -235,18 +297,22 @@ public class RuntimeJournalService {
                     new LambdaUpdateWrapper<JngAgentSessionEntity>()
                             .set(JngAgentSessionEntity::getStatus, RecordStatus.FAILED)
                             .set(JngAgentSessionEntity::getFinishedAt, now)
+                            .set(JngAgentSessionEntity::getSandboxId, null)
                             .set(JngAgentSessionEntity::getUpdatedAt, now)
                             .eq(JngAgentSessionEntity::getId, checkpoint.sessionId()));
         }
     }
 
     /**
-     * 用户手动停止会话：在同一事务内按 run -> interaction -> session 顺序标记终止态，
-     * 确保运行线程检测到状态变更后协作式退出。
+     * 用户手动停止会话：在同一事务内按 run -> interaction -> session 顺序标记终止态并清空 sandbox_id，
+     * 返回停止前绑定的 OpenSandbox 容器 ID，供调用方在事务提交后立即跨副本销毁容器。
+     *
+     * @return 停止前绑定的 OpenSandbox 容器 ID（若未分配沙箱则返回 null）
      */
     @Transactional
-    public void stopSession(String sessionId) {
-        lockSession(sessionId);
+    public String stopSession(String sessionId) {
+        List<JngAgentSessionEntity> locked = jngAgentSessionMapper.lockSessionById(sessionId);
+        String previousSandboxId = locked.isEmpty() ? null : locked.get(0).getSandboxId();
         LocalDateTime now = LocalDateTime.now();
 
         int runs =
@@ -275,6 +341,7 @@ public class RuntimeJournalService {
                         new LambdaUpdateWrapper<JngAgentSessionEntity>()
                                 .set(JngAgentSessionEntity::getStatus, RecordStatus.STOPPED)
                                 .set(JngAgentSessionEntity::getFinishedAt, now)
+                                .set(JngAgentSessionEntity::getSandboxId, null)
                                 .set(JngAgentSessionEntity::getUpdatedAt, now)
                                 .eq(JngAgentSessionEntity::getId, sessionId)
                                 .in(
@@ -286,10 +353,12 @@ public class RuntimeJournalService {
                     HttpStatus.CONFLICT, ErrorMessages.SESSION_IS_ALREADY_TERMINATED);
         }
         LOGGER.info(
-                "Session {} stopped: {} runs failed, {} interactions cancelled",
+                "Session {} stopped: {} runs failed, {} interactions cancelled, previousSandboxId={}",
                 sessionId,
                 runs,
-                interactions);
+                interactions,
+                previousSandboxId);
+        return previousSandboxId;
     }
 
     /** 结束单次调试 run 并记录输出或错误信息。 */

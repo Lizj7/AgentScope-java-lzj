@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hzbank.risk.newsagent.mapper.platform.JngRuntimeLockMapper">
+
+    <select id="lockByKey" resultType="java.lang.String">
+        SELECT lock_key
+        FROM jng_runtime_lock
+        WHERE lock_key = #{lockKey}
+        FOR UPDATE
+    </select>
+
+    <insert id="ensureLockRow">
+        INSERT IGNORE INTO jng_runtime_lock (lock_key, owner_instance, updated_at)
+        VALUES (#{lockKey}, #{ownerInstance}, CURRENT_TIMESTAMP)
+    </insert>
+
+    <update id="touchOwner">
+        UPDATE jng_runtime_lock
+        SET owner_instance = #{ownerInstance}, updated_at = CURRENT_TIMESTAMP
+        WHERE lock_key = #{lockKey}
+    </update>
+
+</mapper>

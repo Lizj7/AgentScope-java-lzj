@@ -386,7 +386,15 @@ platform:
   # AgentScope Runtime 配置
   runtime-workers: ${PLATFORM_RUNTIME_WORKERS:16}
   runtime-queue-capacity: ${PLATFORM_RUNTIME_QUEUE_CAPACITY:32}
-  runtime-lease-seconds: ${PLATFORM_RUNTIME_LEASE_SECONDS:900}
+  runtime-lease-seconds: ${PLATFORM_RUNTIME_LEASE_SECONDS:300}
+  runtime-recovery-interval-ms: ${PLATFORM_RUNTIME_RECOVERY_INTERVAL_MS:60000}
+  # 主子智能体三级并发限流配置（基于 TiDB 分布式行锁全局生效）
+  supervisor:
+    concurrency:
+      per-conversation: ${PLATFORM_SUPERVISOR_PER_CONVERSATION:2}
+      per-operator: ${PLATFORM_SUPERVISOR_PER_OPERATOR:4}
+      global-max: ${PLATFORM_SUPERVISOR_GLOBAL_MAX:12}
+      poll-interval-ms: ${PLATFORM_SUPERVISOR_POLL_INTERVAL_MS:5000}
   # OpenSandbox 沙箱服务配置
   sandbox:
     enabled: false

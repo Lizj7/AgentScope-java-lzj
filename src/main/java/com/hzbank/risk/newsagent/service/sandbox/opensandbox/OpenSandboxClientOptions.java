@@ -1,11 +1,13 @@
 package com.hzbank.risk.newsagent.service.sandbox.opensandbox;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.agentscope.harness.agent.sandbox.SandboxClient;
 import io.agentscope.harness.agent.sandbox.SandboxClientOptions;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.Setter;
@@ -61,6 +63,16 @@ public class OpenSandboxClientOptions extends SandboxClientOptions {
 
     /** 注入到 OpenSandbox 沙箱元数据中的溯源标签（session_id、conversation_id、oper_no、agent_name）。 */
     private Map<String, String> metadata = new LinkedHashMap<>();
+
+    /** 沙箱创建或重连成功回调（仅运行时使用，不序列化），用于将 sandbox_id 实时写入会话表。 */
+    @JsonIgnore
+    @EqualsAndHashCode.Exclude
+    private Consumer<String> onSandboxCreated;
+
+    /** 沙箱销毁回调（仅运行时使用，不序列化），用于清空会话表中的 sandbox_id。 */
+    @JsonIgnore
+    @EqualsAndHashCode.Exclude
+    private Consumer<String> onSandboxDestroyed;
 
     /** 返回后端类型判别符，固定为 {@code "opensandbox"}。 */
     @Override

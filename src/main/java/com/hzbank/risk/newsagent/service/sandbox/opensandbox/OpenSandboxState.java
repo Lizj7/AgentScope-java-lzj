@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
@@ -59,6 +60,16 @@ public class OpenSandboxState extends SandboxState {
     /** API Key；仅运行时内存使用，标记 @JsonIgnore 严禁落库或随快照序列化。 */
     @JsonIgnore
     private String apiKey;
+
+    /** 沙箱创建或重连成功回调；仅运行时使用，严禁随快照序列化。 */
+    @JsonIgnore
+    @EqualsAndHashCode.Exclude
+    private Consumer<String> onSandboxCreated;
+
+    /** 沙箱销毁回调；仅运行时使用，严禁随快照序列化。 */
+    @JsonIgnore
+    @EqualsAndHashCode.Exclude
+    private Consumer<String> onSandboxDestroyed;
 
     /** 判断当前沙箱是否挂载了宿主机/NAS 持久化工作区（挂载场景关闭沙箱时严禁 rm -rf 破坏宿主机产物）。 */
     public boolean hasMountedWorkspace() {

@@ -2,7 +2,7 @@
 -- tidb_schema.sql
 -- 当前全量建表脚本：共 32 张表（pmg_ 9 张、jng_ 19 张、bsg_ 4 张）
 -- 构成：内网 riskagent 30 张基线表 + 主子智能体架构与会话归档增量变更（2 张新表 + 2 张表列/索引扩展）
--- 用途：仅用于初始化已创建的空数据库（不自动建库）；存量内网库请执行 scripts/sql/intranet_upgrade_supervisor.sql。
+-- 用途：仅用于初始化已创建的空数据库（不自动建库）；存量内网库请执行 scripts/sql/intranet_schema_upgrade.sql。
 -- 约定：所有表名严格遵守 pmg_ / jng_ / bsg_ 前缀规范；应用侧保持 spring.sql.init.mode=never。
 -- ============================================================================
 
@@ -232,14 +232,27 @@ CREATE TABLE IF NOT EXISTS `jng_agent_session` (
   `priority` int(11) NOT NULL DEFAULT '0' COMMENT '调度优先级：普通任务 0，人工审核恢复 10',
   `queued_at` datetime DEFAULT NULL COMMENT '进入 queued 排队队列时间 UTC',
   `storage_mode` varchar(32) NOT NULL DEFAULT 'nas_task_workspace' COMMENT '工作区存储模式：nas_task_workspace/legacy_run_dir',
+  `sandbox_id` varchar(128) DEFAULT NULL COMMENT '当前关联的 OpenSandbox 容器实例 ID（用于跨副本停止与僵尸清理）',
   PRIMARY KEY (`id`) /*T![clustered_index] CLUSTERED */,
   UNIQUE KEY `uq_jng_session_dispatch` (`conversation_id`,`dispatch_request_id`,`dispatch_seq`),
   KEY `idx_agent_id` (`agent_id`),
   KEY `idx_status` (`status`),
   KEY `idx_jng_session_conv_status` (`conversation_id`,`status`),
   KEY `idx_jng_session_oper_status` (`oper_no`,`status`),
-  KEY `idx_jng_session_queue` (`status`,`priority`,`queued_at`)
+  KEY `idx_jng_session_queue` (`status`,`priority`,`queued_at`),
+  KEY `idx_jng_session_sandbox` (`sandbox_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='智能体会话、绑定快照、调度队列与可恢复状态';
+
+CREATE TABLE IF NOT EXISTS `jng_runtime_lock` (
+  `lock_key` varchar(64) NOT NULL COMMENT '全局分布式锁键名（如 subagent_dispatch、expired_recovery）',
+  `owner_instance` varchar(128) DEFAULT NULL COMMENT '最近持有锁的实例标识（主机名/Pod名）',
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '最近加锁更新时间 UTC',
+  PRIMARY KEY (`lock_key`) /*T![clustered_index] CLUSTERED */
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='多副本运行时分布式互斥锁表（基于 TiDB 行锁 FOR UPDATE）';
+
+INSERT IGNORE INTO `jng_runtime_lock` (`lock_key`, `owner_instance`) VALUES
+  ('subagent_dispatch', 'init'),
+  ('expired_recovery', 'init');
 
 CREATE TABLE IF NOT EXISTS `jng_chat_message_task` (
   `id` varchar(36) NOT NULL COMMENT '关联记录主键',

@@ -30,6 +30,9 @@ public class PlatformProperties {
 
     private int runtimeLeaseSeconds = RuntimeLimits.DEFAULT_LEASE_SECONDS;
 
+    /** 僵尸任务与孤儿沙箱定时巡检间隔毫秒数（默认 60 秒）。 */
+    private long runtimeRecoveryIntervalMs = 60_000L;
+
     /** 数据清理保留天数，超过该天数的 session/run/event/NAS tmp 将被清理。 */
     private int dataCleanupRetentionDays = 15;
 

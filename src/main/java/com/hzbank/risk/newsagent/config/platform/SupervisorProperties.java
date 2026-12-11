@@ -55,8 +55,8 @@ public class SupervisorProperties {
         /** 单个操作员（operNo）跨对话同时处于 running 状态的活跃子任务上限。 */
         private int perOperator = 4;
 
-        /** 平台全局同时处于 running 状态的活跃子任务上限。 */
-        private int globalMax = 8;
+        /** 平台全局同时处于 running 状态的活跃子任务上限（K8s 3 副本默认 12）。 */
+        private int globalMax = 12;
 
         /** 定时兜底扫描 queued 队列的间隔毫秒数。 */
         private long pollIntervalMs = 5000L;

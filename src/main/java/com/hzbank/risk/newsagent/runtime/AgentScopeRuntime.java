@@ -757,6 +757,15 @@ public class AgentScopeRuntime {
             }
         }
 
+        if (journalService != null && sessionId != null && !sessionId.isBlank()) {
+            spec.getOptions()
+                    .setOnSandboxCreated(
+                            sandboxId -> journalService.updateSandboxId(sessionId, sandboxId));
+            spec.getOptions()
+                    .setOnSandboxDestroyed(
+                            sandboxId -> journalService.clearSandboxId(sessionId, sandboxId));
+        }
+
         LOGGER.info(
                 "[SANDBOX] 装配子智能体沙箱规格: session={}, domain={}, image={}, volumes={}, containerRoot={}, ttl={}s",
                 sessionId,

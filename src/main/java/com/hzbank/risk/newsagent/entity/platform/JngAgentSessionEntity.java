@@ -109,4 +109,8 @@ public class JngAgentSessionEntity {
     /** 工作区存储模式：nas_task_workspace/legacy_run_dir。 */
     @TableField("storage_mode")
     private String storageMode;
+
+    /** 当前关联的 OpenSandbox 容器实例 ID（用于跨副本停止与僵尸清理）。 */
+    @TableField("sandbox_id")
+    private String sandboxId;
 }

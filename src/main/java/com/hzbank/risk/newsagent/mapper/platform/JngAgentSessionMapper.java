@@ -3,6 +3,7 @@ package com.hzbank.risk.newsagent.mapper.platform;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.hzbank.risk.newsagent.entity.platform.JngAgentSessionEntity;
 import com.hzbank.risk.newsagent.mapper.platform.projection.AgentSessionSummaryProjection;
+import com.hzbank.risk.newsagent.mapper.platform.projection.ExpiredSessionProjection;
 import com.hzbank.risk.newsagent.mapper.platform.projection.IncompleteSessionProjection;
 
 import org.apache.ibatis.annotations.Mapper;
@@ -26,7 +27,11 @@ public interface JngAgentSessionMapper extends BaseMapper<JngAgentSessionEntity>
     /** 按会话 ID 加行锁（FOR UPDATE）查询完整恢复上下文。 */
     List<JngAgentSessionEntity> lockSessionById(@Param("id") String id);
 
-    /** 将租约超时的 Java 运行时 running 会话批量标记为失败。 */
+    /** 查询租约超时的 Java 运行时 running 会话 ID 与沙箱 ID，用于故障恢复时远程销毁孤儿沙箱。 */
+    List<ExpiredSessionProjection> findExpiredRunningSessions(
+            @Param("leaseSeconds") int leaseSeconds);
+
+    /** 将租约超时的 Java 运行时 running 会话批量标记为失败并清空 sandbox_id。 */
     int failExpiredSessions(@Param("leaseSeconds") int leaseSeconds);
 
     /** 查询当前操作员最近 100 条会话摘要（含最新一笔 run 的 model_name）。 */

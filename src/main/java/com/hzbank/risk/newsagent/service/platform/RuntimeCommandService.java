@@ -28,6 +28,7 @@ import com.hzbank.risk.newsagent.runtime.RuntimeModels.RuntimeCheckpoint;
 import com.hzbank.risk.newsagent.runtime.RuntimeModels.SkillPackage;
 import com.hzbank.risk.newsagent.runtime.RuntimeStateCodec;
 import com.hzbank.risk.newsagent.runtime.SessionExecutionCoordinator;
+import com.hzbank.risk.newsagent.service.sandbox.opensandbox.OpenSandboxLifecycleManager;
 import com.hzbank.risk.newsagent.workflow.platform.WorkflowGuard;
 import com.hzbank.risk.newsagent.workflow.platform.WorkflowManifestValidator;
 import com.hzbank.risk.newsagent.workflow.platform.WorkflowState;
@@ -79,6 +80,8 @@ public class RuntimeCommandService {
     private final ChatRepository chatRepository;
 
     private final RunArchiveService runArchiveService;
+
+    private final OpenSandboxLifecycleManager openSandboxLifecycleManager;
 
     /**
      * 创建智能体会话与首个检查点，并触发异步执行。
@@ -283,18 +286,20 @@ public class RuntimeCommandService {
         if (RecordStatus.STOPPED.equals(session.status())) {
             throw conflictException(ErrorMessages.SESSION_IS_ALREADY_TERMINATED);
         }
-        // 立即中断执行线程（若存在）；DB 状态由下方事务统一更新
+        // 立即中断执行线程（若存在）；DB 状态由下方事务统一更新并返回停止前绑定的 sandboxId
         boolean interrupted = executionCoordinator.stop(sessionId);
-        LOGGER.info("[STOP] sessionId={} 线程中断结果: {}", sessionId, interrupted ? "已中断活跃线程" : "无活跃执行（waiting_human或已结束）");
-        journalService.stopSession(sessionId);
-        LOGGER.info("[STOP] sessionId={} DB 状态更新完成（run→failed, interaction→cancelled, session→stopped）", sessionId);
-        // 事务提交后触发 NAS 归档（路径B：waiting_human/无活跃线程被停止）。
-        // operNo 取自 LockedSession；conversationId 取内存映射（可能 null，archive 内兜底 default）。
-        // 若该会话有活跃执行，interrupt 路径也会在 runCheckpointExecution() finally 触发，RunArchiveService 进程内幂等去重。
+        LOGGER.info("[STOP] sessionId={} 线程中断结果: {}", sessionId, interrupted ? "已中断活跃线程" : "无活跃执行（waiting_human/其他副本/已结束）");
+        final String previousSandboxId = journalService.stopSession(sessionId);
+        LOGGER.info(
+                "[STOP] sessionId={} DB 状态更新完成（run→failed, interaction→cancelled, session→stopped, previousSandboxId={}）",
+                sessionId,
+                previousSandboxId);
+        // 事务提交后再销毁 OpenSandbox 容器并触发 NAS 归档，确保 DB stopped 状态先于容器终止对其他副本可见。
         final String operNo = session.operNo();
         final String conv = executionCoordinator.findBoundConversationId(sessionId);
         runAfterTransactionCommit(
                 () -> {
+                    openSandboxLifecycleManager.killSandboxQuietly(previousSandboxId);
                     try {
                         runArchiveService.archive(sessionId, operNo, conv);
                     } catch (RuntimeException e) {

@@ -314,6 +314,24 @@ public class SupervisorTaskRepository {
         return updated > 0;
     }
 
+    /**
+     * 原子回滚已提升但本副本线程池满载/启动失败的任务（running -> queued），
+     * 释放槽位以便其他空闲副本接手执行。
+     */
+    public boolean revertRunningToQueued(String sessionId) {
+        LocalDateTime now = LocalDateTime.now();
+        int updated =
+                sessionMapper.update(
+                        null,
+                        new LambdaUpdateWrapper<JngAgentSessionEntity>()
+                                .set(JngAgentSessionEntity::getStatus, RecordStatus.QUEUED)
+                                .set(JngAgentSessionEntity::getStartedAt, null)
+                                .set(JngAgentSessionEntity::getUpdatedAt, now)
+                                .eq(JngAgentSessionEntity::getId, sessionId)
+                                .eq(JngAgentSessionEntity::getStatus, RecordStatus.RUNNING));
+        return updated > 0;
+    }
+
     /** 原子取消排队中的任务（queued -> cancelled）。 */
     public boolean cancelQueuedSession(String sessionId) {
         LocalDateTime now = LocalDateTime.now();
@@ -380,6 +398,19 @@ public class SupervisorTaskRepository {
                 new LambdaQueryWrapper<JngTaskArtifactEntity>()
                         .eq(JngTaskArtifactEntity::getConversationId, conversationId)
                         .orderByAsc(JngTaskArtifactEntity::getCreatedAt));
+    }
+
+    /** 判断指定子任务是否已存在某类受控归档产物（用于跨副本幂等归档去重）。 */
+    public boolean hasArchivedArtifact(String taskSessionId, String artifactType) {
+        if (taskSessionId == null || taskSessionId.isBlank() || artifactType == null || artifactType.isBlank()) {
+            return false;
+        }
+        Long count =
+                artifactMapper.selectCount(
+                        new LambdaQueryWrapper<JngTaskArtifactEntity>()
+                                .eq(JngTaskArtifactEntity::getTaskSessionId, taskSessionId)
+                                .eq(JngTaskArtifactEntity::getArtifactType, artifactType));
+        return count != null && count > 0;
     }
 
     /** 查询指定子任务下的全部归档产物。 */

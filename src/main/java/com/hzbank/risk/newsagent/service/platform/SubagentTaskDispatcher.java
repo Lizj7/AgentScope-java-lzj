@@ -12,6 +12,7 @@ import com.hzbank.risk.newsagent.entity.platform.JngAgentRunEntity;
 import com.hzbank.risk.newsagent.entity.platform.JngAgentSessionEntity;
 import com.hzbank.risk.newsagent.entity.platform.JngTaskArtifactEntity;
 import com.hzbank.risk.newsagent.mapper.platform.JngAgentRunMapper;
+import com.hzbank.risk.newsagent.mapper.platform.JngRuntimeLockMapper;
 import com.hzbank.risk.newsagent.repository.platform.RuntimeConfigurationRepository;
 import com.hzbank.risk.newsagent.repository.platform.SessionCommandRepository;
 import com.hzbank.risk.newsagent.repository.platform.SessionCommandRepository.CreatedSession;
@@ -22,6 +23,7 @@ import com.hzbank.risk.newsagent.runtime.RuntimeModels.RuntimeCheckpoint;
 import com.hzbank.risk.newsagent.runtime.RuntimeModels.SkillPackage;
 import com.hzbank.risk.newsagent.runtime.RuntimeStateCodec;
 import com.hzbank.risk.newsagent.runtime.SessionExecutionCoordinator;
+import com.hzbank.risk.newsagent.service.sandbox.opensandbox.OpenSandboxLifecycleManager;
 import com.hzbank.risk.newsagent.workflow.platform.WorkflowManifestValidator;
 import com.hzbank.risk.newsagent.workflow.platform.WorkflowState;
 import lombok.RequiredArgsConstructor;
@@ -35,10 +37,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -62,6 +66,7 @@ public class SubagentTaskDispatcher {
 
     private static final int DEFAULT_PRIORITY = 0;
     private static final int HUMAN_RESUME_PRIORITY = 10;
+    private static final String LOCK_KEY_SUBAGENT_DISPATCH = "subagent_dispatch";
 
     private final SupervisorProperties supervisorProperties;
     private final SupervisorTaskRepository supervisorTaskRepository;
@@ -74,6 +79,8 @@ public class SubagentTaskDispatcher {
     private final WorkflowManifestValidator workflowValidator;
     private final RuntimeStateCodec stateCodec;
     private final JngAgentRunMapper agentRunMapper;
+    private final JngRuntimeLockMapper runtimeLockMapper;
+    private final OpenSandboxLifecycleManager openSandboxLifecycleManager;
     private final TransactionTemplate transactions;
     private final ApplicationEventPublisher eventPublisher;
 
@@ -83,8 +90,8 @@ public class SubagentTaskDispatcher {
     @Value("${nas.readWirte}")
     private String workspaceRoot;
 
-    /** 进程内并发互斥锁，配合数据库原子条件更新保证三级配额校验准确。 */
-    private final Object dispatchLock = new Object();
+    /** 当前副本实例标识（优先取 K8s Pod HOSTNAME），用于记录分布式锁持有者。 */
+    private final String instanceId = resolveInstanceId();
 
     /**
      * 派发一个子智能体任务（幂等落库为 queued，并立即尝试按三级并发配额调度执行）。
@@ -232,14 +239,17 @@ public class SubagentTaskDispatcher {
                 return new CancelResult(sessionId, RecordStatus.CANCELLED, true, "已从排队队列取消");
             }
         }
-        // running 或 waiting_human：先中断活跃线程再更新 DB 终态
+        // running 或 waiting_human：先尝试本副本中断，再在事务内提交 DB 终态，提交后立即跨副本销毁沙箱容器
         boolean interrupted = executionCoordinator.stop(sessionId);
-        journalService.stopSession(sessionId);
+        String previousSandboxId = journalService.stopSession(sessionId);
+        boolean sandboxKilled = openSandboxLifecycleManager.killSandboxQuietly(previousSandboxId);
         eventPublisher.publishEvent(new SubagentSlotReleasedEvent(sessionId, RecordStatus.STOPPED));
         log.info(
-                "[DISPATCHER] 已停止子任务 sessionId={} interrupted={} reason={}",
+                "[DISPATCHER] 已停止子任务 sessionId={} interrupted={} sandboxId={} sandboxKilled={} reason={}",
                 sessionId,
                 interrupted,
+                previousSandboxId,
+                sandboxKilled,
                 reason);
         return new CancelResult(sessionId, RecordStatus.STOPPED, true, "已停止运行中的子任务并释放槽位");
     }
@@ -271,53 +281,115 @@ public class SubagentTaskDispatcher {
     }
 
     /**
-     * 按三级并发配额（全局 → 单操作员 → 单对话）批量提升可执行的 {@code queued} 任务至 {@code running} 并投递执行器。
+     * 按三级并发配额（全局 → 单操作员 → 单对话）基于 TiDB 分布式行锁批量提升可执行的 {@code queued}
+     * 任务至 {@code running}，随后在锁外投递执行器；若本副本线程池满载则退回 {@code queued} 交由其他副本执行。
      */
     public int tryDispatchPending() {
-        synchronized (dispatchLock) {
-            SupervisorProperties.Concurrency limits = supervisorProperties.getConcurrency();
-            long globalRunning = supervisorTaskRepository.countGlobalRunning();
-            if (globalRunning >= limits.getGlobalMax()) {
-                return 0;
-            }
-            List<JngAgentSessionEntity> candidates = supervisorTaskRepository.listQueuedSessions(32);
-            if (candidates.isEmpty()) {
-                return 0;
-            }
-            int dispatched = 0;
-            for (JngAgentSessionEntity candidate : candidates) {
-                if (globalRunning >= limits.getGlobalMax()) {
-                    break;
-                }
-                if (candidate.getOperNo() != null
-                        && !candidate.getOperNo().isBlank()
-                        && supervisorTaskRepository.countOperatorRunning(candidate.getOperNo())
-                                >= limits.getPerOperator()) {
-                    continue;
-                }
-                if (candidate.getConversationId() != null
-                        && !candidate.getConversationId().isBlank()
-                        && supervisorTaskRepository.countConversationRunning(candidate.getConversationId())
-                                >= limits.getPerConversation()) {
-                    continue;
-                }
-                if (!supervisorTaskRepository.promoteQueuedToRunning(candidate.getId())) {
-                    continue;
-                }
-                try {
-                    launchPromotedSession(candidate.getId(), candidate.getConversationId());
-                    globalRunning++;
-                    dispatched++;
-                } catch (RuntimeException e) {
-                    log.error("[DISPATCHER] 启动已提升子任务失败 sessionId={}", candidate.getId(), e);
-                }
-            }
-            return dispatched;
+        List<PromotedCandidate> promoted = promoteEligibleCandidatesUnderDbLock();
+        if (promoted.isEmpty()) {
+            return 0;
         }
+        int dispatched = 0;
+        for (PromotedCandidate candidate : promoted) {
+            try {
+                boolean accepted =
+                        launchPromotedSession(candidate.sessionId(), candidate.conversationId());
+                if (accepted) {
+                    dispatched++;
+                }
+            } catch (RuntimeException e) {
+                log.error(
+                        "[DISPATCHER] 启动已提升子任务失败，回滚至 queued 等待其他副本接手 sessionId={}",
+                        candidate.sessionId(),
+                        e);
+                try {
+                    supervisorTaskRepository.revertRunningToQueued(candidate.sessionId());
+                } catch (RuntimeException revertEx) {
+                    log.warn(
+                            "[DISPATCHER] 回滚子任务至 queued 失败 sessionId={}",
+                            candidate.sessionId(),
+                            revertEx);
+                }
+            }
+        }
+        return dispatched;
     }
 
-    /** 将已从 queued 提升为 running 的会话构建检查点并投递给执行协调器。 */
-    private void launchPromotedSession(String sessionId, String conversationId) {
+    /** 在 TiDB 短事务行锁内完成三级配额校验与 queued -> running 原子提升，事务提交后立即释放行锁。 */
+    private List<PromotedCandidate> promoteEligibleCandidatesUnderDbLock() {
+        List<PromotedCandidate> result =
+                transactions.execute(
+                        status -> {
+                            acquireDispatchLock();
+                            SupervisorProperties.Concurrency limits =
+                                    supervisorProperties.getConcurrency();
+                            long globalRunning = supervisorTaskRepository.countGlobalRunning();
+                            if (globalRunning >= limits.getGlobalMax()) {
+                                return List.of();
+                            }
+                            List<JngAgentSessionEntity> candidates =
+                                    supervisorTaskRepository.listQueuedSessions(32);
+                            if (candidates.isEmpty()) {
+                                return List.of();
+                            }
+                            Map<String, Long> operatorRunningCache = new HashMap<>();
+                            Map<String, Long> conversationRunningCache = new HashMap<>();
+                            List<PromotedCandidate> promoted = new ArrayList<>();
+                            for (JngAgentSessionEntity candidate : candidates) {
+                                if (globalRunning >= limits.getGlobalMax()) {
+                                    break;
+                                }
+                                String operNo = candidate.getOperNo();
+                                if (operNo != null && !operNo.isBlank()) {
+                                    long opRunning =
+                                            operatorRunningCache.computeIfAbsent(
+                                                    operNo,
+                                                    supervisorTaskRepository::countOperatorRunning);
+                                    if (opRunning >= limits.getPerOperator()) {
+                                        continue;
+                                    }
+                                }
+                                String convId = candidate.getConversationId();
+                                if (convId != null && !convId.isBlank()) {
+                                    long convRunning =
+                                            conversationRunningCache.computeIfAbsent(
+                                                    convId,
+                                                    supervisorTaskRepository
+                                                            ::countConversationRunning);
+                                    if (convRunning >= limits.getPerConversation()) {
+                                        continue;
+                                    }
+                                }
+                                if (!supervisorTaskRepository.promoteQueuedToRunning(
+                                        candidate.getId())) {
+                                    continue;
+                                }
+                                promoted.add(new PromotedCandidate(candidate.getId(), convId));
+                                globalRunning++;
+                                if (operNo != null && !operNo.isBlank()) {
+                                    operatorRunningCache.merge(operNo, 1L, Long::sum);
+                                }
+                                if (convId != null && !convId.isBlank()) {
+                                    conversationRunningCache.merge(convId, 1L, Long::sum);
+                                }
+                            }
+                            return promoted;
+                        });
+        return result == null ? List.of() : result;
+    }
+
+    /** 获取 TiDB 全局调度行锁（优先直接 FOR UPDATE，缺失哨兵行时自动幂等初始化）。 */
+    private void acquireDispatchLock() {
+        String locked = runtimeLockMapper.lockByKey(LOCK_KEY_SUBAGENT_DISPATCH);
+        if (locked == null) {
+            runtimeLockMapper.ensureLockRow(LOCK_KEY_SUBAGENT_DISPATCH, instanceId);
+            runtimeLockMapper.lockByKey(LOCK_KEY_SUBAGENT_DISPATCH);
+        }
+        runtimeLockMapper.touchOwner(LOCK_KEY_SUBAGENT_DISPATCH, instanceId);
+    }
+
+    /** 将已从 queued 提升为 running 的会话构建检查点并投递给执行协调器（本地队列满载时退回 queued）。 */
+    private boolean launchPromotedSession(String sessionId, String conversationId) {
         RuntimeCheckpoint checkpoint =
                 transactions.execute(
                         status -> {
@@ -342,8 +414,24 @@ public class SubagentTaskDispatcher {
         if (conversationId != null && !conversationId.isBlank()) {
             executionCoordinator.bindConversation(sessionId, conversationId);
         }
-        executionCoordinator.submitCheckpointAsync(checkpoint);
+        return executionCoordinator.submitCheckpointAsync(checkpoint, true);
     }
+
+    /** 解析当前副本实例标识（优先 K8s Pod HOSTNAME，回退本机主机名与进程号）。 */
+    private static String resolveInstanceId() {
+        String host = System.getenv("HOSTNAME");
+        if (host != null && !host.isBlank()) {
+            return host.trim();
+        }
+        try {
+            return InetAddress.getLocalHost().getHostName() + "-" + ProcessHandle.current().pid();
+        } catch (Exception e) {
+            return "node-" + ProcessHandle.current().pid();
+        }
+    }
+
+    /** 锁内提升成功的候选任务摘要。 */
+    private record PromotedCandidate(String sessionId, String conversationId) {}
 
     /** 校验引用产物归属当前操作员与对话后，将其受控拷贝至新任务的 input/ 目录。 */
     private void stageReferenceArtifacts(

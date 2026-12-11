@@ -27,6 +27,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -70,6 +71,7 @@ public class RunArchiveService {
     private final TitleGenerateService titleGenerateService;
     private final PatrolReportPdfService patrolReportPdfService;
     private final SupervisorTaskRepository supervisorTaskRepository;
+    private final TransactionTemplate transactions;
 
     /** NAS 工作区根目录，复用 nas.readWirte（如 data/nas-data/workspaces）。 */
     @Value("${nas.readWirte}")
@@ -105,11 +107,18 @@ public class RunArchiveService {
             log.debug("[NAS-ARCHIVE] session {} already archived in this JVM, skip", sessionId);
             return;
         }
+        // 跨副本快路径去重：若其他副本已完成 ANALYSIS 归档则直接跳过，避免重复触发 LLM 短标题生成与 PDF 渲染
+        if (supervisorTaskRepository != null
+                && supervisorTaskRepository.hasArchivedArtifact(sessionId, "ANALYSIS")) {
+            log.info("[NAS-ARCHIVE] session {} already archived by another replica, skip", sessionId);
+            return;
+        }
         if (conversationId == null || conversationId.isBlank()) {
             conversationId = lookupConversationId(sessionId);
         }
+        final String resolvedConversationId = conversationId;
         try {
-            // 1. 聚合查询会话、阶段产物与最新事件
+            // 1. 聚合查询会话、阶段产物与最新事件（锁外只读，避免拉长数据库锁持有时间）
             List<AgentSessionSummaryProjection> sessions = sessionMapper.findSummaryById(sessionId, null);
             AgentSessionSummaryProjection sessionSummary = sessions.isEmpty() ? null : sessions.get(0);
             List<JngAgentStageResultEntity> stages =
@@ -120,45 +129,45 @@ public class RunArchiveService {
             List<JngAgentRunEventEntity> events =
                     runEventMapper.loadLatestRunEventsBySessionId(sessionId);
 
-            // 2. 统一压缩生成干净短文件名（≤ 16 字，无标点/非法字符）
+            // 2. 锁外完成 LLM 短标题生成与 Markdown 渲染
             String compactBaseName = resolveCompactBaseName(sessionId, sessionSummary);
             String artifactId = IdGenerator.artifactId();
-
-            // 3. 渲染并落盘分析过程 Markdown（工作区 output/ + 受控归档 archives/artifacts/）
-            String processMarkdown = renderProcessArchive(sessionId, operNo, conversationId, sessionSummary, stages, events);
+            String processMarkdown =
+                    renderProcessArchive(
+                            sessionId, operNo, resolvedConversationId, sessionSummary, stages, events);
             String mdFileName = compactBaseName + "_分析过程.md";
-            Path wsMdPath = resolveWorkspaceOutputPath(sessionId, operNo, conversationId, mdFileName);
-            Path archiveMdPath = resolveArchiveArtifactPath(sessionId, operNo, conversationId, artifactId, mdFileName);
-            nasTextWriter.writeAtomic(wsMdPath, processMarkdown);
-            nasTextWriter.writeAtomic(archiveMdPath, processMarkdown);
+            Path wsMdPath = resolveWorkspaceOutputPath(sessionId, operNo, resolvedConversationId, mdFileName);
+            Path archiveMdPath =
+                    resolveArchiveArtifactPath(sessionId, operNo, resolvedConversationId, artifactId, mdFileName);
             byte[] mdBytes = processMarkdown.getBytes(StandardCharsets.UTF_8);
-            persistFileAsset(
-                    sessionId,
-                    conversationId,
-                    "ANALYSIS",
-                    mdFileName,
-                    "text/markdown",
-                    mdBytes.length,
-                    archiveMdPath.toString());
-            registerTaskArtifact(
-                    artifactId,
-                    operNo,
-                    conversationId,
-                    sessionId,
-                    sessionSummary == null ? null : sessionSummary.getCurrentStage(),
-                    "ANALYSIS",
-                    mdFileName,
-                    "text/markdown",
-                    archiveMdPath,
-                    mdBytes,
-                    extractBriefSummary(stages, sessionSummary));
+
+            // 3. 在会话行锁保护下二次确认未归档，防止双副本并发停止 + 终态写重 NAS 文件与产物索引
+            boolean claimedAndPersisted =
+                    persistAnalysisArchiveIdempotently(
+                            sessionId,
+                            operNo,
+                            resolvedConversationId,
+                            artifactId,
+                            sessionSummary,
+                            stages,
+                            processMarkdown,
+                            mdFileName,
+                            wsMdPath,
+                            archiveMdPath,
+                            mdBytes);
+            if (!claimedAndPersisted) {
+                log.info(
+                        "[NAS-ARCHIVE] session {} archived concurrently by another replica, skip duplicate write",
+                        sessionId);
+                return;
+            }
             log.info("[NAS-ARCHIVE] session {} process archived to {} (ws={})", sessionId, archiveMdPath, wsMdPath);
 
             // 4. 生成并归档排查报告 PDF（含分析总结 + 排查客户名单）
             archiveReportPdfIfApplicable(
                     sessionId,
                     operNo,
-                    conversationId,
+                    resolvedConversationId,
                     artifactId,
                     compactBaseName,
                     sessionSummary,
@@ -168,9 +177,107 @@ public class RunArchiveService {
                     "[NAS-ARCHIVE] failed for session {} operNo={} conv={}",
                     sessionId,
                     operNo,
-                    conversationId,
+                    resolvedConversationId,
                     e);
         }
+    }
+
+    /**
+     * 在 {@code jng_agent_session} 行锁内二次确认尚无 ANALYSIS 归档后，写入 NAS 文件并登记资产与产物索引。
+     *
+     * @return true 表示本副本成功落盘并登记；false 表示并发场景下已被其他副本先行归档
+     */
+    private boolean persistAnalysisArchiveIdempotently(
+            String sessionId,
+            String operNo,
+            String conversationId,
+            String artifactId,
+            AgentSessionSummaryProjection sessionSummary,
+            List<JngAgentStageResultEntity> stages,
+            String processMarkdown,
+            String mdFileName,
+            Path wsMdPath,
+            Path archiveMdPath,
+            byte[] mdBytes) {
+        if (transactions == null) {
+            writeAndRegisterAnalysisArchive(
+                    sessionId,
+                    operNo,
+                    conversationId,
+                    artifactId,
+                    sessionSummary,
+                    stages,
+                    processMarkdown,
+                    mdFileName,
+                    wsMdPath,
+                    archiveMdPath,
+                    mdBytes);
+            return true;
+        }
+        Boolean persisted =
+                transactions.execute(
+                        status -> {
+                            sessionMapper.lockSessionId(sessionId);
+                            if (supervisorTaskRepository != null
+                                    && supervisorTaskRepository.hasArchivedArtifact(sessionId, "ANALYSIS")) {
+                                return false;
+                            }
+                            writeAndRegisterAnalysisArchive(
+                                    sessionId,
+                                    operNo,
+                                    conversationId,
+                                    artifactId,
+                                    sessionSummary,
+                                    stages,
+                                    processMarkdown,
+                                    mdFileName,
+                                    wsMdPath,
+                                    archiveMdPath,
+                                    mdBytes);
+                            return true;
+                        });
+        return Boolean.TRUE.equals(persisted);
+    }
+
+    /** 写入分析过程 Markdown 到 NAS 工作区/受控归档目录并登记 jng_file_asset 与 jng_task_artifact。 */
+    private void writeAndRegisterAnalysisArchive(
+            String sessionId,
+            String operNo,
+            String conversationId,
+            String artifactId,
+            AgentSessionSummaryProjection sessionSummary,
+            List<JngAgentStageResultEntity> stages,
+            String processMarkdown,
+            String mdFileName,
+            Path wsMdPath,
+            Path archiveMdPath,
+            byte[] mdBytes) {
+        try {
+            nasTextWriter.writeAtomic(wsMdPath, processMarkdown);
+            nasTextWriter.writeAtomic(archiveMdPath, processMarkdown);
+        } catch (Exception e) {
+            throw new IllegalStateException("写入分析过程 Markdown 归档失败: " + sessionId, e);
+        }
+        persistFileAsset(
+                sessionId,
+                conversationId,
+                "ANALYSIS",
+                mdFileName,
+                "text/markdown",
+                mdBytes.length,
+                archiveMdPath.toString());
+        registerTaskArtifact(
+                artifactId,
+                operNo,
+                conversationId,
+                sessionId,
+                sessionSummary == null ? null : sessionSummary.getCurrentStage(),
+                "ANALYSIS",
+                mdFileName,
+                "text/markdown",
+                archiveMdPath,
+                mdBytes,
+                extractBriefSummary(stages, sessionSummary));
     }
 
     /**

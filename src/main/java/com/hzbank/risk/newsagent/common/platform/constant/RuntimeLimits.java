@@ -36,8 +36,8 @@ public final class RuntimeLimits {
     /** default queue capacity。 */
     public static final int DEFAULT_QUEUE_CAPACITY = 32;
 
-    /** default lease seconds。 */
-    public static final int DEFAULT_LEASE_SECONDS = 900;
+    /** default lease seconds（保守策略：5 分钟未续租判定为僵尸任务）。 */
+    public static final int DEFAULT_LEASE_SECONDS = 300;
 
     /** heartbeat shutdown seconds。 */
     public static final int HEARTBEAT_SHUTDOWN_SECONDS = 10;
@@ -45,8 +45,8 @@ public final class RuntimeLimits {
     /** millis per second。 */
     public static final int MILLIS_PER_SECOND = 1000;
 
-    /** max heartbeat interval seconds。 */
-    public static final int MAX_HEARTBEAT_INTERVAL_SECONDS = 30;
+    /** max heartbeat interval seconds（每 10 秒心跳续租并感知跨副本停止）。 */
+    public static final int MAX_HEARTBEAT_INTERVAL_SECONDS = 10;
 
     /** heartbeat lease divisor。 */
     public static final int HEARTBEAT_LEASE_DIVISOR = 3;

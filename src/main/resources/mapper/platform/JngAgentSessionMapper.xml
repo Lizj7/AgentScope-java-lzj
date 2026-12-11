@@ -24,6 +24,12 @@
         <result column="workflow_state_json" property="workflowStateJson"/>
         <result column="binding_snapshot_json" property="bindingSnapshotJson"/>
         <result column="oper_no" property="operNo"/>
+        <result column="sandbox_id" property="sandboxId"/>
+    </resultMap>
+
+    <resultMap id="expiredSessionResult" type="com.hzbank.risk.newsagent.mapper.platform.projection.ExpiredSessionProjection" autoMapping="false">
+        <result column="id" property="id"/>
+        <result column="sandbox_id" property="sandboxId"/>
     </resultMap>
 
     <resultMap id="sessionSummaryResult" type="com.hzbank.risk.newsagent.mapper.platform.projection.AgentSessionSummaryProjection" autoMapping="false">
@@ -63,16 +69,24 @@
 
     <select id="lockSessionById" resultMap="lockSessionResult">
         SELECT id, agent_id, status, current_stage, input_text, state_json,
-               workflow_spec_json, workflow_state_json, binding_snapshot_json, oper_no
+               workflow_spec_json, workflow_state_json, binding_snapshot_json, oper_no, sandbox_id
         FROM jng_agent_session
         WHERE id = #{id}
         FOR UPDATE
     </select>
 
+    <select id="findExpiredRunningSessions" resultMap="expiredSessionResult">
+        SELECT id, sandbox_id
+        FROM jng_agent_session
+        WHERE status = 'running'
+          AND JSON_UNQUOTE(JSON_EXTRACT(state_json, '$.runtime')) = 'agentscope-java'
+          AND updated_at &lt; TIMESTAMPADD(SECOND, -#{leaseSeconds}, CURRENT_TIMESTAMP)
+    </select>
+
     <update id="failExpiredSessions">
         UPDATE jng_agent_session
         SET status = 'failed', finished_at = CURRENT_TIMESTAMP,
-            updated_at = CURRENT_TIMESTAMP
+            updated_at = CURRENT_TIMESTAMP, sandbox_id = NULL
         WHERE status = 'running'
           AND JSON_UNQUOTE(JSON_EXTRACT(state_json, '$.runtime')) = 'agentscope-java'
           AND updated_at &lt; TIMESTAMPADD(SECOND, -#{leaseSeconds}, CURRENT_TIMESTAMP)

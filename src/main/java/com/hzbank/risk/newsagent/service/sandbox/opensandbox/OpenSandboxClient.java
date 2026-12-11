@@ -95,6 +95,8 @@ public class OpenSandboxClient implements SandboxClient<OpenSandboxClientOptions
             }
             state.setTimeoutSeconds(options.getTimeoutSeconds());
             state.setMetadata(options.getMetadata());
+            state.setOnSandboxCreated(options.getOnSandboxCreated());
+            state.setOnSandboxDestroyed(options.getOnSandboxDestroyed());
         }
 
         if (snapshotSpec != null) {

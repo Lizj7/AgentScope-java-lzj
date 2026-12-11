@@ -90,23 +90,24 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         if (current == null) {
             return;
         }
+        String currentSandboxId = sandboxState.getSandboxId();
         try {
             if (sandboxState.isSandboxOwned()) {
                 // 本适配层创建的沙箱：直接销毁释放容器与宿主机算力。
                 current.kill();
-                log.info("[sandbox-opensandbox] Sandbox killed: {}", sandboxState.getSandboxId());
+                log.info("[sandbox-opensandbox] Sandbox killed: {}", currentSandboxId);
             } else {
                 // 外部注入的沙箱：仅暂停，保留给调用方复用。
                 current.pause();
                 log.info(
                         "[sandbox-opensandbox] Sandbox paused (externally owned): {}",
-                        sandboxState.getSandboxId());
+                        currentSandboxId);
             }
         } catch (Exception e) {
             // 释放失败不应阻断关闭流程，记日志后继续释放句柄。
             log.warn(
                     "[sandbox-opensandbox] Failed to release sandbox {}: {}",
-                    sandboxState.getSandboxId(),
+                    currentSandboxId,
                     e.getMessage());
         } finally {
             try {
@@ -115,6 +116,9 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
                 log.warn("[sandbox-opensandbox] Failed to close handle: {}", e.getMessage());
             }
             this.handle = null;
+            if (sandboxState.isSandboxOwned()) {
+                notifySandboxDestroyed(currentSandboxId);
+            }
         }
     }
 
@@ -131,6 +135,7 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
             try {
                 this.handle = connect(existingId);
                 log.debug("[sandbox-opensandbox] Reattached to sandbox: {}", existingId);
+                notifySandboxCreated(existingId);
                 return;
             } catch (Exception e) {
                 log.warn(
@@ -146,12 +151,43 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         Sandbox created = createSandbox();
         this.handle = created;
         sandboxState.setSandboxId(created.getId());
+        notifySandboxCreated(created.getId());
         log.info(
                 "[sandbox-opensandbox] Created sandbox: id={}, image={}, workspaceRoot={}, volumesCount={}",
                 created.getId(),
                 sandboxState.getImage(),
                 sandboxState.getWorkspaceRoot(),
                 sandboxState.getVolumes() == null ? 0 : sandboxState.getVolumes().size());
+    }
+
+    /** 安全触发沙箱创建/重连成功回调，异常仅记告警不阻断沙箱启动。 */
+    private void notifySandboxCreated(String sandboxId) {
+        if (sandboxId == null || sandboxId.isBlank() || sandboxState.getOnSandboxCreated() == null) {
+            return;
+        }
+        try {
+            sandboxState.getOnSandboxCreated().accept(sandboxId);
+        } catch (RuntimeException e) {
+            log.warn(
+                    "[sandbox-opensandbox] onSandboxCreated callback failed for sandbox {}: {}",
+                    sandboxId,
+                    e.getMessage());
+        }
+    }
+
+    /** 安全触发沙箱销毁回调，异常仅记告警不阻断关闭流程。 */
+    private void notifySandboxDestroyed(String sandboxId) {
+        if (sandboxState.getOnSandboxDestroyed() == null) {
+            return;
+        }
+        try {
+            sandboxState.getOnSandboxDestroyed().accept(sandboxId);
+        } catch (RuntimeException e) {
+            log.warn(
+                    "[sandbox-opensandbox] onSandboxDestroyed callback failed for sandbox {}: {}",
+                    sandboxId,
+                    e.getMessage());
+        }
     }
 
     /** 按沙箱 id 重连既有沙箱。 */

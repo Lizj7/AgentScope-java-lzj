@@ -109,24 +109,46 @@ public class SessionExecutionCoordinator {
      * 认领运行租约并向异步执行器投递检查点任务；重复认领或槽位冲突时安全退回。
      */
     public void submitCheckpointAsync(RuntimeCheckpoint checkpoint) {
+        submitCheckpointAsync(checkpoint, false);
+    }
+
+    /**
+     * 【异步执行 | 线程池: agentRuntimeExecutor】
+     * 认领运行租约并向异步执行器投递检查点任务。
+     *
+     * @param checkpoint      待执行检查点
+     * @param requeueOnReject 本地线程池拒绝时是否退回 {@code queued}（多副本调度场景为 true，直连场景为 false）
+     * @return true 表示已成功投递至本地执行器；false 表示未认领或已安全退回队列
+     */
+    public boolean submitCheckpointAsync(RuntimeCheckpoint checkpoint, boolean requeueOnReject) {
         if (!journalService.claimExecution(checkpoint)) {
             LOGGER.warn(
                     "Ignoring an execution that was already claimed for session {} and run {}",
                     checkpoint.sessionId(),
                     checkpoint.runId());
-            return;
+            return false;
         }
         // 预注册执行槽位：submit 阶段即占位（agent=null），消除 submit→execute 之间的竞态窗口
         ActiveExecution placeholder = new ActiveExecution(null);
         ActiveExecution existing = activeExecutions.putIfAbsent(checkpoint.sessionId(), placeholder);
         if (existing != null) {
             journalService.fail(checkpoint, "Another execution is already active for this session");
-            return;
+            return false;
         }
         try {
             executor.execute(() -> runCheckpointExecution(checkpoint));
+            return true;
         } catch (RuntimeException exception) {
             activeExecutions.remove(checkpoint.sessionId());
+            if (requeueOnReject) {
+                LOGGER.warn(
+                        "Local runtime executor rejected session {} run {}, requeuing for another replica",
+                        checkpoint.sessionId(),
+                        checkpoint.runId(),
+                        exception);
+                journalService.requeueClaimedExecution(checkpoint);
+                return false;
+            }
             journalService.fail(checkpoint, "Agent runtime queue is full");
             throw exception;
         }
@@ -240,15 +262,17 @@ public class SessionExecutionCoordinator {
 
     /**
      * 【定时异步回调 | 调度器: agentRuntimeHeartbeatScheduler】
-     * 定时续期当前运行记录的租约时间，防止长耗时任务被误判为过期失败。
+     * 定时续期当前运行记录的租约时间，防止长耗时任务被误判为过期失败；
+     * 若续租返回 false（说明已被其他副本停止或僵尸回收），立即触发本副本 {@code agent.interrupt()}。
      */
     private void renewExecutionLease(RuntimeCheckpoint checkpoint) {
         try {
             if (!journalService.heartbeat(checkpoint)) {
                 LOGGER.warn(
-                        "Runtime lease is no longer current for session {} and run {}",
+                        "Runtime lease is no longer current for session {} and run {}, triggering local interrupt",
                         checkpoint.sessionId(),
                         checkpoint.runId());
+                stop(checkpoint.sessionId());
             }
         } catch (RuntimeException exception) {
             LOGGER.warn(

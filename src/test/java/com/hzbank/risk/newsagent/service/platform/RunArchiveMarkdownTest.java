@@ -22,7 +22,7 @@ class RunArchiveMarkdownTest {
     void rendersProcessArchiveAsStructuredMarkdown() {
         RunArchiveService service =
                 new RunArchiveService(
-                        null, null, null, null, null, null, null, null, new ObjectMapper(), null, null, null);
+                        null, null, null, null, null, null, null, null, new ObjectMapper(), null, null, null, null);
 
         AgentSessionSummaryProjection summary = new AgentSessionSummaryProjection();
         summary.setAgentId("agent-1");
