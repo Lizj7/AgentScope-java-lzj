@@ -76,10 +76,10 @@ public class OpenSandboxClientOptions extends SandboxClientOptions {
         return "opensandbox";
     }
 
-    /** 创建由 OpenSandbox 支撑的沙箱客户端。 */
+    /** 创建由 OpenSandbox 支撑的沙箱客户端，并绑定当前运行时配置项以便恢复状态时回填凭据与回调。 */
     @Override
     public SandboxClient<OpenSandboxClientOptions> createClient() {
-        return new OpenSandboxClient();
+        return new OpenSandboxClient(this);
     }
 
 }

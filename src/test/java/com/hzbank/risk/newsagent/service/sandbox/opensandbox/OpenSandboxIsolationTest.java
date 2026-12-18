@@ -156,6 +156,48 @@ class OpenSandboxIsolationTest {
     }
 
     @Test
+    void resumeRebindsApiKeyAndLifecycleCallbacksFromRuntimeOptionsWithoutPersistingSecrets() {
+        OpenSandboxClientOptions options = new OpenSandboxClientOptions();
+        options.setDomain("http://127.0.0.1:8099");
+        options.setProtocol("http");
+        options.setImage("opensandbox/code-interpreter:v1.0.2");
+        options.setApiKey("runtime-only-sandbox-key");
+        options.setWorkspaceRoot("/workspace");
+        options.setOnSandboxCreated(id -> {});
+        options.setOnSandboxDestroyed(id -> {});
+        options.setOnSandboxReady(sandbox -> {});
+
+        OpenSandboxClient client =
+                assertInstanceOf(OpenSandboxClient.class, options.createClient());
+        OpenSandboxSandbox created =
+                (OpenSandboxSandbox) client.create(new WorkspaceSpec(), null, options);
+        OpenSandboxState initialState = created.getSandboxState();
+        initialState.setSandboxId("sbx-existing-001");
+
+        String serialized = client.serializeState(initialState);
+        assertFalse(serialized.contains("runtime-only-sandbox-key"));
+        assertFalse(serialized.contains("onSandboxCreated"));
+        assertFalse(serialized.contains("onSandboxDestroyed"));
+        assertFalse(serialized.contains("onSandboxReady"));
+
+        SandboxState deserialized = client.deserializeState(serialized, null);
+        OpenSandboxState rawRestored = assertInstanceOf(OpenSandboxState.class, deserialized);
+        assertNull(rawRestored.getApiKey());
+        assertNull(rawRestored.getOnSandboxCreated());
+        assertNull(rawRestored.getOnSandboxDestroyed());
+        assertNull(rawRestored.getOnSandboxReady());
+
+        OpenSandboxSandbox resumed =
+                assertInstanceOf(OpenSandboxSandbox.class, client.resume(rawRestored));
+        OpenSandboxState resumedState = resumed.getSandboxState();
+        assertEquals("sbx-existing-001", resumedState.getSandboxId());
+        assertEquals("runtime-only-sandbox-key", resumedState.getApiKey());
+        assertNotNull(resumedState.getOnSandboxCreated());
+        assertNotNull(resumedState.getOnSandboxDestroyed());
+        assertNotNull(resumedState.getOnSandboxReady());
+    }
+
+    @Test
     void skipsDestructiveRmRfWhenWorkspaceIsMountedToHostOrPvc() throws Exception {
         VolumeMount mount = new VolumeMount();
         mount.setName("task-workspace");

@@ -19,7 +19,6 @@ import io.agentscope.harness.agent.sandbox.snapshot.SandboxSnapshot;
 import io.agentscope.harness.agent.sandbox.snapshot.SandboxSnapshotSpec;
 import lombok.AccessLevel;
 import lombok.Getter;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -29,11 +28,24 @@ import lombok.extern.slf4j.Slf4j;
  * {@link OpenSandboxSandbox}；真正的 OpenSandbox 沙箱由 {@link OpenSandboxSandbox#start()} 惰性创建。
  */
 @Slf4j
-@RequiredArgsConstructor
 public class OpenSandboxClient implements SandboxClient<OpenSandboxClientOptions> {
 
     /** 配置项未指定工作区根路径时使用的默认值。 */
     private static final String DEFAULT_WORKSPACE_ROOT = "/workspace";
+
+    /** 运行时配置项引用；用于在 {@link #resume} 时回填 {@code @JsonIgnore} 凭据与生命周期回调。 */
+    @Getter(AccessLevel.NONE)
+    private final OpenSandboxClientOptions runtimeOptions;
+
+    /** 创建不绑定运行时配置项的客户端（用于独立状态序列化或无回调测试场景）。 */
+    public OpenSandboxClient() {
+        this(null);
+    }
+
+    /** 创建绑定运行时配置项的客户端，确保从持久化快照恢复时能回填运行时凭据与回调。 */
+    public OpenSandboxClient(OpenSandboxClientOptions runtimeOptions) {
+        this.runtimeOptions = runtimeOptions;
+    }
 
     /**
      * 序列化沙箱状态的 mapper。
@@ -66,35 +78,36 @@ public class OpenSandboxClient implements SandboxClient<OpenSandboxClientOptions
         OpenSandboxState state = new OpenSandboxState();
         state.setSessionId(sessionId);
         state.setWorkspaceSpec(workspaceSpec != null ? workspaceSpec : new WorkspaceSpec());
+        OpenSandboxClientOptions effectiveOptions = options != null ? options : runtimeOptions;
         state.setWorkspaceRoot(
-                options != null && options.getWorkspaceRoot() != null
-                        ? options.getWorkspaceRoot()
+                effectiveOptions != null && effectiveOptions.getWorkspaceRoot() != null
+                        ? effectiveOptions.getWorkspaceRoot()
                         : DEFAULT_WORKSPACE_ROOT);
         // 由本适配层创建的沙箱，关闭时需要一并销毁。
         state.setSandboxOwned(true);
         // 此时工作区尚未真正建立，待 start() 走完 4 分支启动逻辑后再置位。
         state.setWorkspaceRootReady(false);
 
-        if (options != null) {
+        if (effectiveOptions != null) {
             // 快照配置项，供沙箱被回收后重建时重放。
-            state.setImage(options.getImage());
-            state.setDomain(options.getDomain());
-            state.setProtocol(options.getProtocol());
-            state.setApiKey(options.getApiKey());
-            state.setEnvironment(options.getEnvironment());
-            state.setUseServerProxy(options.isUseServerProxy());
-            state.setExtensions(options.getExtensions());
-            if (options.getVolumes() != null && !options.getVolumes().isEmpty()) {
+            state.setImage(effectiveOptions.getImage());
+            state.setDomain(effectiveOptions.getDomain());
+            state.setProtocol(effectiveOptions.getProtocol());
+            state.setApiKey(effectiveOptions.getApiKey());
+            state.setEnvironment(effectiveOptions.getEnvironment());
+            state.setUseServerProxy(effectiveOptions.isUseServerProxy());
+            state.setExtensions(effectiveOptions.getExtensions());
+            if (effectiveOptions.getVolumes() != null && !effectiveOptions.getVolumes().isEmpty()) {
                 state.setVolumes(
-                        options.getVolumes().stream()
+                        effectiveOptions.getVolumes().stream()
                                 .filter(Objects::nonNull)
                                 .map(VolumeMount::copy)
                                 .collect(Collectors.toCollection(ArrayList::new)));
             }
-            state.setMetadata(options.getMetadata());
-            state.setOnSandboxCreated(options.getOnSandboxCreated());
-            state.setOnSandboxDestroyed(options.getOnSandboxDestroyed());
-            state.setOnSandboxReady(options.getOnSandboxReady());
+            state.setMetadata(effectiveOptions.getMetadata());
+            state.setOnSandboxCreated(effectiveOptions.getOnSandboxCreated());
+            state.setOnSandboxDestroyed(effectiveOptions.getOnSandboxDestroyed());
+            state.setOnSandboxReady(effectiveOptions.getOnSandboxReady());
         }
 
         if (snapshotSpec != null) {
@@ -112,8 +125,9 @@ public class OpenSandboxClient implements SandboxClient<OpenSandboxClientOptions
     /**
      * 从既有状态恢复沙箱。
      *
-     * 这里只还原句柄外壳；究竟是重连既有沙箱还是新建一个，由
-     * {@link OpenSandboxSandbox#start()} 内部的 {@code ensureSandboxRunning()} 决定。
+     * <p>这里只还原句柄外壳，并回填因 {@code @JsonIgnore} 未参与序列化的运行时凭据与生命周期回调；
+     * 究竟是重连既有沙箱还是新建一个，由 {@link OpenSandboxSandbox#start()} 内部的
+     * {@code ensureSandboxRunning()} 决定。
      */
     @Override
     public Sandbox resume(SandboxState state) {
@@ -121,11 +135,33 @@ public class OpenSandboxClient implements SandboxClient<OpenSandboxClientOptions
             throw new IllegalArgumentException(
                     "Expected OpenSandboxState but got: " + state.getClass().getName());
         }
+        rebindRuntimeOptions(openSandboxState);
         log.debug(
                 "[sandbox-opensandbox] Resuming sandbox: session={}, sandboxId={}",
                 openSandboxState.getSessionId(),
                 openSandboxState.getSandboxId());
         return new OpenSandboxSandbox(openSandboxState);
+    }
+
+    /** 将运行时配置项中的非持久化字段（API Key 与生命周期回调）补注回恢复后的沙箱状态。 */
+    private void rebindRuntimeOptions(OpenSandboxState state) {
+        if (runtimeOptions == null) {
+            return;
+        }
+        if ((state.getApiKey() == null || state.getApiKey().isBlank())
+                && runtimeOptions.getApiKey() != null
+                && !runtimeOptions.getApiKey().isBlank()) {
+            state.setApiKey(runtimeOptions.getApiKey());
+        }
+        if (state.getOnSandboxCreated() == null && runtimeOptions.getOnSandboxCreated() != null) {
+            state.setOnSandboxCreated(runtimeOptions.getOnSandboxCreated());
+        }
+        if (state.getOnSandboxDestroyed() == null && runtimeOptions.getOnSandboxDestroyed() != null) {
+            state.setOnSandboxDestroyed(runtimeOptions.getOnSandboxDestroyed());
+        }
+        if (state.getOnSandboxReady() == null && runtimeOptions.getOnSandboxReady() != null) {
+            state.setOnSandboxReady(runtimeOptions.getOnSandboxReady());
+        }
     }
 
     /**
