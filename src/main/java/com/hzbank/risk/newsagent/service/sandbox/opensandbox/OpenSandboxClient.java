@@ -82,8 +82,6 @@ public class OpenSandboxClient implements SandboxClient<OpenSandboxClientOptions
             state.setProtocol(options.getProtocol());
             state.setApiKey(options.getApiKey());
             state.setEnvironment(options.getEnvironment());
-            state.setResource(options.getResource());
-            state.setEntrypoint(options.getEntrypoint());
             state.setUseServerProxy(options.isUseServerProxy());
             state.setExtensions(options.getExtensions());
             if (options.getVolumes() != null && !options.getVolumes().isEmpty()) {
@@ -93,10 +91,10 @@ public class OpenSandboxClient implements SandboxClient<OpenSandboxClientOptions
                                 .map(VolumeMount::copy)
                                 .collect(Collectors.toCollection(ArrayList::new)));
             }
-            state.setTimeoutSeconds(options.getTimeoutSeconds());
             state.setMetadata(options.getMetadata());
             state.setOnSandboxCreated(options.getOnSandboxCreated());
             state.setOnSandboxDestroyed(options.getOnSandboxDestroyed());
+            state.setOnSandboxReady(options.getOnSandboxReady());
         }
 
         if (snapshotSpec != null) {

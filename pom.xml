@@ -784,6 +784,8 @@
                                 <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/PostServiceImpl.java</exclude>
                                 <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/RoleServiceImpl.java</exclude>
                                 <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/SortServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/controller/ExternalCall/DocCenterController.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/ExternalCall/impl/DocCenterServiceImpl.java</exclude>
                                 <exclude>com/hzbank/risk/newsagent/service/common/utils/**</exclude>
                             </excludes>
                         </configuration>
@@ -877,8 +879,12 @@
                                 <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/NodeServiceImpl*.class</exclude>
                                 <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/OperServiceImpl*.class</exclude>
                                 <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/PostServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/controller/ExternalCall/DocCenterController*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/ExternalCall/impl/DocCenterServiceImpl*.class</exclude>
                                 <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/RoleServiceImpl*.class</exclude>
                                 <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/SortServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/controller/ExternalCall/DocCenterController.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/ExternalCall/impl/DocCenterServiceImpl.java</exclude>
                                 <exclude>com/hzbank/risk/newsagent/service/common/utils/**</exclude>
                             </excludes>
                         </configuration>

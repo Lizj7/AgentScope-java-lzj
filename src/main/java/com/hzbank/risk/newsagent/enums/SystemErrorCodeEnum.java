@@ -45,6 +45,7 @@ public enum SystemErrorCodeEnum {
 
     // forest接口异常
     FOREST_ERROR(1000311, "forest接口异常！"),
+    EMAIL_SEND_FAILED(1000312, "邮件发送失败：{}"),
 
     // 入参存在危险敏感词
     SENSITIVE_WORDS_ERROR(1000401, "入参存在危险敏感词！"),

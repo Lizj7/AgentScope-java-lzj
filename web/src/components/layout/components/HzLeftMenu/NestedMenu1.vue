@@ -108,9 +108,7 @@ const changePage = (index) => {
   height: 100%;
   .el-menu-ul {
     text-align: left;
-    flex: 1 1 auto;
-    height: auto;
-    min-height: 0;
+    height: calc(100% - 48px - 92px);
     overflow-y: auto;
     overflow-x: hidden;
   }

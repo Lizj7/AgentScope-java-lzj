@@ -25,6 +25,7 @@ import org.springframework.stereotype.Repository;
 import java.time.LocalDateTime;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 /** 智能体会话写操作仓储（单表读写使用 MyBatis-Plus Wrapper，悲观锁与序号聚合使用强类型 XML）。 */
 @Repository

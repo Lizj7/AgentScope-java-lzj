@@ -8,11 +8,10 @@ import { conversationsPost } from '@/pages/FS_riskagent/router/api';
  * @param {Object} options
  * @param {import('vue').Ref} options.currenBigModel - 当前选中的模型
  * @param {import('vue').Ref} options.currentAgent - 当前选中的智能体
- * @param {import('vue').Ref} options.isWebActive - 联网搜索开关
  * @param {import('vue').Ref} options.inputText - 输入框文本
  * @param {import('vue').Ref} options.chatInputBarRef - ChatInputBar 组件实例
  */
-export function useConversation({ currenBigModel, currentAgent, isWebActive, inputText, chatInputBarRef }) {
+export function useConversation({ currenBigModel, currentAgent, inputText, chatInputBarRef }) {
   const router = useRouter();
   const isSending = ref(false);
 
@@ -26,7 +25,6 @@ export function useConversation({ currenBigModel, currentAgent, isWebActive, inp
         conversation: chatId,
         content: uploadedImage && !inputText.value.trim() ? '' : inputText.value,
         modelName: currenBigModel.value.modelName,
-        webSearchEnabled: selectedAgentCode ? false : isWebActive.value,
         agentId: selectedAgentCode,
         requestId: uuidv4(),
         isNewChat: true,

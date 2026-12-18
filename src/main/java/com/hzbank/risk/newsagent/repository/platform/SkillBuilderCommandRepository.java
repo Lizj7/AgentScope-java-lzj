@@ -38,6 +38,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 /** SKILL 构建器写操作仓储（简单单表读写使用 MyBatis-Plus Wrapper）。 */
 @Repository

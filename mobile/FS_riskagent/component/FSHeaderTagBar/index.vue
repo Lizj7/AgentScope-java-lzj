@@ -43,6 +43,16 @@ const props = defineProps({
   leftBackCallBack: {
     type: Boolean,
     default: false
+  },
+  // 标题对齐方式：center（默认居中）| left（靠左，适配长标题或右侧宽状态区）
+  titleAlign: {
+    type: String,
+    default: "center"
+  },
+  // 右侧宽度是否自适应内容（避免「进入工作台」「分析中/已用时 mm:ss」被 158px 裁切）
+  flexibleRight: {
+    type: Boolean,
+    default: false
   }
 })
 const emit = defineEmits(["clickEvent", "leftIconCallBack"])
@@ -89,6 +99,18 @@ const goHome = () => {
   }
 }
 
+const handleLeftClick = () => {
+  if (props.leftBackCallBack) {
+    emit("leftIconCallBack", "")
+    return
+  }
+  if (props.leftIcon) {
+    goBack()
+  } else {
+    goHome()
+  }
+}
+
 const pxToVw = px => {
   return px / 7.5 + "vw"
 }
@@ -100,16 +122,33 @@ const toClick = () => {
 
 <template>
   <div>
-    <div class="header" :style="{ paddingTop: pxToVw(marginTop) }">
-      <div class="header-left" @click="leftIcon ? goBack() : goHome()">
+    <div
+      class="header"
+      :class="{
+        'is-flexible': flexibleRight,
+        'is-align-left': titleAlign === 'left',
+      }"
+      :style="{ paddingTop: pxToVw(marginTop) }"
+    >
+      <div class="header-left" @click="handleLeftClick">
         <img :src="popIcon" />
       </div>
       <div class="header-center">
         <span>{{ titleText }}</span>
       </div>
-      <div class="header-right" v-if="!!rightIcon || !!rightText" @click="toClick">
-        <img :src="rightIcon" v-show="!!rightIcon" :style="{ width: pxToVw(iconWidth), height: pxToVw(iconHeight) }" />
-        <span v-show="!!rightText" :style="{ color: textColor }">{{ rightText }}</span>
+      <div
+        class="header-right"
+        v-if="$slots.right || !!rightIcon || !!rightText"
+        @click="toClick"
+      >
+        <slot name="right">
+          <img
+            :src="rightIcon"
+            v-show="!!rightIcon"
+            :style="{ width: pxToVw(iconWidth), height: pxToVw(iconHeight) }"
+          />
+          <span v-show="!!rightText" :style="{ color: textColor }">{{ rightText }}</span>
+        </slot>
       </div>
     </div>
   </div>
@@ -122,7 +161,7 @@ const toClick = () => {
   justify-content: flex-start;
   align-items: center;
   width: 750px;
-  // height: 88px;
+  box-sizing: border-box;
   border-bottom: none;
   background: transparent;
 
@@ -132,12 +171,14 @@ const toClick = () => {
     height: 88px;
     display: flex;
     flex-direction: row;
+    box-sizing: border-box;
   }
 
   &-left {
     padding-left: 32px;
     justify-content: flex-start;
     align-items: center;
+    flex-shrink: 0;
 
     img {
       width: 40px;
@@ -149,6 +190,7 @@ const toClick = () => {
     justify-content: flex-end;
     align-items: center;
     padding-right: 32px;
+    flex-shrink: 0;
 
     span {
       font-family: PingFangSC-Regular;
@@ -157,6 +199,7 @@ const toClick = () => {
       text-align: left;
       font-weight: 400;
       margin-left: 8px;
+      white-space: nowrap;
     }
   }
 
@@ -167,6 +210,7 @@ const toClick = () => {
     flex-direction: row;
     justify-content: center;
     align-items: center;
+    min-width: 0;
 
     span {
       font-family: PingFangSC-Medium;
@@ -179,6 +223,38 @@ const toClick = () => {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+  }
+
+  /* 自适应布局：左侧返回图标紧凑，中间标题自适应省略，右侧放宽承接文本/状态栏 */
+  &.is-flexible {
+    .header-left {
+      width: auto;
+      padding-left: 24px;
+      padding-right: 12px;
+    }
+
+    .header-center {
+      width: auto;
+      flex: 1;
+      min-width: 0;
+      padding-right: 16px;
+    }
+
+    .header-right {
+      width: auto;
+      padding-right: 28px;
+      padding-left: 8px;
+    }
+  }
+
+  &.is-align-left {
+    .header-center {
+      justify-content: flex-start;
+
+      span {
+        text-align: left;
+      }
     }
   }
 }

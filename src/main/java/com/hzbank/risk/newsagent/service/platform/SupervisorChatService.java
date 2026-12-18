@@ -21,6 +21,7 @@ import com.hzbank.risk.newsagent.entity.platform.JngTaskArtifactEntity;
 import com.hzbank.risk.newsagent.entity.platform.PmgAgentEntity;
 import com.hzbank.risk.newsagent.mapper.platform.PmgAgentMapper;
 import com.hzbank.risk.newsagent.repository.platform.ChatRepository;
+import com.hzbank.risk.newsagent.service.ExternalCall.RiskQaService;
 import com.hzbank.risk.newsagent.repository.platform.ChatRepository.ChatConversation;
 import com.hzbank.risk.newsagent.repository.platform.ChatRepository.Message;
 import com.hzbank.risk.newsagent.repository.platform.JngAigcImageParseLogRepository;
@@ -32,6 +33,7 @@ import com.hzbank.risk.newsagent.runtime.supervisor.DispatchSubagentTool;
 import com.hzbank.risk.newsagent.runtime.supervisor.InspectTaskProgressTool;
 import com.hzbank.risk.newsagent.runtime.supervisor.ListConversationTasksTool;
 import com.hzbank.risk.newsagent.runtime.supervisor.SupervisorExecutionContext;
+import com.hzbank.risk.newsagent.runtime.supervisor.SupervisorRiskQaTool;
 import com.hzbank.risk.newsagent.runtime.supervisor.SupervisorWebSearchTool;
 import com.hzbank.risk.newsagent.runtime.supervisor.WorkspaceEditFileTool;
 import com.hzbank.risk.newsagent.runtime.supervisor.WorkspaceListFilesTool;
@@ -103,6 +105,7 @@ public class SupervisorChatService {
     private final SupervisorTaskRepository supervisorTaskRepository;
     private final SessionQueryRepository sessionQueryRepository;
     private final ExternalWebSearchService externalWebSearchService;
+    private final RiskQaService riskQaService;
     private final JngAigcImageParseLogRepository imageParseLogRepository;
     private final PmgAgentMapper agentMapper;
     private final ObjectMapper objectMapper;
@@ -117,15 +120,16 @@ public class SupervisorChatService {
     /** 活跃流式主智能体中断标记表，用于区分用户主动停止与系统异常。 */
     private final Map<String, AtomicBoolean> activeInterruptFlags = new ConcurrentHashMap<>();
 
-    /** 同步发送消息并走主智能体 ReAct 链路。 */
+    /** 同步发送消息并走主智能体 ReAct 链路（token 在 web 请求线程上由调用方提前提取）。 */
     public ConversationView handleSync(
             String conversationId,
             ChatMessageRequest request,
             String operNo,
             String nodeNo,
+            String token,
             Long aigcLogId) {
         PreparedSupervisorTurn turn =
-                prepareSupervisorTurn(conversationId, request, operNo, nodeNo, aigcLogId);
+                prepareSupervisorTurn(conversationId, request, operNo, nodeNo, token, aigcLogId);
         return executeSupervisorTurn(turn, null);
     }
 
@@ -135,6 +139,7 @@ public class SupervisorChatService {
             ChatMessageRequest request,
             String operNo,
             String nodeNo,
+            String token,
             Long aigcLogId) {
         return transactions.execute(
                 status -> {
@@ -172,7 +177,8 @@ public class SupervisorChatService {
                                     operNo,
                                     nodeNo,
                                     aigcLogId,
-                                    true);
+                                    true,
+                                    token);
                         }
                         if (history.stream()
                                 .anyMatch(
@@ -203,7 +209,8 @@ public class SupervisorChatService {
                             operNo,
                             nodeNo,
                             aigcLogId,
-                            false);
+                            false,
+                            token);
                 });
     }
 
@@ -239,6 +246,9 @@ public class SupervisorChatService {
                 contextAssembler.buildInputMessages(
                         conversationId, requestId, turn.request().content());
 
+        // token 已在 web 请求线程上由 Controller 提前提取（见 PreparedSupervisorTurn.token），
+        // 此处直接复用，避免在异步线程中访问 @RequestScope bean 导致 ScopeNotActiveException
+        String currentToken = turn.token();
         SupervisorExecutionContext execCtx =
                 new SupervisorExecutionContext(
                         conversationId,
@@ -253,6 +263,8 @@ public class SupervisorChatService {
                         sessionQueryRepository,
                         workspaceService,
                         externalWebSearchService,
+                        riskQaService,
+                        currentToken,
                         objectMapper,
                         sseEmitter);
 
@@ -540,6 +552,9 @@ public class SupervisorChatService {
         if (supervisorProperties.isWebSearchEnabled()) {
             toolkit.registerAgentTool(new SupervisorWebSearchTool(ctx));
         }
+        if (supervisorProperties.isRiskQaEnabled()) {
+            toolkit.registerAgentTool(new SupervisorRiskQaTool(ctx));
+        }
         return toolkit;
     }
 
@@ -672,6 +687,7 @@ public class SupervisorChatService {
             case "workspace_write_file" -> "正在撰写主智能体汇总文档";
             case "workspace_edit_file" -> "正在修订主智能体工作区文档";
             case "supervisor_web_search", "web_search" -> "正在执行公开联网信息检索";
+            case "supervisor_risk_qa", "risk_qa" -> "正在调用 AIGC 风险问答系统";
             case "get_current_time" -> "正在校准系统时间";
             default -> "正在调用工具 " + toolName;
         };
@@ -696,5 +712,7 @@ public class SupervisorChatService {
             String operNo,
             String nodeNo,
             Long aigcLogId,
-            boolean duplicate) {}
+            boolean duplicate,
+            /** 在 web 请求线程上预提取的 token，避免异步线程访问 @RequestScope bean */
+            String token) {}
 }

@@ -2,6 +2,8 @@ package com.hzbank.risk.newsagent.service.sandbox.opensandbox;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.agentscope.harness.agent.sandbox.SandboxState;
+import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -36,12 +38,6 @@ public class OpenSandboxState extends SandboxState {
     /** 重建沙箱时重放的环境变量。 */
     private Map<String, String> environment = new LinkedHashMap<>();
 
-    /** 重建沙箱时重放的资源提示（CPU、内存等）。 */
-    private Map<String, String> resource = new LinkedHashMap<>();
-
-    /** 重建沙箱时重放的入口命令覆盖项。 */
-    private List<String> entrypoint;
-
     /** 重建沙箱时重放的扩展参数。 */
     private Map<String, String> extensions = new LinkedHashMap<>();
 
@@ -50,9 +46,6 @@ public class OpenSandboxState extends SandboxState {
 
     /** 重建沙箱时重放的存储卷挂载定义。 */
     private List<VolumeMount> volumes = new ArrayList<>();
-
-    /** 服务端容器超时时间（秒）。 */
-    private Integer timeoutSeconds;
 
     /** 沙箱溯源元数据（session_id / conversation_id / oper_no / agent_name）。 */
     private Map<String, String> metadata = new LinkedHashMap<>();
@@ -70,6 +63,26 @@ public class OpenSandboxState extends SandboxState {
     @JsonIgnore
     @EqualsAndHashCode.Exclude
     private Consumer<String> onSandboxDestroyed;
+
+    /** OpenSandboxSandbox 实例回调；仅运行时使用，严禁随快照序列化，用于运行时持有沙箱引用以便续期。 */
+    @JsonIgnore
+    @EqualsAndHashCode.Exclude
+    private Consumer<OpenSandboxSandbox> onSandboxReady;
+
+    /** 沙箱到期时间（服务端续期 API 返回）；仅运行时使用，严禁随快照序列化。 */
+    @JsonIgnore
+    @EqualsAndHashCode.Exclude
+    private OffsetDateTime expiresAt;
+
+    /** 上次续期时间戳；仅运行时使用，严禁随快照序列化。 */
+    @JsonIgnore
+    @EqualsAndHashCode.Exclude
+    private Instant lastRenewalAt;
+
+    /** 续期连续失败次数；仅运行时使用，严禁随快照序列化。 */
+    @JsonIgnore
+    @EqualsAndHashCode.Exclude
+    private int renewalFailures;
 
     /** 判断当前沙箱是否挂载了宿主机/NAS 持久化工作区（挂载场景关闭沙箱时严禁 rm -rf 破坏宿主机产物）。 */
     public boolean hasMountedWorkspace() {

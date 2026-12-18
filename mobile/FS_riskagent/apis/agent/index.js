@@ -154,12 +154,12 @@ export const listConversationWorkspaceFiles = (conversationId) => {
     })
 }
 
-// 移动端工作区产物 Base64 预览（统一 JSON 返回 base64/dataUrl/textContent，便于内网对接文档中台）
-export const previewMobileWorkspaceFile = (conversationId, target) => {
+// 移动端工作区产物预览
+export const previewMobileWorkspaceFile = (conversationId, sessionId, target) => {
     return httpRequest({
-        url: `/FsHarmony/forward/common/RISK_AGENT/api/v1/conversations/${conversationId}/workspace/file/mobile`,
-        method: 'get',
-        data: { target },
+        url: '/FsHarmony/forward/common/RISK_AGENT/utility/mobile/filePreview',
+        method: 'post',
+        data: { conversationId, sessionId, target },
         showLoading: false,
     })
 }
@@ -211,6 +211,27 @@ export const renameConversation = (conversationId, title) => {
         method: 'post',
         data: { title },
         showLoading: false,
+    })
+}
+
+// 模糊搜索可发送的收件人操作员列表
+export const searchOperList = (keyword) => {
+    return httpRequest({
+        url: '/FsHarmony/forward/common/RISK_AGENT/lucene/searchOperList',
+        method: 'get',
+        data: { keyword },
+        showLoading: false,
+    })
+}
+
+// 发送 PDF 报告邮件
+export const sendPdfReportMail = (data) => {
+    return httpRequest({
+        url: '/FsHarmony/forward/common/RISK_AGENT/utility/mail/sendPdfReportMail',
+        method: 'post',
+        data,
+        showLoading: true,
+        showBizError: false
     })
 }
 

@@ -12,7 +12,9 @@ public interface DataCleanupService {
     int agentRunEventCleanup();
 
     /**
-     * 清理超过 15 天的智能体 NAS 临时文件（runtime-run-root 下各 session 的 tmp 目录）。
+     * 清理修改时间超过 N 天（platform.data-cleanup-retention-days，默认 15 天）的智能体 NAS 任务目录。
+     * 目录结构：{workspaceRoot}/{operNo}/{conversationId}/tasks/{taskId}，
+     * 按任务目录最后修改时间判断过期，递归删除整个任务目录及其下全部内容。
      *
      * @return 删除的文件数
      */

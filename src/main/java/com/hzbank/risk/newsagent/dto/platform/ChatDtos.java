@@ -128,14 +128,4 @@ public final class ChatDtos {
             String fileAssetId,
             String summaryText,
             String createdAtStr) {}
-
-    /** 移动端工作区产物 Base64 预览视图（兼容 JSON 转发通道及后续文档中台预览）。 */
-    public record MobileWorkspaceFileView(
-            String target,
-            String fileName,
-            String mediaType,
-            long sizeBytes,
-            String base64,
-            String dataUrl,
-            String textContent) {}
 }

@@ -185,6 +185,30 @@ public class SupervisorWorkspaceService {
     }
 
     /**
+     * 解析并读取工作区内文件的原始字节（供外部服务如邮件附件使用）。
+     * <p>
+     * 执行与 {@link #readWorkspaceFile} 相同的归属校验与路径越狱拦截。
+     *
+     * @param operNo         操作员号（归属校验）
+     * @param conversationId 会话ID
+     * @param target         可读路径（artifact:/supervisor//tasks/sessionId/output/file）
+     * @return 文件字节内容
+     * @throws IllegalArgumentException 目标文件不存在时抛出
+     * @throws SecurityException        路径越界时抛出
+     */
+    public byte[] readFileBytes(String operNo, String conversationId, String target) {
+        ResolvedReadTarget resolved = resolveReadablePath(operNo, conversationId, target.trim());
+        if (!Files.isRegularFile(resolved.path())) {
+            throw new IllegalArgumentException("目标文件不存在: " + target);
+        }
+        try {
+            return Files.readAllBytes(resolved.path());
+        } catch (IOException e) {
+            throw new IllegalStateException("读取文件失败: " + resolved.path(), e);
+        }
+    }
+
+    /**
      * 在主智能体专属目录 {@code supervisor/} 下新建或覆盖写入文档，并镜像登记至归档产物表供前端下载。
      */
     public Map<String, Object> writeSupervisorFile(

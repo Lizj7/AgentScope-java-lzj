@@ -1,4 +1,6 @@
 import { createRouter, createWebHashHistory } from "vue-router";
+import FS_CommonPage from "@/components/FS_CommonPage/router/index.js";
+
 const routes = [
   {
     name: "riskScreening",
@@ -12,6 +14,7 @@ const routes = [
     component: () => import("../views/riskTaskPage/index.vue"),
     meta: { title: "", noCache: false, icon: "" },
   },
+  ...FS_CommonPage,
 ];
 const router = createRouter({
   history: createWebHashHistory(),

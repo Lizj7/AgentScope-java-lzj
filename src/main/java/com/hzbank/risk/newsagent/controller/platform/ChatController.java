@@ -1,8 +1,37 @@
 package com.hzbank.risk.newsagent.controller.platform;
 
+import java.io.IOException;
+import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.Resource;
+import org.springframework.core.task.TaskExecutor;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.hzbank.risk.newsagent.common.platform.exception.ApiRequestException;
-import com.hzbank.risk.newsagent.common.platform.exception.ResourceNotFoundException;
 import com.hzbank.risk.newsagent.config.AgentProperties;
 import com.hzbank.risk.newsagent.config.OperBaseInfo;
 import com.hzbank.risk.newsagent.config.platform.SupervisorProperties;
@@ -11,7 +40,6 @@ import com.hzbank.risk.newsagent.dto.platform.ChatDtos.ChatMessageView;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.ConversationTaskBoardView;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.ConversationView;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.CreateConversationRequest;
-import com.hzbank.risk.newsagent.dto.platform.ChatDtos.MobileWorkspaceFileView;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.RenameConversationRequest;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.TaskArtifactView;
 import com.hzbank.risk.newsagent.dto.platform.SessionViews.AgentSessionView;
@@ -36,42 +64,7 @@ import jakarta.servlet.AsyncListener;
 import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
-
 import lombok.extern.slf4j.Slf4j;
-
-import org.apache.commons.lang3.StringUtils;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.core.io.FileSystemResource;
-import org.springframework.core.io.Resource;
-import org.springframework.core.task.TaskExecutor;
-import org.springframework.http.ContentDisposition;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.ResponseStatus;
-import org.springframework.web.bind.annotation.RestController;
-
-import java.io.IOException;
-import java.io.PrintWriter;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.util.ArrayList;
-import java.util.Base64;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 会话与消息控制器：统一管理会话创建、查询、消息发送（同步/SSE 流式）及任务停止。
@@ -89,19 +82,6 @@ public class ChatController {
     /** Mobile 端白名单：events 仅保留关键推理文本。 */
     private static final Set<String> MOBILE_EVENT_TYPES =
             Set.of("THINKING_BLOCK_DELTA", "TEXT_BLOCK_DELTA");
-
-    /** 移动端工作区文件 Base64 预览允许的最大字节数（20MB）。 */
-    private static final long MAX_MOBILE_PREVIEW_BYTES = 20L * 1024 * 1024;
-
-    /** 移动端文本类文件直接解码附带 textContent 的最大字节数（2MB）。 */
-    private static final long MAX_MOBILE_TEXT_BYTES = 2L * 1024 * 1024;
-
-    /** 移动端文本预览最大字符数（超出后截断并提示）。 */
-    private static final int MAX_MOBILE_TEXT_CHARS = 150_000;
-
-    /** 移动端直接附带 UTF-8 文本内容的扩展名集合。 */
-    private static final Set<String> MOBILE_TEXT_EXTENSIONS =
-            Set.of(".md", ".txt", ".json", ".csv", ".log", ".xml", ".yaml", ".yml");
 
     private final ChatService chatService;
 
@@ -196,21 +176,32 @@ public class ChatController {
     @PostMapping("/{id}/messages")
     public ConversationView sendMessage(
             @PathVariable String id, @Valid @RequestBody ChatMessageRequest request) {
-        log.info("收到同步消息请求, id={}, filePath={}", id, request.filePath());
+        log.info("收到同步消息请求, conversationId={}, requestId={}, agentId={}, filePath={}",
+                id, request.requestId(), request.agentId(), request.filePath());
         String operNo = operBaseInfo.getOperNo();
         String nodeNo = operBaseInfo.getNodeNo();
+        // 在 web 请求线程上提前提取 token，避免异步线程访问 @RequestScope OperBaseInfo bean
+        final String currentToken = operBaseInfo.getToken();
 
         ImagePreprocessOutcome imageOutcome = preprocessImageAttachment(id, request, operNo, nodeNo);
         ChatMessageRequest effectiveReq = imageOutcome.request();
         if (shouldRouteToSupervisor(effectiveReq)) {
+            log.info("同步消息路由至主智能体(Super-Agent), conversationId={}, requestId={}, aigcLogId={}",
+                    id, effectiveReq.requestId(), imageOutcome.aigcLogId());
             return supervisorChatService.handleSync(
-                    id, effectiveReq, operNo, nodeNo, imageOutcome.aigcLogId());
+                    id, effectiveReq, operNo, nodeNo, currentToken, imageOutcome.aigcLogId());
         }
+        log.info("同步消息走直连/意图路由分支, conversationId={}, requestId={}, agentId={}",
+                id, effectiveReq.requestId(), effectiveReq.agentId());
         RoutingOutcome routingOutcome =
                 resolveTargetAgentRequest(id, effectiveReq, operNo, nodeNo, true);
         if (routingOutcome.followupShortCircuit()) {
+            log.info("同步消息命中跟进查询短路, 直接返回会话视图, conversationId={}, requestId={}",
+                    id, effectiveReq.requestId());
             return chatService.getConversationDetail(id, operNo);
         }
+        log.info("同步消息进入普通 LLM 对话处理, conversationId={}, requestId={}, agentId={}",
+                id, routingOutcome.request().requestId(), routingOutcome.request().agentId());
         return chatService.sendMessage(id, routingOutcome.request(), imageOutcome.aigcLogId());
     }
 
@@ -242,8 +233,9 @@ public class ChatController {
 
     /** 查询当前对话下的全部受控归档产物（含子任务 PDF/TXT 与主智能体撰写的 Markdown 文档）。 */
     @GetMapping("/{id}/artifacts")
-    public List<TaskArtifactView> listConversationArtifacts(@PathVariable String id) {
-        return supervisorChatService.listConversationArtifacts(id, operBaseInfo.getOperNo());
+    public ResultObject<List<TaskArtifactView>> listConversationArtifacts(@PathVariable String id) {
+        return ResultObject.success(
+                supervisorChatService.listConversationArtifacts(id, operBaseInfo.getOperNo()));
     }
 
     /** 下载或在线预览指定对话的归档产物（带操作员与对话归属校验）。 */
@@ -268,12 +260,12 @@ public class ChatController {
 
     /** 列出当前对话工作区下的全部可预览产物（统一合并 NAS 任务 output/ 目录、supervisor/ 目录与归档产物）。 */
     @GetMapping("/{id}/workspace/files")
-    public List<SupervisorWorkspaceService.WorkspaceFileItem> listConversationWorkspaceFiles(
-            @PathVariable String id) {
+    public ResultObject<List<SupervisorWorkspaceService.WorkspaceFileItem>>
+            listConversationWorkspaceFiles(@PathVariable String id) {
         String operNo = operBaseInfo.getOperNo();
         // 通过对话详情校验归属防越权
         chatService.getConversationDetail(id, operNo);
-        return supervisorWorkspaceService.listUnifiedWorkspaceFiles(operNo, id);
+        return ResultObject.success(supervisorWorkspaceService.listUnifiedWorkspaceFiles(operNo, id));
     }
 
     /** 在线预览或下载工作区受控路径文件（支持 tasks/{sessionId}/output/*、supervisor/*、artifact:*）。 */
@@ -295,66 +287,20 @@ public class ChatController {
                 resolved.physicalPath(), resolved.fileName(), resolved.mediaType(), inline);
     }
 
-    /** 移动端在线预览工作区受控路径文件：统一以 JSON + Base64（文本类同步附带 UTF-8 内容）返回。 */
-    @GetMapping("/{id}/workspace/file/mobile")
-    public MobileWorkspaceFileView previewMobileWorkspaceFile(
-            @PathVariable String id, @RequestParam String target) {
-        String operNo = operBaseInfo.getOperNo();
-        chatService.getConversationDetail(id, operNo);
-        var resolved =
-                supervisorWorkspaceService
-                        .resolveWorkspaceFileForStream(operNo, id, target)
-                        .orElseThrow(
-                                () -> new ResourceNotFoundException("工作区文件不存在或无权访问"));
-        try {
-            long sizeBytes = Files.size(resolved.physicalPath());
-            if (sizeBytes > MAX_MOBILE_PREVIEW_BYTES) {
-                throw new ApiRequestException(
-                        HttpStatus.PAYLOAD_TOO_LARGE, "文件超过移动端预览大小限制（20MB）");
-            }
-            byte[] bytes = Files.readAllBytes(resolved.physicalPath());
-            String mediaType =
-                    StringUtils.isNotBlank(resolved.mediaType())
-                            ? resolved.mediaType()
-                            : MediaType.APPLICATION_OCTET_STREAM_VALUE;
-            String base64 = Base64.getEncoder().encodeToString(bytes);
-            String dataUrl = "data:" + mediaType + ";base64," + base64;
-            String textContent = resolveMobileTextContent(resolved.fileName(), mediaType, bytes);
-            return new MobileWorkspaceFileView(
-                    target,
-                    resolved.fileName(),
-                    mediaType,
-                    bytes.length,
-                    base64,
-                    dataUrl,
-                    textContent);
-        } catch (IOException e) {
-            log.error("移动端读取工作区文件失败, conversationId={}, target={}", id, target, e);
-            throw new ApiRequestException(HttpStatus.INTERNAL_SERVER_ERROR, "读取工作区文件失败");
-        }
-    }
+    // 移动端工作区文件预览接口已废弃：getPreviewInfo 已改为需要显式 sessionId 入参（POST + FilePreviewRequestDTO），
+    // 本 GET 接口无 sessionId 来源，待后续按新签名改造后恢复。
+    // @GetMapping("/{id}/workspace/file/mobile")
+    // public ResultObject<String> previewMobileWorkspaceFile(
+    //         @PathVariable String id,
+    //         @RequestParam String target) {
+    //     return ResultObject.success(docCenterService.getPreviewInfo(id, target));
+    // }
 
-    /** 若为文本类产物且体积在安全上限内，同步解码 UTF-8 内容供移动端直接渲染。 */
-    private String resolveMobileTextContent(String fileName, String mediaType, byte[] bytes) {
-        if (bytes.length > MAX_MOBILE_TEXT_BYTES) {
+    private static String truncate(String value, int maxLen) {
+        if (value == null) {
             return null;
         }
-        String lowerName = fileName == null ? "" : fileName.toLowerCase(Locale.ROOT);
-        String lowerType = mediaType == null ? "" : mediaType.toLowerCase(Locale.ROOT);
-        boolean isTextExt = MOBILE_TEXT_EXTENSIONS.stream().anyMatch(lowerName::endsWith);
-        boolean isTextMime =
-                lowerType.startsWith("text/")
-                        || lowerType.contains("json")
-                        || lowerType.contains("markdown");
-        if (!isTextExt && !isTextMime) {
-            return null;
-        }
-        String decoded = new String(bytes, StandardCharsets.UTF_8);
-        if (decoded.length() > MAX_MOBILE_TEXT_CHARS) {
-            return decoded.substring(0, MAX_MOBILE_TEXT_CHARS)
-                    + "\n\n...（文件内容较长，仅展示前 15 万字）";
-        }
-        return decoded;
+        return value.length() <= maxLen ? value : value.substring(0, maxLen);
     }
 
     private ResponseEntity<Resource> buildFileStreamResponse(
@@ -370,9 +316,12 @@ public class ChatController {
         } catch (Exception ignored) {
             // 保留默认二进制类型
         }
+        // 与 DocCenterController.downloadFile 保持一致：仅输出 UTF-8 编码的 filename/filename*，
+        // 避免同一响应中并存多个 filename 参数导致部分浏览器误取 legacy 值产生乱码。
+        String safeName = (fileName == null || fileName.isBlank()) ? "download" : fileName;
         ContentDisposition disposition =
                 (inline ? ContentDisposition.inline() : ContentDisposition.attachment())
-                        .filename(fileName, StandardCharsets.UTF_8)
+                        .filename(safeName, StandardCharsets.UTF_8)
                         .build();
         return ResponseEntity.ok()
                 .contentType(mediaType)
@@ -397,7 +346,8 @@ public class ChatController {
             ServletResponse response,
             @PathVariable String id,
             @Valid @RequestBody ChatMessageRequest requestDto) {
-        log.info("收到流式消息请求, id={}, filePath={}", id, requestDto.filePath());
+        log.info("收到流式消息请求, conversationId={}, requestId={}, agentId={}, filePath={}",
+                id, requestDto.requestId(), requestDto.agentId(), requestDto.filePath());
         AsyncContext asyncContext = request.startAsync();
         // 显式放宽 SSE 异步超时至 10 分钟（Tomcat 默认仅 30 秒，会导致思考模型与多轮工具调用超时断连）
         asyncContext.setTimeout(600_000L);
@@ -430,6 +380,8 @@ public class ChatController {
                 });
         String operNo = operBaseInfo.getOperNo();
         String nodeNo = operBaseInfo.getNodeNo();
+        // 在 web 请求线程上提前提取 token，避免异步线程访问 @RequestScope OperBaseInfo bean
+        final String currentToken = operBaseInfo.getToken();
 
         ImagePreprocessOutcome imageOutcome = preprocessImageAttachment(id, requestDto, operNo, nodeNo);
         final ChatMessageRequest baseRequestDto = imageOutcome.request();
@@ -443,9 +395,11 @@ public class ChatController {
                         PrintWriter writer = response.getWriter();
 
                         if (shouldRouteToSupervisor(baseRequestDto)) {
+                            log.info("流式消息路由至主智能体(Super-Agent), conversationId={}, requestId={}, aigcLogId={}",
+                                    id, baseRequestDto.requestId(), finalAigcLogId);
                             SupervisorChatService.PreparedSupervisorTurn turn =
                                     supervisorChatService.prepareSupervisorTurn(
-                                            id, baseRequestDto, operNo, nodeNo, finalAigcLogId);
+                                            id, baseRequestDto, operNo, nodeNo, currentToken, finalAigcLogId);
                             emitSseEvent(
                                     writer,
                                     connected,
@@ -460,13 +414,15 @@ public class ChatController {
                                                 (eventType, payload) ->
                                                         emitSseEvent(
                                                                 writer, connected, eventType, payload));
+                                log.info("主智能体流式对话完成, conversationId={}, requestId={}",
+                                        id, baseRequestDto.requestId());
                                 emitSseEvent(
                                         writer,
                                         connected,
                                         "complete",
                                         filterSessionEvents(result, SLIM_EVENT_TYPES));
                             } catch (RuntimeException exception) {
-                                log.error("主智能体流式对话生成异常, conversationId={}", id, exception);
+                                log.error("主智能体流式对话生成异常, conversationId={}, requestId={}",id, baseRequestDto.requestId(), exception);
                                 emitSseEvent(
                                         writer,
                                         connected,
@@ -481,9 +437,13 @@ public class ChatController {
                             return;
                         }
 
+                        log.info("流式消息走直连/意图路由分支, conversationId={}, requestId={}, agentId={}",
+                                id, baseRequestDto.requestId(), baseRequestDto.agentId());
                         RoutingOutcome routingOutcome =
                                 resolveTargetAgentRequest(id, baseRequestDto, operNo, nodeNo, false);
 
+                        log.info("流式消息进入普通 LLM 对话处理, conversationId={}, requestId={}, agentId={}",
+                                id, routingOutcome.request().requestId(), routingOutcome.request().agentId());
                         ChatService.PreparedTurn turn =
                                 chatService.prepareMessageTurn(
                                         id, routingOutcome.request(), operNo, nodeNo, finalAigcLogId);
@@ -503,9 +463,10 @@ public class ChatController {
                                                                     baseRequestDto.requestId(),
                                                                     "text",
                                                                     text)));
+                            log.info("流式对话完成, conversationId={}, requestId={}",id, baseRequestDto.requestId());
                             emitSseEvent(writer, connected, "complete", result);
                         } catch (RuntimeException exception) {
-                            log.error("流式对话生成异常, conversationId={}", id, exception);
+                            log.error("流式对话生成异常, conversationId={}, requestId={}",id, baseRequestDto.requestId(), exception);
                             emitSseEvent(
                                     writer,
                                     connected,
@@ -519,7 +480,7 @@ public class ChatController {
                         }
                     } catch (Exception e) {
                         completeAsyncContext(asyncContext, asyncCompleted);
-                        log.error("流式输出异步处理异常, conversationId={}", id, e);
+                        log.error("流式输出异步处理异常, conversationId={}, requestId={}",id, baseRequestDto.requestId(), e);
                     }
                 });
     }
@@ -530,9 +491,13 @@ public class ChatController {
     private ImagePreprocessOutcome preprocessImageAttachment(
             String conversationId, ChatMessageRequest request, String operNo, String nodeNo) {
         if (request.filePath() == null || request.filePath().isBlank()) {
+            log.debug("无图片附件，跳过前置识别, conversationId={}, requestId={}",
+                    conversationId, request.requestId());
             return new ImagePreprocessOutcome(request, null);
         }
         try {
+            log.info("开始图片前置识别, conversationId={}, requestId={}, filePath={}",
+                    conversationId, request.requestId(), request.filePath());
             var file = chatService.loadLocalFile(request.filePath());
             RecognizeResult recognized =
                     imageParseService.recognizeWithLogId(
@@ -551,13 +516,16 @@ public class ChatController {
                                 request.modelName(),
                                 request.webSearchEnabled(),
                                 request.filePath());
-                log.info("图片识别成功，content 已替换为识别结果, aigcLogId={}", recognized.getLogId());
+                log.info("图片识别成功，content 已替换为识别结果, conversationId={}, requestId={}, aigcLogId={}",
+                        conversationId, request.requestId(), recognized.getLogId());
             } else {
-                log.warn("图片识别结果为空，保留原始 content");
+                log.warn("图片识别结果为空，保留原始 content, conversationId={}, requestId={}, aigcLogId={}",
+                        conversationId, request.requestId(), recognized.getLogId());
             }
             return new ImagePreprocessOutcome(effectiveRequest, recognized.getLogId());
         } catch (Exception e) {
-            log.warn("图片识别失败，保留原始 content: {}", e.getMessage());
+            log.warn("图片识别失败，保留原始 content, conversationId={}, requestId={}, filePath={}, error={}",
+                    conversationId, request.requestId(), request.filePath(), e.getMessage());
             return new ImagePreprocessOutcome(request, null);
         }
     }
@@ -886,4 +854,7 @@ public class ChatController {
     private record ImagePreprocessOutcome(ChatMessageRequest request, Long aigcLogId) {}
 
     private record RoutingOutcome(ChatMessageRequest request, boolean followupShortCircuit) {}
+
+   
+       
 }

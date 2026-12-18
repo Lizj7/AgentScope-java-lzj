@@ -79,6 +79,7 @@ import { ref, onMounted, onUnmounted, nextTick, computed, h } from "vue";
 import { debounce } from "lodash";
 import { pxTovw } from "../../utils/tools";
 import { alertMessage } from "@/common/utils/toolJS/messageToast";
+import { tt_getUserInfo } from "@/common/utils/toolJS/JS_SDK_API";
 import ImageJson1 from "../../assets/baseImage1.json";
 import ImageJson2 from "../../assets/baseImage2.json";
 
@@ -209,7 +210,7 @@ const fieldStyle = computed(() => {
 });
 
 /** 是否多行（超过 1 行时右侧图标移至底部） */
-const isMultiLine = computed(() => textareaHeight.value > 24);
+const isMultiLine = computed(() => textareaHeight.value > 48);
 
 /** 声波动画延迟（固定生成一次，避免每次渲染重新随机） */
 const waveDelays = Array.from({ length: 30 }, () => (Math.random() * 0.8 + 0.1).toFixed(2) + "s");
@@ -271,10 +272,29 @@ const handleCheckVoice = () => {
 };
 
 // ============ 语音录音 ============
-const startVoiceRecord = () => {
+const startVoiceRecord = async () => {
+  // 通过 tt_getUserInfo 获取操作员号作为 userId
+  let userId = '';
+  try {
+    const { operNo } = await tt_getUserInfo();
+    userId = operNo || '';
+  } catch (err) {
+    console.warn('获取用户信息失败', err);
+  }
+  // 生成发送流水号：时间戳(13位) + 纯数字随机串补齐，总长32位
+  const senderJournalNo = (Date.now().toString() + Array.from({ length: 19 }, () => Math.floor(Math.random() * 10)).join('')).slice(0, 32);
+  console.log('args', {
+      startParams: '0404|0049|AIASA006|' + userId + '|' + senderJournalNo + '|4||16000|'
+  })
   tt.invokeCustomAPI({
     name: "openVoiceRecord",
-    args: {},
+    args: {
+      asrType: '3',
+      startParams: '0404|0049|AIASA006|' + userId + '|' + senderJournalNo + '|4||16000|'
+    },
+    success: (res) => {
+      console.log('success', res)
+    },
     fail: (err) => {
       startVoiceRecord();
     },
@@ -378,6 +398,7 @@ onMounted(() => {
   if (tt?.addCustomEventListener) {
     tt.addCustomEventListener("recordResult", (res) => {
       if (!isVoiceModel.value) return;
+      console.log('401', res)
       const { data } = res;
       if (data) inputText.value = data;
     });
@@ -462,6 +483,14 @@ $inputH: 90px;
     max-height: 228px;
     overflow-y: auto;
     // line-height: 40px;
+    padding-right: 18px;
+  }
+  :deep(textarea) {
+    &::placeholder {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
   }
 }
 

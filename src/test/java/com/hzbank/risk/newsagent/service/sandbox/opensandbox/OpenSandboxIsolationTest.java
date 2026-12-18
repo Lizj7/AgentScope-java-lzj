@@ -45,7 +45,6 @@ class OpenSandboxIsolationTest {
         hostOpts.setApiKey("local-dev-sandbox-key");
         hostOpts.setWorkspaceRoot("/workspace");
         hostOpts.setVolumes(List.of(hostMount));
-        hostOpts.setTimeoutSeconds(1800);
         hostOpts.setMetadata(Map.of("session_id", "session-1", "agent_name", "ext-news-analyst"));
 
         OpenSandboxSandbox hostSandbox = (OpenSandboxSandbox) client.create(null, null, hostOpts);
@@ -68,7 +67,6 @@ class OpenSandboxIsolationTest {
         SandboxState deserialized = client.deserializeState(serialized);
         OpenSandboxState restored = assertInstanceOf(OpenSandboxState.class, deserialized);
         assertNull(restored.getApiKey());
-        assertEquals(1800, restored.getTimeoutSeconds());
         assertEquals("session-1", restored.getMetadata().get("session_id"));
         assertEquals(1, restored.getVolumes().size());
         assertEquals("/nas/workspaces/local-dev/conv-1/tasks/session-1", restored.getVolumes().get(0).getHostPath());
@@ -210,8 +208,6 @@ class OpenSandboxIsolationTest {
         opts.setApiKey(System.getProperty("opensandbox.test.apiKey", "local-dev-sandbox-key"));
         opts.setWorkspaceRoot("/workspace");
         opts.setVolumes(List.of(taskMount));
-        opts.setTimeoutSeconds(300);
-        opts.setResource(Map.of("cpu", "1", "memory", "1Gi"));
         opts.setMetadata(Map.of("session_id", "session-sandbox-smoke", "agent_name", "live-smoke"));
 
         OpenSandboxClient client = new OpenSandboxClient();

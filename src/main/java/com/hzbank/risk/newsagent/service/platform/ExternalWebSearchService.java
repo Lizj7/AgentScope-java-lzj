@@ -1,6 +1,15 @@
 package com.hzbank.risk.newsagent.service.platform;
 
+import com.hzbank.risk.newsagent.dto.tripartite.bdsearch.BdSearchMessage;
+import com.hzbank.risk.newsagent.dto.tripartite.bdsearch.BdSearchParams;
+import com.hzbank.risk.newsagent.dto.tripartite.bdsearch.BdSearchReference;
+import com.hzbank.risk.newsagent.dto.tripartite.bdsearch.BdSearchRequestBody;
+import com.hzbank.risk.newsagent.dto.tripartite.bdsearch.BdSearchResourceTypeFilter;
+import com.hzbank.risk.newsagent.dto.tripartite.bdsearch.BdSearchReturnObject;
+import com.hzbank.risk.newsagent.service.common.persistent.BdSearchService;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -17,6 +26,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -24,16 +34,17 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
- * 外网免 Key 公开联网检索服务（专用于本地/外网回归测试，不依赖行内百度千帆网关）。
- *
- * <p>优先使用 Google News 中文 RSS（新闻时效与媒体来源准确），无结果或请求失败时降级至 Bing Web RSS；
+ * 联网检索服务：优先走行内可达的百度千帆 AI 智能搜索网关（{@link BdSearchService}），
+ * 网关不可用或无结果时降级至 Google News / Bing Web 公开 RSS（仅本地/外网回归可用），
  * 全部不可用时返回带 {@code degraded=true} 标记的空结果，避免中断智能体执行链路。
  */
 @Slf4j
 @Service
+@RequiredArgsConstructor
 public class ExternalWebSearchService {
 
     private static final int DEFAULT_LIMIT = 8;
@@ -45,6 +56,29 @@ public class ExternalWebSearchService {
     private static final Pattern HTML_TAG_PATTERN = Pattern.compile("<[^>]+>");
     private static final Pattern WHITESPACE_PATTERN = Pattern.compile("\\s+");
     private static final DateTimeFormatter OUTPUT_DATE_FORMAT = DateTimeFormatter.ISO_LOCAL_DATE;
+    private static final DateTimeFormatter REQ_DATE_FMT =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
+    /** 百度千帆固定产品编号与角色。 */
+    private static final String BD_PRODUCT_NO = "publicBdSearch";
+    private static final String BD_ROLE_USER = "user";
+
+    private final BdSearchService bdSearchService;
+
+    @Value("${baidu-search.actual-app-name:}")
+    private String bdActualAppName;
+
+    @Value("${baidu-search.app-id:}")
+    private String bdAppId;
+
+    @Value("${baidu-search.biz-type:}")
+    private String bdBizType;
+
+    @Value("${baidu-search.depart:}")
+    private String bdDepart;
+
+    @Value("${baidu-search.scene:}")
+    private String bdScene;
 
     private final HttpClient httpClient =
             HttpClient.newBuilder()
@@ -53,10 +87,13 @@ public class ExternalWebSearchService {
                     .build();
 
     /**
-     * 执行公开联网检索，返回与舆情/通用 SKILL 兼容的 {@code references[]} 结构。
+     * 执行联网检索，返回与舆情/通用 SKILL 兼容的 {@code references[]} 结构。
+     *
+     * <p>优先调用行内百度千帆 AI 智能搜索网关；网关未配置准入凭证、调用失败或无召回时，
+     * 降级至 Google News 中文 RSS → Bing Web RSS；全部不可用时安全降级返回空列表。
      *
      * @param query   检索关键词
-     * @param recency 可选时效过滤（如 day/week/month，追加至 Google News 查询语法）
+     * @param recency 可选时效过滤（day/week/month/year，映射至百度 searchRecencyFilter）
      * @param limit   返回条数上限（默认 8，最大 15）
      * @return 结构化检索结果，含 {@code query}、{@code provider}、{@code degraded}、{@code references}
      */
@@ -67,13 +104,19 @@ public class ExternalWebSearchService {
             return buildResponse(trimmedQuery, "none", true, "检索关键词为空", List.of());
         }
 
-        // 1. 优先查 Google News 中文 RSS（适合新闻/舆情核验及热点事件检索）
+        // 1. 优先走行内百度千帆 AI 智能搜索网关（行内可达，不依赖公网出口）
+        List<Map<String, Object>> refs = searchViaBaiduQianfan(trimmedQuery, recency, maxItems);
+        if (!refs.isEmpty()) {
+            return buildResponse(trimmedQuery, "baidu_qianfan", false, null, refs);
+        }
+
+        // 2. 降级至 Google News 中文 RSS（适合新闻/舆情核验及热点事件检索）
         String newsQuery = appendRecencyFilter(trimmedQuery, recency);
         String googleNewsUrl =
                 "https://news.google.com/rss/search?q="
                         + URLEncoder.encode(newsQuery, StandardCharsets.UTF_8)
                         + "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans";
-        List<Map<String, Object>> refs = fetchRssReferences(googleNewsUrl, maxItems, "google_news_rss");
+        refs = fetchRssReferences(googleNewsUrl, maxItems, "google_news_rss");
         if (!refs.isEmpty()) {
             return buildResponse(trimmedQuery, "google_news_rss", false, null, refs);
         }
@@ -90,7 +133,7 @@ public class ExternalWebSearchService {
             }
         }
 
-        // 2. 降级至 Bing Web RSS（补充常规网页问答场景）
+        // 3. 再降级至 Bing Web RSS（补充常规网页问答场景）
         String bingUrl =
                 "https://www.bing.com/search?q="
                         + URLEncoder.encode(trimmedQuery, StandardCharsets.UTF_8)
@@ -100,13 +143,113 @@ public class ExternalWebSearchService {
             return buildResponse(trimmedQuery, "bing_web_rss", false, null, refs);
         }
 
-        // 3. 全部公开源均无有效结果或网络受限：安全降级，返回空列表供智能体按规则标记“存疑/未找到来源”
+        // 4. 全部源均无有效结果或网络受限：安全降级，返回空列表供智能体按规则标记“存疑/未找到来源”
         return buildResponse(
                 trimmedQuery,
                 "degraded",
                 true,
-                "公开联网搜索暂未召回有效网页结果，已降级返回空列表",
+                "联网搜索暂未召回有效网页结果，已降级返回空列表",
                 List.of());
+    }
+
+    /**
+     * 调用行内百度千帆 AI 智能搜索网关并转换为标准化引用列表。
+     *
+     * <p>未配置准入凭证（actual-app-name/app-id/biz-type/depart/scene 任一缺失）时直接跳过，
+     * 由上层降级至公开 RSS；调用异常同样吞掉返回空列表，保证主链路不被打断。
+     */
+    private List<Map<String, Object>> searchViaBaiduQianfan(String query, String recency, int maxItems) {
+        if (!isBaiduConfigured()) {
+            log.info("[ext-web-search] 百度千帆准入凭证未配置，跳过行内网关检索，降级至公开 RSS");
+            return List.of();
+        }
+        try {
+            BdSearchMessage message = BdSearchMessage.builder().role(BD_ROLE_USER).content(query).build();
+            BdSearchParams params =
+                    BdSearchParams.builder()
+                            .messages(List.of(message))
+                            .resourceTypeFilter(
+                                    List.of(
+                                            BdSearchResourceTypeFilter.builder()
+                                                    .type("web")
+                                                    .topK(maxItems)
+                                                    .build()))
+                            .searchRecencyFilter(mapRecencyToBaidu(recency))
+                            .build();
+            BdSearchRequestBody body =
+                    BdSearchRequestBody.builder()
+                            .useOriginalMsg(false)
+                            .actualAppName(bdActualAppName)
+                            .appId(bdAppId)
+                            .bizFlowNo(UUID.randomUUID().toString().replace("-", ""))
+                            .bizType(bdBizType)
+                            .depart(bdDepart)
+                            .params(params)
+                            .productNo(BD_PRODUCT_NO)
+                            .reqFlowNo(UUID.randomUUID().toString().replace("-", ""))
+                            .requestDate(LocalDateTime.now().format(REQ_DATE_FMT))
+                            .scene(bdScene)
+                            .useCache(true)
+                            .userId("supervisor-websearch")
+                            .build();
+
+            BdSearchReturnObject result = bdSearchService.search(body);
+            List<BdSearchReference> references =
+                    result == null || result.getReferences() == null
+                            ? List.of()
+                            : result.getReferences();
+            List<Map<String, Object>> refs = new ArrayList<>(Math.min(references.size(), maxItems));
+            for (BdSearchReference ref : references) {
+                if (refs.size() >= maxItems) {
+                    break;
+                }
+                String title = cleanText(ref.getTitle());
+                String url = cleanText(ref.getUrl());
+                String content = cleanText(ref.getContent());
+                if (title.isBlank() && url.isBlank() && content.isBlank()) {
+                    continue;
+                }
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("title", title);
+                item.put("content", truncate(content, 400));
+                item.put("url", url);
+                item.put("date", normalizeBaiduDate(ref.getDate()));
+                item.put("website", firstNonBlank(cleanText(ref.getWebsite()), cleanText(ref.getWebAnchor())));
+                refs.add(item);
+            }
+            log.info(
+                    "[ext-web-search] 百度千帆检索 query={} recency={} 命中={}",
+                    query,
+                    recency,
+                    refs.size());
+            return refs;
+        } catch (Exception e) {
+            log.warn("[ext-web-search] 百度千帆网关检索失败，降级至公开 RSS: {}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    /** 判断百度千帆准入约定字段是否已全部配置。 */
+    private boolean isBaiduConfigured() {
+        return !bdActualAppName.isBlank()
+                && !bdAppId.isBlank()
+                && !bdBizType.isBlank()
+                && !bdDepart.isBlank()
+                && !bdScene.isBlank();
+    }
+
+    /** 将工具侧 recency 值映射为百度千帆 searchRecencyFilter 枚举（week/month/semiyear/year）。 */
+    private String mapRecencyToBaidu(String recency) {
+        if (recency == null || recency.isBlank()) {
+            return null;
+        }
+        return switch (recency.trim().toLowerCase(Locale.ROOT)) {
+            case "day", "1d" -> null; // 百度不支持天级，不过滤以保证召回
+            case "week", "7d" -> "week";
+            case "month", "30d" -> "month";
+            case "year", "1y" -> "year";
+            default -> null;
+        };
     }
 
     /** 请求指定 RSS 源并安全解析为标准化网页引用列表。 */
@@ -204,6 +347,22 @@ public class ExternalWebSearchService {
         }
     }
 
+    /** 归一化百度千帆返回的网页日期：能解析则转 yyyy-MM-dd，否则原样保留。 */
+    private String normalizeBaiduDate(String date) {
+        if (date == null || date.isBlank()) {
+            return "";
+        }
+        String trimmed = date.trim();
+        try {
+            return LocalDateTime.parse(trimmed, DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
+                    .toLocalDate()
+                    .format(OUTPUT_DATE_FORMAT);
+        } catch (Exception ignored) {
+            // 兼容纯日期等其它格式，截取前 10 位作为兜底
+            return trimmed.length() >= 10 ? trimmed.substring(0, 10) : trimmed;
+        }
+    }
+
     /** 从标题后缀或链接域名提取媒体站点名。 */
     private String extractWebsiteFromTitleOrUrl(String title, String url) {
         int dashIdx = title.lastIndexOf(" - ");
@@ -216,6 +375,15 @@ public class ExternalWebSearchService {
         } catch (Exception ignored) {
             return "";
         }
+    }
+
+    private String firstNonBlank(String... values) {
+        for (String v : values) {
+            if (v != null && !v.isBlank()) {
+                return v;
+            }
+        }
+        return "";
     }
 
     private String firstTagText(Element parent, String tagName) {

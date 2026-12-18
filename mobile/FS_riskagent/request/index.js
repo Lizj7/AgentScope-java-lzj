@@ -11,6 +11,7 @@ import { alertMessage } from "@/common/utils/toolJS/messageToast.js";
  *                 multipart/form-data
  *                 application/json 默认
  *                 application/x-www-form-urlencoded
+ *         showBizError：boolean 业务错误时是否显示 alertMessage
  *        }
  * @returns
  */
@@ -46,9 +47,11 @@ export const httpRequest = (options) => {
           }
           if (result.successed) {
             if (result.returnObject.success !== null && result.returnObject.success === false) {
-                alertMessage(
-                  `错误码[${result.returnObject.errorCode}]：${result.returnObject.message}`
-                );
+                if (options.showBizError !== false) {
+                  alertMessage(
+                    `错误码[${result.returnObject.errorCode}]：${result.returnObject.message}`
+                  );
+                }
                 reject(result.returnObject || {});
             } else{
                 resolve(result.returnObject || {});

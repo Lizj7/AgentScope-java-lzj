@@ -270,11 +270,20 @@ public class SubagentTaskDispatcher {
     /**
      * 【定时异步调度 | Spring @Scheduled(fixedDelayString)】
      * 低频兜底扫描 queued 队列，确保多实例部署或重启恢复场景下不漏拉排队任务。
+     *
+     * <p>INFO 级心跳日志：每轮打印一次触发时间与本轮晋升/投递数量，便于确认定时器在正常调用执行。
      */
     @Scheduled(fixedDelayString = "${platform.supervisor.concurrency.poll-interval-ms:5000}")
     public void pollQueuedTasks() {
+        long startNanos = System.nanoTime();
         try {
-            tryDispatchPending();
+            int dispatched = tryDispatchPending("scheduled");
+            log.info(
+                    "[DISPATCHER] 定时扫描完成 instance={} triggeredAt={} dispatched={} costMs={}",
+                    instanceId,
+                    java.time.LocalDateTime.now(),
+                    dispatched,
+                    (System.nanoTime() - startNanos) / 1_000_000L);
         } catch (Exception e) {
             log.warn("[DISPATCHER] 定时扫描 queued 队列异常: {}", e.getMessage());
         }
@@ -285,8 +294,16 @@ public class SubagentTaskDispatcher {
      * 任务至 {@code running}，随后在锁外投递执行器；若本副本线程池满载则退回 {@code queued} 交由其他副本执行。
      */
     public int tryDispatchPending() {
+        return tryDispatchPending("event");
+    }
+
+    /** 带触发源标识的调度入口，便于日志区分"事件驱动补位"与"定时兜底扫描"两种来源。 */
+    private int tryDispatchPending(String triggerSource) {
         List<PromotedCandidate> promoted = promoteEligibleCandidatesUnderDbLock();
         if (promoted.isEmpty()) {
+            // 常态路径（无候选/配额满/未抢到行锁）用 debug，避免 INFO 刷屏；排查时调 DEBUG 可见
+            log.info("[DISPATCHER] 本轮无可晋升任务 source={} instance={}"
+            , triggerSource, instanceId);
             return 0;
         }
         int dispatched = 0;

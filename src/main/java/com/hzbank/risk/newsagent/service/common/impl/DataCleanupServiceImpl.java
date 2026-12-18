@@ -2,7 +2,6 @@ package com.hzbank.risk.newsagent.service.common.impl;
 
 import com.hzbank.risk.newsagent.config.platform.PlatformProperties;
 import com.hzbank.risk.newsagent.mapper.platform.JngAgentRunEventMapper;
-import com.hzbank.risk.newsagent.mapper.platform.JngAgentSessionMapper;
 import com.hzbank.risk.newsagent.service.common.persistent.DataCleanupService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -16,9 +15,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
-import java.util.HashSet;
+import java.nio.file.attribute.FileTime;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 
@@ -32,7 +32,6 @@ public class DataCleanupServiceImpl implements DataCleanupService {
     private static final int BATCH_SIZE = 100;
 
     private final JngAgentRunEventMapper jngAgentRunEventMapper;
-    private final JngAgentSessionMapper jngAgentSessionMapper;
     private final PlatformProperties platformProperties;
 
     /** NAS 工作区根目录，复用 nas.readWirte。 */
@@ -70,56 +69,40 @@ public class DataCleanupServiceImpl implements DataCleanupService {
         int retentionDays = platformProperties.getDataCleanupRetentionDays();
         Path root = Path.of(workspaceRoot).toAbsolutePath().normalize();
         if (!Files.isDirectory(root)) {
-            log.warn("NAS workspaces 目录不存在，跳过过期工作区清理：{}", root);
+            log.warn("NAS workspaces 目录不存在，跳过过期任务目录清理：{}", root);
             return 0;
         }
 
-        log.info("开始清理超过 {} 天的 NAS 过期任务临时目录（tmp/work/skills），根目录：{}", retentionDays, root);
+        Instant deadline = Instant.now().minus(retentionDays, ChronoUnit.DAYS);
+        log.info("开始清理修改时间超过 {} 天的 NAS 过期任务目录，根目录：{}", retentionDays, root);
         AtomicLong fileCount = new AtomicLong(0);
-        int batchNo = 0;
-        int offset = 0;
+        AtomicLong deletedTaskDirs = new AtomicLong(0);
 
-        while (true) {
-            // offset 分页：查一批过期 session_id（ORDER BY id + LIMIT offset, batchSize）
-            List<String> sessionIds = jngAgentSessionMapper.selectExpiredSessionIds(offset, BATCH_SIZE, retentionDays);
-            if (sessionIds == null || sessionIds.isEmpty()) {
-                break;
-            }
-
-            batchNo++;
-            Set<String> sessionIdSet = new HashSet<>(sessionIds);
-
-            try (Stream<Path> walk = Files.walk(root)) {
-                walk.filter(Files::isDirectory)
-                    .filter(dir -> {
-                        if (dir.getFileName() == null) {
-                            return false;
+        try (Stream<Path> walk = Files.walk(root)) {
+            // 只处理 .../tasks/{taskId} 这一层目录（实际结构：{workspaceRoot}/{operNo}/{conversationId}/tasks/{taskId}）
+            walk.filter(Files::isDirectory)
+                .filter(dir -> {
+                    Path parent = dir.getParent();
+                    return parent != null && "tasks".equals(parent.getFileName().toString());
+                })
+                .forEach(taskDir -> {
+                    try {
+                        // 按任务目录自身最后修改时间判断是否过期（长期未被触碰即视为过期）
+                        FileTime mtime = Files.getLastModifiedTime(taskDir);
+                        if (mtime.toInstant().isBefore(deadline)) {
+                            deleteRecursively(taskDir, fileCount);
+                            deletedTaskDirs.incrementAndGet();
+                            log.info("已删除过期任务目录：{}", taskDir);
                         }
-                        String name = dir.getFileName().toString();
-                        return "tmp".equals(name) || "work".equals(name) || "skills".equals(name);
-                    })
-                    .forEach(subDir -> {
-                        // 路径结构：.../tasks/{sessionId}/{tmp|work|skills}
-                        Path sessionDir = subDir.getParent();
-                        Path tasksDir = sessionDir == null ? null : sessionDir.getParent();
-                        if (tasksDir == null || !tasksDir.getFileName().toString().equals("tasks")) {
-                            return;
-                        }
-                        String sessionId = sessionDir.getFileName().toString();
-                        if (sessionIdSet.contains(sessionId)) {
-                            deleteRecursively(subDir, fileCount);
-                        }
-                    });
-            } catch (IOException e) {
-                log.error("遍历 NAS 目录树异常，根目录：{}", root, e);
-                return (int) fileCount.get();
-            }
-
-            offset += sessionIds.size();
-            log.info("第 {} 批：{} 个会话，累计删除 {} 个文件", batchNo, sessionIds.size(), fileCount.get());
+                    } catch (IOException e) {
+                        log.warn("读取或检查任务目录失败：{}", taskDir, e);
+                    }
+                });
+        } catch (IOException e) {
+            log.error("遍历 NAS 目录树异常，根目录：{}", root, e);
         }
 
-        log.info("NAS tmp 文件清理完成，共 {} 批，删除 {} 个文件", batchNo, fileCount.get());
+        log.info("NAS 过期任务目录清理完成，删除 {} 个任务目录、{} 个文件", deletedTaskDirs.get(), fileCount.get());
         return (int) fileCount.get();
     }
 

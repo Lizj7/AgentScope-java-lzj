@@ -26,7 +26,9 @@ public class SensitiveWordsConfig {
         FilterRegistrationBean<SensitiveWordsFilter> filterRegistrationBean = new FilterRegistrationBean<>();
         List<String> whiteList = CollUtil.newArrayList(
                 "/file/uploadFile", "/mcp", "/whiteList/mcp", "/api/v1",
-                "/utility/imageParse/recognize", "/utility/msgPush"
+                // /utility 下所有接口统一放行（含 imageParse/recognize、msgPush/*、mail/sendPdfReportMail、pc|mobile/filePreview）
+                "/whiteList/utility/docCenter/download",
+                "/utility"
         );
         filterRegistrationBean.setFilter(new SensitiveWordsFilter(dangerousCharacters, sensitiveWords, whiteList));
         filterRegistrationBean.addUrlPatterns("/*");

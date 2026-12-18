@@ -273,7 +273,10 @@ public class SessionExecutionCoordinator {
                         checkpoint.sessionId(),
                         checkpoint.runId());
                 stop(checkpoint.sessionId());
+                return;
             }
+            // 同步续期沙箱 TTL（如果有沙箱且即将到期）
+            runtime.renewSandboxIfDue();
         } catch (RuntimeException exception) {
             LOGGER.warn(
                     "Unable to renew runtime lease for session {} and run {}",

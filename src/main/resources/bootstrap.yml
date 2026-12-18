@@ -2,6 +2,11 @@ server:
   port: 8081
   #开启tomcat访问日志，输出到 /home/app/logs/event.log
   tomcat:
+    threads:
+      max: 60
+      min-spare: 12
+    mbeanregistry:
+      enabled: true
     basedir: '${user.dir}/logs'
     accesslog:
       enabled: true
@@ -50,8 +55,8 @@ spring:
       discovery:
         server-addr: 197.68.6.246:8848,197.68.6.247:8848,197.68.6.248:8848
         # 鉴权
-        username: ${NACOS_USERNAME:public}
-        password: ${NACOS_PASSWORD:}
+        username: public
+        password: public
         # 组
         group: DEFAULT_GROUP
         # 集群
@@ -62,8 +67,8 @@ spring:
       config:
         server-addr: 197.68.6.246:8848,197.68.6.247:8848,197.68.6.248:8848
         # 鉴权
-        username: ${NACOS_USERNAME:public}
-        password: ${NACOS_PASSWORD:}
+        username: public
+        password: public
         file-extension: yaml
         # 组
         group: DEFAULT_GROUP
@@ -107,7 +112,7 @@ spring:
 
 jasypt:
   encryptor:
-    password: ${JASYPT_ENCRYPTOR_PASSWORD:}
+    password: HZbank@968
     algorithm: PBEWithMD5AndDES
     iv-generator-classname: org.jasypt.iv.NoIvGenerator
 
@@ -131,7 +136,7 @@ hespCloud:
 #          - addresses: nacos.cm.hzbsit:8848
 #            location: DEFAULT_GROUP
 #            username: nacos
-#            password: ${HE_NACOS_PASSWORD_1:}
+#            password: bmFjb3M=
 #      # --- 注册中心 2 (风险NACOS) ---
 #      - registryProtocol: NACOS
 #        clusterName: cluster-2
@@ -139,7 +144,7 @@ hespCloud:
 #          - addresses: 197.68.6.246:8848,197.68.6.247:8848,197.68.6.248:8848
 #            location: DEFAULT_GROUP
 #            username: public
-#            password: ${HE_NACOS_PASSWORD_2:}
+#            password: cHVibGlj
   actuator:
     liveCheck:
       enabled: true

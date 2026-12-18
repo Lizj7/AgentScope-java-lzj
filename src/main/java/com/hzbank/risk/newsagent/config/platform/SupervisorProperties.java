@@ -35,6 +35,9 @@ public class SupervisorProperties {
     /** 是否为主智能体开启基础联网检索能力（优先复用外网 ext_web_search）。 */
     private boolean webSearchEnabled = true;
 
+    /** 是否为主智能体开启 AIGC 风险问答能力（调用中间站 AIGCQ006 SSE 长连接，默认关闭需显式开启）。 */
+    private boolean riskQaEnabled = true;
+
     /**
      * 主智能体系统提示词对应的数据库 SKILL 名称（存于 {@code pmg_skill}/{@code pmg_skill_version}）；
      * 每轮动态读取最新已发布版本，支持在 SKILL 工作台直接修改生效，数据库缺失时回退至 classpath 兜底模板。

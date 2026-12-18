@@ -4,11 +4,14 @@ import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import com.alibaba.opensandbox.sandbox.Sandbox;
@@ -19,6 +22,7 @@ import com.alibaba.opensandbox.sandbox.domain.models.execd.executions.RunCommand
 import com.alibaba.opensandbox.sandbox.domain.models.execd.filesystem.WriteEntry;
 import com.alibaba.opensandbox.sandbox.domain.models.sandboxes.Host;
 import com.alibaba.opensandbox.sandbox.domain.models.sandboxes.PVC;
+import com.alibaba.opensandbox.sandbox.domain.models.sandboxes.SandboxRenewResponse;
 import com.alibaba.opensandbox.sandbox.domain.models.sandboxes.Volume;
 
 import io.agentscope.core.agent.RuntimeContext;
@@ -26,6 +30,10 @@ import io.agentscope.harness.agent.sandbox.AbstractBaseSandbox;
 import io.agentscope.harness.agent.sandbox.ExecResult;
 import io.agentscope.harness.agent.sandbox.SandboxException;
 import io.agentscope.harness.agent.sandbox.SandboxFileTransfer;
+import lombok.Data;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -44,7 +52,9 @@ import lombok.extern.slf4j.Slf4j;
  * （{@code OutputMessage.text}），二进制数据无法经由命令 stdout 传输而不被破坏 ——
  * 因此两个方向都改为：先在沙箱内落地一个 tar 文件，再用二进制安全的 {@code files()} API 搬运。
  */
+
 @Slf4j
+@Getter
 public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFileTransfer {
 
     /** 存放 tar 归档的沙箱内临时路径前缀；关闭时会清理。 */
@@ -94,13 +104,17 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         try {
             if (sandboxState.isSandboxOwned()) {
                 // 本适配层创建的沙箱：直接销毁释放容器与宿主机算力。
-                current.kill();
-                log.info("[sandbox-opensandbox] Sandbox killed: {}", currentSandboxId);
+//                log.info(
+//                        "[sandbox-opensandbox] Killing sandbox: {}. Stack trace:",
+//                        currentSandboxId,
+//                        new Exception("Shutdown call stack"));
+//                current.pause();
+//                log.info("[sandbox-opensandbox] Sandbox paused 1: {}", currentSandboxId);
             } else {
                 // 外部注入的沙箱：仅暂停，保留给调用方复用。
                 current.pause();
                 log.info(
-                        "[sandbox-opensandbox] Sandbox paused (externally owned): {}",
+                        "[sandbox-opensandbox] Sandbox paused 2 (externally owned): {}",
                         currentSandboxId);
             }
         } catch (Exception e) {
@@ -111,7 +125,8 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
                     e.getMessage());
         } finally {
             try {
-                current.close();
+//                log.warn("[sandbox-opensandbox] will close: {}");
+//                current.close();
             } catch (Exception e) {
                 log.warn("[sandbox-opensandbox] Failed to close handle: {}", e.getMessage());
             }
@@ -136,7 +151,9 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
                 this.handle = connect(existingId);
                 log.debug("[sandbox-opensandbox] Reattached to sandbox: {}", existingId);
                 notifySandboxCreated(existingId);
+                notifySandboxReady();
                 return;
+
             } catch (Exception e) {
                 log.warn(
                         "[sandbox-opensandbox] Could not reattach to sandbox {} ({}); creating a"
@@ -152,12 +169,64 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         this.handle = created;
         sandboxState.setSandboxId(created.getId());
         notifySandboxCreated(created.getId());
+        notifySandboxReady();
         log.info(
                 "[sandbox-opensandbox] Created sandbox: id={}, image={}, workspaceRoot={}, volumesCount={}",
                 created.getId(),
                 sandboxState.getImage(),
                 sandboxState.getWorkspaceRoot(),
                 sandboxState.getVolumes() == null ? 0 : sandboxState.getVolumes().size());
+    }
+
+    // ------------------------------------------------------------------
+    // 续期
+    // ------------------------------------------------------------------
+
+    /**
+     * 调用 OpenSandbox SDK 续期当前沙箱 TTL。
+     *
+     * @param extension 续期时长，例如 {@code Duration.ofHours(1)}
+     * @return 续期后服务端返回的到期时间
+     */
+    public OffsetDateTime renew(Duration extension) {
+        Sandbox current = this.handle;
+        if (current == null) {
+            throw new IllegalStateException(
+                    "Sandbox not started, cannot renew: " + sandboxState.getSandboxId());
+        }
+        SandboxRenewResponse response = current.renew(extension);
+        log.info("[sandbox-renewal] Renewed sandbox response:{} ",response);
+        sandboxState.setExpiresAt(response.getExpiresAt());
+        sandboxState.setLastRenewalAt(Instant.now());
+        sandboxState.setRenewalFailures(0);
+        log.info(
+                "[sandbox-renewal] Renewed sandbox {}: expiresAt={}",
+                sandboxState.getSandboxId(),
+                response.getExpiresAt());
+        return response.getExpiresAt();
+    }
+
+    /**
+     * 检查到期时间，如果即将到期则续期。
+     *
+     * @param renewBeforeMinutes 提前多少分钟续期（例如 5 表示到期前 5 分钟触发续期）
+     * @param extension          续期时长
+     * @return 是否执行了续期
+     */
+    public boolean renewIfDue(int renewBeforeMinutes, Duration extension) {
+        OffsetDateTime expiresAt = sandboxState.getExpiresAt();
+        if (expiresAt == null) {
+            log.warn(
+                    "[sandbox-renewal] Sandbox {} has no expiresAt, skipping renewal check",
+                    sandboxState.getSandboxId());
+            return false;
+        }
+        OffsetDateTime threshold = expiresAt.minusMinutes(renewBeforeMinutes);
+        if (OffsetDateTime.now().isBefore(threshold)) {
+            return false;
+        }
+        renew(extension);
+        return true;
     }
 
     /** 安全触发沙箱创建/重连成功回调，异常仅记告警不阻断沙箱启动。 */
@@ -171,6 +240,22 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
             log.warn(
                     "[sandbox-opensandbox] onSandboxCreated callback failed for sandbox {}: {}",
                     sandboxId,
+                    e.getMessage());
+        }
+    }
+
+    /** 安全触发沙箱就绪回调，异常仅记告警不阻断沙箱启动。 */
+    private void notifySandboxReady() {
+        Consumer<OpenSandboxSandbox> callback = sandboxState.getOnSandboxReady();
+        if (callback == null) {
+            return;
+        }
+        try {
+            callback.accept(this);
+        } catch (RuntimeException e) {
+            log.warn(
+                    "[sandbox-opensandbox] onSandboxReady callback failed for sandbox {}: {}",
+                    sandboxState.getSandboxId(),
                     e.getMessage());
         }
     }
@@ -192,10 +277,13 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
 
     /** 按沙箱 id 重连既有沙箱。 */
     private Sandbox connect(String sandboxId) {
-        return Sandbox.connector()
+        Sandbox existing = Sandbox.connector()
                 .sandboxId(sandboxId)
                 .connectionConfig(buildConnectionConfig())
                 .connect();
+        sandboxState.setExpiresAt(existing.getInfo().getExpiresAt());
+        sandboxState.setLastRenewalAt(Instant.now());
+        return existing;
     }
 
     /** 新建沙箱；状态中已固化的镜像、最小挂载卷、TTL、元数据、资源与扩展参数在此重放。 */
@@ -208,12 +296,6 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         if (sandboxState.getEnvironment() != null && !sandboxState.getEnvironment().isEmpty()) {
             builder.env(sandboxState.getEnvironment());
         }
-        if (sandboxState.getResource() != null && !sandboxState.getResource().isEmpty()) {
-            builder.resource(sandboxState.getResource());
-        }
-        if (sandboxState.getEntrypoint() != null && !sandboxState.getEntrypoint().isEmpty()) {
-            builder.entrypoint(sandboxState.getEntrypoint());
-        }
         List<Volume> volumes = buildVolumes(sandboxState.getVolumes());
         Map<String, String> effectiveExtensions =
                 filterExtensionsForVolumes(sandboxState.getExtensions(), !volumes.isEmpty());
@@ -223,19 +305,21 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         if (sandboxState.getMetadata() != null && !sandboxState.getMetadata().isEmpty()) {
             builder.metadata(sandboxState.getMetadata());
         }
-        if (sandboxState.getTimeoutSeconds() != null && sandboxState.getTimeoutSeconds() > 0) {
-            builder.timeout(Duration.ofSeconds(sandboxState.getTimeoutSeconds()));
-        }
         if (!volumes.isEmpty()) {
             builder.volumes(volumes);
         }
+        Sandbox created = builder.build();
+        sandboxState.setExpiresAt(created.getInfo().getExpiresAt());
+        sandboxState.setLastRenewalAt(Instant.now());
         log.info(
-                "[sandbox-opensandbox] Creating sandbox: image={}, workspaceRoot={}, volumes={}, extensions={}",
+                "[sandbox-opensandbox] Creating sandbox: id={}, image={}, workspaceRoot={}, volumes={}, extensions={}, expiresAt={}",
+                created.getId(),
                 sandboxState.getImage(),
                 sandboxState.getWorkspaceRoot(),
                 sandboxState.getVolumes(),
-                effectiveExtensions);
-        return builder.build();
+                effectiveExtensions,
+                created.getInfo().getExpiresAt());
+        return created;
     }
 
     /**
@@ -347,7 +431,7 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
             log.debug("API Key: {}", maskSecret(sandboxState.getApiKey()));
             log.debug("UseServerProxy: {}", sandboxState.isUseServerProxy());
         }
-        
+
         ConnectionConfig.Builder builder = ConnectionConfig.builder();
         if (notBlank(sandboxState.getDomain())) {
             builder.domain(sandboxState.getDomain());
@@ -608,3 +692,4 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         return Map.copyOf(sandboxState.getEnvironment());
     }
 }
+

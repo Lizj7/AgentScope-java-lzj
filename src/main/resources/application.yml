@@ -7,8 +7,8 @@ spring:
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
     url: jdbc:mysql://158.1.9.10:4000/riskagent?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&rewriteBathedStatements=true
-    username: ${DB_USERNAME:riskagent}
-    password: ${DB_PASSWORD:}
+    username: riskagent
+    password: riskagent
     type: com.zaxxer.hikari.HikariDataSource
     hikari:
       auto-commit: true
@@ -101,9 +101,9 @@ knife4j:
     # 是否开启BasicHttp功能
     enable: false
     # basic用户名
-    username: ${KNIFE4J_USERNAME:admin}
+    username: admin
     # basic密码
-    password: ${KNIFE4J_PASSWORD:}
+    password: admin
     # 自定义文档集合，该属性是数组
     #documents:
     # 所属分组
@@ -135,9 +135,9 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,shutdown,info
+        include: health,shutdown,info,metrics
       path-mapping:
-        health: ready #由于dap改了本身springboot的规范，因此这里就转义了
+        health: health
         info: live #由于dap改了本身springboot的规范，因此这里就转义了
         shutdown: stopservice #由于dap改了本身springboot的规范，因此这里就转义了
   # 链路追踪
@@ -174,7 +174,7 @@ xxl:
       logPath: ${user.dir}/logs/${spring.application.name:risk-agent}/xxl-job-logs/
       # 执行器日志保留天数
       logRetentionDays: 7
-    # accessToken: ${XXL_JOB_ACCESS_TOKEN:}
+    accessToken: HZ_BANK_adfc3491-5fb4-4913-bd2d-7c4a5785b464
 
 # forest配置
 forest:
@@ -221,6 +221,8 @@ forest:
     huiyan.url: http://197.68.14.110:8080
     # 消息推送
     mpss.url: http://158.1.9.197:9080
+    # 公共服务地址
+    riskAuth.url: http://197.68.6.110:7005/micro-risk-auth-check
   # 自定义全局拦截器
   interceptors:
     - com.hzbank.risk.newsagent.config.ForestInterceptor
@@ -242,8 +244,8 @@ forest:
 ecm:
   subsysCode: SUBSYS_ATFR_DATASEARCH
   bmId: '001403'
-  accessKey: ${ECM_ACCESS_KEY:}
-  secretKey: ${ECM_SECRET_KEY:}
+  accessKey: uYULQ8bPKT1R33c8PHP00U9S6WFCQTyi
+  secretKey: zfd0g76m7hT6QtBR
   msUa: http://www.necmcmn.hzb:7002/ecm/ms-ua
   fileUa: http://www.necmcmn.hzb:7003/ecm/file-ua
 
@@ -282,6 +284,11 @@ aigc:
     loginChannel: "1"
     userId: "221588"
 
+# 邮件配置
+mail:
+  reportSubject: 舆情排查-{title}
+  reportContent: 请查收{title}报告。
+
 # 文件上传配置
 file:
   uploadHandler:
@@ -292,10 +299,22 @@ file:
       module: common
       maxUploadSize: 10485760
 
+# 文档中台
+docCenter:
+  baseUrl: http://158.1.82.11:6699/open
+  previewQuerystring: /api/preview/v1/files/{fileId}/link?type={type}&_w_third_appNo={agentAppNo}
+  ak: AKXUNJIANJICHENG
+  sk: SKmqvsakvxtagoee
+  agentAppNo: RIAG
+  # 本应用对外下载接口完整地址前缀（含 /risk-agent），用于文档中台 download_url 回跳；生产在 application-lp.yml 覆盖
+  downloadBaseUrl: http://197.68.6.110:7005/risk-agent
+
+
+
 # 服务器IP
 serverIps:
 
-app-no:
+app-no: 300103
 app-name: risk-agent
 
 # 翻译配置
@@ -353,8 +372,8 @@ heagle:
 
 
 nas:
-  read: /home/app/nas-data/archives  #skill内文件存到该目录下
-  readWirte: /home/app/nas-data/workspaces
+  read: /home/kf4887/sandbox-test/archives  #skill内文件存到该目录下
+  readWirte: /home/kf4887/sandbox-test/workspaces
 
 # 百度千帆AI智能搜索 - 准入约定字段（与申请准入时填写值保持一致）
 baidu-search:
@@ -379,46 +398,59 @@ platform:
   # 数据库名称
   database-name: riskwarndb
   # LLM 配置
-  llm-api-key: ${LLM_API_KEY:}
+  llm-api-key: 46e7d4859936e433b503b3d907547f6c5c0566085873f24b07436d7d2da43d59
   llm-base-url: http://197.68.36.198:9080/aigc/qa/AIGCQ099/v1
   llm-model: deepseek-chat-v4
   llm-models: deepseek-chat-v4,qwen-chat-3.8
   # AgentScope Runtime 配置
-  runtime-workers: ${PLATFORM_RUNTIME_WORKERS:16}
+  runtime-workers: ${PLATFORM_RUNTIME_WORKERS:4}
   runtime-queue-capacity: ${PLATFORM_RUNTIME_QUEUE_CAPACITY:32}
-  runtime-lease-seconds: ${PLATFORM_RUNTIME_LEASE_SECONDS:300}
-  runtime-recovery-interval-ms: ${PLATFORM_RUNTIME_RECOVERY_INTERVAL_MS:60000}
-  # 主子智能体三级并发限流配置（基于 TiDB 分布式行锁全局生效）
+  runtime-lease-seconds: ${PLATFORM_RUNTIME_LEASE_SECONDS:900}
+
+  # ========== 主子智能体（Super-Agent / Claw 模式）与三级并发限流配置 ==========
   supervisor:
+    enabled: ${PLATFORM_SUPERVISOR_ENABLED:true}
+    temperature: 0.1
+    max-iterations: 12
+    history-window-messages: 20
+    web-search-enabled: true
+    # 主智能体系统提示词对应的数据库 SKILL 名称（可在前端 SKILL 工作台直接修改并发布新版本实时生效）
+    system-prompt-skill-name: ${PLATFORM_SUPERVISOR_PROMPT_SKILL:supervisor-system-prompt}
+    # 子智能体白名单（新增子智能体按需追加至此）
+    allowed-subagents:
+      - agent-risk-patrol-analyst
+      - agent-python-sandbox-runner
     concurrency:
-      per-conversation: ${PLATFORM_SUPERVISOR_PER_CONVERSATION:2}
-      per-operator: ${PLATFORM_SUPERVISOR_PER_OPERATOR:4}
-      global-max: ${PLATFORM_SUPERVISOR_GLOBAL_MAX:12}
-      poll-interval-ms: ${PLATFORM_SUPERVISOR_POLL_INTERVAL_MS:5000}
-  # OpenSandbox 沙箱服务配置
+      per-conversation: 2
+      per-operator: 4
+      global-max: 8
+      poll-interval-ms: 5000
+
+  # ========== OpenSandbox 沙箱服务配置（仅对子智能体生效，主智能体绝不开放沙箱） ==========
   sandbox:
-    enabled: false
+    enabled: true
     domain: "http://aigw.agent.hzbdev:8099/sbse/server"
     protocol: http
-    image: "harbor.kubewave.hzbtest/hzbank-kaiyang-agent-docker/opensandbox-code-interpreter:v1.0.1"
-    api-key: "${PLATFORM_SANDBOX_API_KEY:}"
-    workspace-root: /workspace
-    timeout-seconds: ${PLATFORM_SANDBOX_TIMEOUT_SECONDS:1800}
+    image: "harbor.kubewave.hzbtest/hzbank-kaiyang-agent-docker/opsb-riskpool-pool:2026.11.12"
+    api-key: "0cd3ad8e-06c4-4c66-acc2-61caa6fb19dd"
+    workspace-root: /home/app/nas-data/workspace
     use-server-proxy: true
     # 池化模式（poolRef）与 volumes 挂载互斥，服务端会拒绝该组合，故移除 poolRef 改用 BatchSandbox 镜像模式创建沙箱
     # extensions: {}
     # 沙箱存储挂载：基于内网 BatchSandbox PVC + subPath 按当前任务最小子树隔离；留空的条目启动时跳过并告警
     volumes:
       - name: task-workspace
-        claim-name: "${PLATFORM_SANDBOX_PVC_CLAIM:pvc-agentrisksandbox-nas}"
-        sub-path: "workspaces/{taskSubPath}"
-        mount-path: /workspace
+        claim-name: "pvc-agentrisksandbox-nas"
+        sub-path: "workspaces/sandbox-test"
+        mount-path: /home/app/nas-data/workspace
         read-only: false
-  # Skill 缓存和运行目录
-  skill-cache-root: ${PLATFORM_SKILL_CACHE_ROOT:data/skill-cache}
-  runtime-run-root: ${PLATFORM_RUNTIME_RUN_ROOT:data/runtime-runs}
-  # skill-cache-root: ${PLATFORM_SKILL_CACHE_ROOT:/home/app/nas-data/workspaces/skill-cache}
-  # runtime-run-root: ${PLATFORM_RUNTIME_RUN_ROOT:/home/app/nas-data/workspaces}
+    # 沙箱 TTL 续期相关配置
+    renewal:
+      enabled: true
+      before: 5m
+      extension: 10m
+      maxFailures: 3
+
   # 数据清理保留天数（超过该天数的 session/run/event/NAS tmp 将被清理）
   data-cleanup-retention-days: ${PLATFORM_DATA_CLEANUP_RETENTION_DAYS:15}
   application-root: ${PLATFORM_APPLICATION_ROOT:.}

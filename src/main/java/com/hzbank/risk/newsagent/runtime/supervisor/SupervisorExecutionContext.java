@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hzbank.risk.newsagent.entity.platform.PmgAgentEntity;
 import com.hzbank.risk.newsagent.repository.platform.SessionQueryRepository;
 import com.hzbank.risk.newsagent.repository.platform.SupervisorTaskRepository;
+import com.hzbank.risk.newsagent.service.ExternalCall.RiskQaService;
 import com.hzbank.risk.newsagent.service.platform.ExternalWebSearchService;
 import com.hzbank.risk.newsagent.service.platform.SubagentTaskDispatcher;
 import com.hzbank.risk.newsagent.service.platform.SubagentTaskDispatcher.DispatchResult;
@@ -32,6 +33,9 @@ public final class SupervisorExecutionContext {
     private final SessionQueryRepository sessionQueryRepository;
     private final SupervisorWorkspaceService workspaceService;
     private final ExternalWebSearchService webSearchService;
+    private final RiskQaService riskQaService;
+    /** 当前请求的 JWT token（由 AuthJetInterceptor 注入 OperBaseInfo，在 web 请求线程内提取后传入）。 */
+    private final String token;
     private final ObjectMapper objectMapper;
     private final BiConsumer<String, Object> sseEmitter;
     private final AtomicInteger dispatchSequence = new AtomicInteger(0);
@@ -50,6 +54,8 @@ public final class SupervisorExecutionContext {
             SessionQueryRepository sessionQueryRepository,
             SupervisorWorkspaceService workspaceService,
             ExternalWebSearchService webSearchService,
+            RiskQaService riskQaService,
+            String token,
             ObjectMapper objectMapper,
             BiConsumer<String, Object> sseEmitter) {
         this.conversationId = conversationId;
@@ -64,6 +70,8 @@ public final class SupervisorExecutionContext {
         this.sessionQueryRepository = sessionQueryRepository;
         this.workspaceService = workspaceService;
         this.webSearchService = webSearchService;
+        this.riskQaService = riskQaService;
+        this.token = token;
         this.objectMapper = objectMapper;
         this.sseEmitter = sseEmitter;
     }
@@ -114,6 +122,14 @@ public final class SupervisorExecutionContext {
 
     public ExternalWebSearchService webSearchService() {
         return webSearchService;
+    }
+
+    public RiskQaService riskQaService() {
+        return riskQaService;
+    }
+
+    public String token() {
+        return token;
     }
 
     public ObjectMapper objectMapper() {

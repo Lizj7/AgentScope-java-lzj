@@ -42,19 +42,19 @@ public class DataCleanupSchedule {
     }
 
     @XxlJob("agentNasTmpCleanup")
-    @XxlJobTrace("智能体NAS临时文件清理")
+    @XxlJobTrace("智能体NAS过期任务目录清理")
     public void agentNasTmpCleanup() {
         String jobName = "agentNasTmpCleanup";
 
         try {
-            log.info("开始执行 NAS 临时文件清理任务");
-            XxlJobHelper.log("<br>----------- 开始执行 NAS 临时文件清理任务 -----------");
+            log.info("开始执行 NAS 过期任务目录清理任务");
+            XxlJobHelper.log("<br>----------- 开始执行 NAS 过期任务目录清理任务 -----------");
 
             int deletedCount = dataCleanupService.agentNasTmpCleanup();
 
-            log.info("NAS 临时文件清理完成，删除 {} 个文件", deletedCount);
+            log.info("NAS 过期任务目录清理完成，删除 {} 个文件", deletedCount);
             XxlJobHelper.log("<br>----------- 清理完成，删除 " + deletedCount + " 个文件 -----------");
-            XxlJobHelper.handleSuccess("NAS 临时文件清理完成，删除 " + deletedCount + " 个文件");
+            XxlJobHelper.handleSuccess("NAS 过期任务目录清理完成，删除 " + deletedCount + " 个文件");
 
         } catch (Exception e) {
             log.error("{}任务执行失败", jobName, e);

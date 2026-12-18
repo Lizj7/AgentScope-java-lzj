@@ -29,6 +29,8 @@ import com.hzbank.risk.newsagent.runtime.taskworkspace.TaskWorkspaceDataService;
 import com.hzbank.risk.newsagent.runtime.taskworkspace.TaskWorkspaceToolSupport;
 import com.hzbank.risk.newsagent.service.platform.RuntimeJournalService;
 import com.hzbank.risk.newsagent.service.sandbox.opensandbox.OpenSandboxFilesystemSpec;
+import com.hzbank.risk.newsagent.service.sandbox.opensandbox.OpenSandboxSandbox;
+import com.hzbank.risk.newsagent.service.sandbox.opensandbox.OpenSandboxState;
 import com.hzbank.risk.newsagent.service.sandbox.opensandbox.VolumeMount;
 import com.hzbank.risk.newsagent.workflow.platform.WorkflowGuard;
 import com.hzbank.risk.newsagent.workflow.platform.WorkflowManifestValidator;
@@ -147,6 +149,56 @@ public class AgentScopeRuntime {
     @org.springframework.beans.factory.annotation.Autowired
     @org.springframework.context.annotation.Lazy
     private SessionExecutionCoordinator executionCoordinator;
+
+    /** 当前活跃的 OpenSandbox 沙箱（仅 sandbox.enabled 时有效）。 */
+    private volatile OpenSandboxSandbox activeSandbox;
+
+    /**
+     * 续期当前会话的沙箱 TTL（如果即将到期）。
+     * 由 {@link SessionExecutionCoordinator} 的心跳定时任务调用。
+     *
+     * <p>续期策略（可配置）：
+     * <ul>
+     *   <li>到期前 {@code platform.sandbox.renewal-before} 触发续期</li>
+     *   <li>每次续期延长 {@code platform.sandbox.renewal-extension}</li>
+     *   <li>连续失败 {@code platform.sandbox.renewal-max-failures} 次后不再重试</li>
+     * </ul>
+     */
+    void renewSandboxIfDue() {
+        OpenSandboxSandbox sandbox = activeSandbox;
+        if (sandbox == null) {
+            return;
+        }
+        if (!sandboxProperties.getRenewal().isEnabled()) {
+            return;
+        }
+        try {
+            int renewBeforeMinutes = (int) sandboxProperties.getRenewal().getBefore().toMinutes();
+            boolean renewed =
+                    sandbox.renewIfDue(renewBeforeMinutes, sandboxProperties.getRenewal().getExtension());
+            if (renewed) {
+                LOGGER.info(
+                        "[SANDBOX-RENEWAL] Renewed sandbox {}",
+                        sandbox.getSandboxState().getSandboxId());
+            }
+        } catch (Exception e) {
+            OpenSandboxState state = sandbox.getSandboxState();
+            state.setRenewalFailures(state.getRenewalFailures() + 1);
+            int maxFailures = sandboxProperties.getRenewal().getMaxFailures();
+            LOGGER.warn(
+                    "[SANDBOX-RENEWAL] Failed to renew sandbox {} (failure {}/{})",
+                    state.getSandboxId(),
+                    state.getRenewalFailures(),
+                    maxFailures,
+                    e);
+            if (state.getRenewalFailures() >= maxFailures) {
+                LOGGER.error(
+                        "[SANDBOX-RENEWAL] Sandbox {} renewal failed {} times, giving up",
+                        state.getSandboxId(),
+                        maxFailures);
+            }
+        }
+    }
 
     /**
      * 执行一次 agent run，是整个智能体执行流程的核心入口。
@@ -677,15 +729,10 @@ public class AgentScopeRuntime {
             String conversationId,
             String operNo,
             String agentName) {
-        String containerRoot =
-                sandboxProperties.getWorkspaceRoot() != null
-                                && !sandboxProperties.getWorkspaceRoot().isBlank()
-                        ? sandboxProperties.getWorkspaceRoot().trim()
-                        : "/workspace";
         OpenSandboxFilesystemSpec spec = new OpenSandboxFilesystemSpec();
         spec.getOptions().setDomain(sandboxProperties.getDomain());
         spec.getOptions().setProtocol(sandboxProperties.getProtocol());
-        spec.getOptions().setWorkspaceRoot(containerRoot);
+        spec.getOptions().setWorkspaceRoot(sandboxProperties.getWorkspaceRoot());
         if (sandboxProperties.getImage() != null && !sandboxProperties.getImage().isBlank()) {
             spec.getOptions().setImage(sandboxProperties.getImage().trim());
         }
@@ -693,19 +740,6 @@ public class AgentScopeRuntime {
             spec.getOptions().setApiKey(sandboxProperties.getApiKey().trim());
         }
         spec.getOptions().setUseServerProxy(sandboxProperties.isUseServerProxy());
-        if (sandboxProperties.getTimeoutSeconds() > 0) {
-            spec.getOptions().setTimeoutSeconds(sandboxProperties.getTimeoutSeconds());
-        }
-        Map<String, String> resource = new LinkedHashMap<>();
-        if (sandboxProperties.getCpu() != null && !sandboxProperties.getCpu().isBlank()) {
-            resource.put("cpu", sandboxProperties.getCpu().trim());
-        }
-        if (sandboxProperties.getMemory() != null && !sandboxProperties.getMemory().isBlank()) {
-            resource.put("memory", sandboxProperties.getMemory().trim());
-        }
-        if (!resource.isEmpty()) {
-            spec.getOptions().setResource(resource);
-        }
         Map<String, String> metadata = new LinkedHashMap<>();
         if (sessionId != null && !sessionId.isBlank()) {
             metadata.put("session_id", sessionId);
@@ -765,15 +799,23 @@ public class AgentScopeRuntime {
                     .setOnSandboxDestroyed(
                             sandboxId -> journalService.clearSandboxId(sessionId, sandboxId));
         }
+        // 注入沙箱就绪回调：记录 OpenSandboxSandbox 引用，供心跳续期使用
+        spec.getOptions()
+                .setOnSandboxReady(
+                        sandbox -> {
+                            activeSandbox = sandbox;
+                            LOGGER.info(
+                                    "[SANDBOX] Active sandbox registered for renewal: {}",
+                                    sandbox.getSandboxState().getSandboxId());
+                        });
 
         LOGGER.info(
-                "[SANDBOX] 装配子智能体沙箱规格: session={}, domain={}, image={}, volumes={}, containerRoot={}, ttl={}s",
+                "[SANDBOX] 装配子智能体沙箱规格: session={}, domain={}, image={}, volumes={}, workspaceRoot={}",
                 sessionId,
                 spec.getOptions().getDomain(),
                 spec.getOptions().getImage(),
                 resolvedVolumes,
-                containerRoot,
-                spec.getOptions().getTimeoutSeconds());
+                sandboxProperties.getWorkspaceRoot());
         spec.setIsolationScope(IsolationScope.SESSION);
         return spec;
     }
@@ -1156,11 +1198,10 @@ public class AgentScopeRuntime {
                             + "and call task_verify_screening_ledger to guarantee 100% coverage with zero missing records.\n");
         }
         if (sandboxActive) {
-            String wsRoot =
-                    sandboxProperties.getWorkspaceRoot() != null
-                                    && !sandboxProperties.getWorkspaceRoot().isBlank()
-                            ? sandboxProperties.getWorkspaceRoot().trim()
-                            : "/workspace";
+            String wsRoot = sandboxProperties.getWorkspaceRoot() != null
+                    && !sandboxProperties.getWorkspaceRoot().isBlank()
+                    ? sandboxProperties.getWorkspaceRoot().trim()
+                    : "/home/app/nas-data/workspace";
             sb.append(
                     "An isolated Python/Shell execution sandbox is enabled for this subagent task at "
                             + wsRoot

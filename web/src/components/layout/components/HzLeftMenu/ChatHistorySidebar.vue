@@ -1,16 +1,23 @@
 <template>
-  <aside class="chat-history" :class="{ 'is-collapsed': isCollapse }" aria-label="聊天历史">
-    <div class="new-chat-action">
-      <button
-        type="button"
-        class="new-chat-btn"
-        :class="{ 'is-icon-only': isCollapse }"
+  <aside class="chat-history" aria-label="聊天历史">
+    <div class="chat-history-heading">
+      <img
+        class="agent-task-img"
+        src="@/assets/images/modules/agent/history.svg"
+        alt=""
+      />
+      <strong v-if="!isCollapse">对话历史</strong>
+      <span v-if="!isCollapse && unreadCount > 0 && historyTab === 'active'" class="history-unread-badge">
+        {{ unreadCount > 99 ? '99+' : unreadCount }}
+      </span>
+      <el-icon
+        v-if="!isCollapse"
+        size="18px"
         title="发起新对话"
         @click="newConversation"
       >
-        <el-icon :size="15"><Plus /></el-icon>
-        <span v-if="!isCollapse">新对话</span>
-      </button>
+        <Plus />
+      </el-icon>
     </div>
 
     <!-- 正常对话 / 已归档 切换 -->
@@ -21,10 +28,7 @@
         :class="{ active: historyTab === 'active' }"
         @click="switchTab('active')"
       >
-        <span>全部</span>
-        <span v-if="unreadCount > 0" class="history-unread-badge">
-          {{ unreadCount > 99 ? '99+' : unreadCount }}
-        </span>
+        全部
       </button>
       <button
         type="button"
@@ -132,45 +136,275 @@
 </template>
 
 <script setup>
-import { useRoute } from 'vue-router'
-import { EditPen, FolderAdd, Plus, RefreshLeft } from '@element-plus/icons-vue'
-import useAgentStore from '@/stores/base/agent'
-import { useChatHistorySidebar } from '@/composables/history/useChatHistorySidebar'
-import { useHistoryFormatting } from '@/composables/history/useHistoryFormatting'
+import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue';
+import { useRoute } from 'vue-router';
+import { storeToRefs } from 'pinia';
+import { ElMessage } from 'element-plus';
+import { EditPen, FolderAdd, RefreshLeft } from '@element-plus/icons-vue';
+import useAgentStore from "@/stores/base/agent";
+import {
+  agentConversation,
+  archiveConversation,
+  unarchiveConversation,
+  renameConversation
+} from "@/apis/agent";
 
 const props = defineProps({
   isClose: Boolean
-})
+});
 
-const route = useRoute()
-const agentStore = useAgentStore()
+const route = useRoute();
+const loading = ref(false);
+const historyQuery = ref('');
+const agentStore = useAgentStore();
+const isCollapse = ref(props.isClose);
+const { conversations, chatHistoryId, historyTab, historyRefreshTick } = storeToRefs(agentStore);
 
-const {
-  loading,
-  historyQuery,
-  isCollapse,
-  conversations,
-  historyTab,
-  switchTab,
-  newConversation,
-  open,
-  handleRename,
-  confirmRename,
-  renameDialogVisible,
-  renameInputValue,
-  renameSubmitting,
-  handleArchive,
-  handleUnarchive
-} = useChatHistorySidebar({ props, route, agentStore })
+let searchTimer = null;
+let pollTimer = null;
+let fetchSeq = 0;
 
-const {
-  isUnread,
-  unreadCount,
-  statusDotClass,
-  statusDotTitle,
-  itemTooltip,
-  formatRelativeTime
-} = useHistoryFormatting({ route, conversations })
+// 重命名对话弹窗状态
+const renameDialogVisible = ref(false);
+const renameInputValue = ref('');
+const renameTargetItem = ref(null);
+const renameSubmitting = ref(false);
+
+const isUnread = (item) =>
+  Boolean(item && (item.hasUnreadResult || item.readStatus === 1) && route.query?.conversation !== item.id);
+
+const unreadCount = computed(() =>
+  (conversations.value || []).filter(item => isUnread(item)).length
+);
+
+const statusDotClass = (item) => {
+  if ((item.runningTaskCount || 0) > 0 || (item.queuedTaskCount || 0) > 0) {
+    return 'is-running';
+  }
+  if ((item.waitingHumanCount || 0) > 0) {
+    return 'is-waiting';
+  }
+  if (isUnread(item)) {
+    return 'is-unread';
+  }
+  return 'is-idle';
+};
+
+const statusDotTitle = (item) => {
+  const running = item.runningTaskCount || 0;
+  const queued = item.queuedTaskCount || 0;
+  if (running > 0 || queued > 0) {
+    const parts = [];
+    if (running > 0) {
+      parts.push(`运行中 ${running}`);
+    }
+    if (queued > 0) {
+      parts.push(`排队 ${queued}`);
+    }
+    return parts.join(' · ');
+  }
+  if ((item.waitingHumanCount || 0) > 0) {
+    return '有子任务等待人工确认';
+  }
+  if (isUnread(item)) {
+    return '分析已完成，点击查看新结果';
+  }
+  return '';
+};
+
+const itemTooltip = (item) => {
+  const status = statusDotTitle(item);
+  return status ? `${item.title || '新对话'}（${status}）` : (item.title || '新对话');
+};
+
+const formatRelativeTime = (ts) => {
+  if (!ts) {
+    return '';
+  }
+  const normalized = typeof ts === 'string' ? ts.replace(' ', 'T') : ts;
+  const date = new Date(normalized);
+  if (Number.isNaN(date.getTime())) {
+    return '';
+  }
+  const diffMs = Date.now() - date.getTime();
+  const diffMin = Math.floor(diffMs / 60000);
+  if (diffMin < 1) {
+    return '刚刚';
+  }
+  if (diffMin < 60) {
+    return `${diffMin}分钟前`;
+  }
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) {
+    return `${diffHour}小时前`;
+  }
+  const diffDay = Math.floor(diffHour / 24);
+  if (diffDay === 1) {
+    return '昨天';
+  }
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const dd = String(date.getDate()).padStart(2, '0');
+  return `${mm}-${dd}`;
+};
+
+async function fetchConversations(silent = false) {
+  const seq = ++fetchSeq;
+  if (!silent) {
+    loading.value = true;
+  }
+  try {
+    const params = {
+      archived: historyTab.value === 'archived',
+    };
+    const kw = historyQuery.value.trim();
+    if (kw) {
+      params.keyword = kw;
+    }
+    const data = await agentConversation(params);
+    if (seq !== fetchSeq) {
+      return;
+    }
+    const list = Array.isArray(data?.result) ? data.result : [];
+    agentStore.setConversations(list);
+  } catch (err) {
+    // 静默轮询失败不打断用户当前操作
+  } finally {
+    if (seq === fetchSeq && !silent) {
+      loading.value = false;
+    }
+  }
+}
+
+function switchTab(tab) {
+  if (historyTab.value === tab) {
+    return;
+  }
+  agentStore.setHistoryTab(tab);
+  fetchConversations(false);
+}
+
+function newConversation() {
+  agentStore.setIsNewChat(true);
+  agentStore.setChatHistoryId('');
+}
+
+function open(item) {
+  if (!item?.id) {
+    return;
+  }
+  // 前端立即乐观清除未读提醒，后端 GET /conversations/{id} 同步持久化已读
+  if (item.hasUnreadResult || item.readStatus === 1) {
+    agentStore.setConversations(
+      conversations.value.map(c =>
+        c.id === item.id ? { ...c, readStatus: 0, hasUnreadResult: false } : c
+      )
+    );
+  }
+  if (chatHistoryId.value !== item.id) {
+    agentStore.setMainLoad(true);
+  }
+  agentStore.setChatHistoryId(item.id);
+}
+
+function handleRename(item) {
+  renameTargetItem.value = item;
+  renameInputValue.value = item.title || '';
+  renameDialogVisible.value = true;
+}
+
+async function confirmRename() {
+  const item = renameTargetItem.value;
+  if (!item) {
+    return;
+  }
+  const newTitle = (renameInputValue.value || '').trim();
+  if (!newTitle) {
+    ElMessage.warning('标题不能为空');
+    return;
+  }
+  if (newTitle.length > 120) {
+    ElMessage.warning('标题长度不能超过 120 字');
+    return;
+  }
+  if (newTitle === item.title) {
+    renameDialogVisible.value = false;
+    return;
+  }
+  renameSubmitting.value = true;
+  try {
+    await renameConversation(item.id, newTitle);
+    ElMessage.success('重命名成功');
+    renameDialogVisible.value = false;
+    await fetchConversations(true);
+  } catch (err) {
+    ElMessage.error('重命名失败');
+  } finally {
+    renameSubmitting.value = false;
+  }
+}
+
+async function handleArchive(item) {
+  try {
+    await archiveConversation(item.id);
+    ElMessage.success('已归档，可在“已归档”中随时还原');
+    if (route.query?.conversation === item.id) {
+      newConversation();
+    }
+    await fetchConversations(true);
+  } catch (err) {
+    ElMessage.error('归档失败');
+  }
+}
+
+async function handleUnarchive(item) {
+  try {
+    await unarchiveConversation(item.id);
+    ElMessage.success('已还原至全部对话');
+    await fetchConversations(true);
+  } catch (err) {
+    ElMessage.error('还原失败');
+  }
+}
+
+const handleVisibilityChange = () => {
+  if (document.visibilityState === 'visible') {
+    fetchConversations(true);
+  }
+};
+
+watch(
+  () => props.isClose,
+  (newVal) => {
+    isCollapse.value = newVal;
+  }
+);
+
+watch(historyQuery, () => {
+  window.clearTimeout(searchTimer);
+  searchTimer = window.setTimeout(() => {
+    fetchConversations(false);
+  }, 280);
+});
+
+watch(historyRefreshTick, () => {
+  fetchConversations(true);
+});
+
+onMounted(() => {
+  fetchConversations(false);
+  pollTimer = window.setInterval(() => {
+    if (document.visibilityState === 'visible' && !isCollapse.value) {
+      fetchConversations(true);
+    }
+  }, 10000);
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+});
+
+onBeforeUnmount(() => {
+  window.clearTimeout(searchTimer);
+  window.clearInterval(pollTimer);
+  document.removeEventListener('visibilitychange', handleVisibilityChange);
+});
 </script>
 
 <style scoped lang="scss">
@@ -178,88 +412,64 @@ const {
   display: flex;
   flex-direction: column;
   height: 100%;
-  min-height: 0;
-  overflow: hidden;
-  box-sizing: border-box;
-  padding: 8px 0 6px;
+  padding: 10px 0;
   font-size: 13px;
-  line-height: 1.4;
 }
 
-.new-chat-action {
-  flex-shrink: 0;
-  padding: 0 12px 8px;
-  line-height: normal;
-}
-
-.chat-history.is-collapsed .new-chat-action {
-  padding: 2px 8px 8px;
+.chat-history-heading {
   display: flex;
-  justify-content: center;
+  align-items: center;
+  padding: 8px 12px;
+  color: #34465e;
+  background: #ffffff90;
+  border-radius: 7px;
+  line-height: 1;
 }
 
-.new-chat-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  width: 100%;
-  height: 36px;
-  padding: 0 12px;
-  border: 1px solid #bfd7ff;
-  border-radius: 8px;
-  background: linear-gradient(135deg, #eef5ff 0%, #e4f0ff 100%);
-  color: #1961d4;
-  font-size: 13.5px;
+.chat-history-heading strong {
+  margin-left: 8px;
   font-weight: 600;
-  cursor: pointer;
-  transition: all 0.16s ease;
-
-  &:hover {
-    background: #2b6be6;
-    border-color: #2b6be6;
-    color: #ffffff;
-    box-shadow: 0 3px 10px rgba(43, 107, 230, 0.24);
-  }
-
-  &:active {
-    transform: translateY(0.5px);
-  }
-
-  &.is-icon-only {
-    width: 34px;
-    height: 34px;
-    padding: 0;
-  }
 }
 
 .history-unread-badge {
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
+  margin-left: 6px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
   border-radius: 999px;
   background: #1ea85a;
   color: #ffffff;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
-  line-height: 16px;
+  line-height: 17px;
   text-align: center;
 }
 
+.chat-history-heading > .el-icon {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  margin-left: auto;
+  padding: 0;
+  border-radius: 5px;
+  color: #607591;
+  cursor: pointer;
+
+  &:hover {
+    background: #eaf1fb;
+    color: #1d6fe2;
+  }
+}
+
 .history-tabs {
-  flex-shrink: 0;
   display: flex;
   gap: 4px;
-  padding: 0 12px 6px;
-  line-height: normal;
+  padding: 4px 12px 6px;
 }
 
 .history-tab-btn {
   flex: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
   border: 1px solid transparent;
   background: #f2f5fa;
   color: #64768e;
@@ -282,19 +492,12 @@ const {
 }
 
 .history-search {
-  flex-shrink: 0;
-  padding: 0 12px 6px;
-  line-height: normal;
+  padding: 2px 12px 6px;
+  line-height: 0;
 }
 
 .history-search :deep(.el-input__wrapper) {
   justify-content: space-between;
-}
-
-.empty-state-container {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
 }
 
 .chat-history .form-hint {
@@ -305,11 +508,11 @@ const {
 }
 
 .chat-history-list {
-  flex: 1;
-  min-height: 0;
   list-style: none;
   margin: 0;
   padding: 0 6px;
+  max-height: 34vh;
+  min-height: 150px;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: #dce5ef transparent;
@@ -322,7 +525,7 @@ const {
   gap: 7px;
   width: 100%;
   min-width: 0;
-  padding: 0 10px;
+  padding: 9px 10px;
   margin-bottom: 2px;
   border-radius: 7px;
   color: #5b6d85;

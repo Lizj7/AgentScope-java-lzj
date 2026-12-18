@@ -54,13 +54,13 @@ platform:
 
   runtime-workers: ${PLATFORM_RUNTIME_WORKERS:4}
   runtime-queue-capacity: ${PLATFORM_RUNTIME_QUEUE_CAPACITY:32}
-  runtime-lease-seconds: ${PLATFORM_RUNTIME_LEASE_SECONDS:300}
+  runtime-lease-seconds: ${PLATFORM_RUNTIME_LEASE_SECONDS:900}
   runtime-recovery-interval-ms: ${PLATFORM_RUNTIME_RECOVERY_INTERVAL_MS:60000}
 
   # 主子智能体（Super-Agent / Claw 模式）与三级并发限流配置
   supervisor:
     enabled: ${PLATFORM_SUPERVISOR_ENABLED:true}
-    temperature: 0.3
+    temperature: 0.1
     max-iterations: 12
     history-window-messages: 20
     web-search-enabled: true
@@ -73,7 +73,7 @@ platform:
     concurrency:
       per-conversation: 2
       per-operator: 4
-      global-max: 12
+      global-max: 8
       poll-interval-ms: 5000
 
   # OpenSandbox 本地子智能体沙箱配置（仅对子智能体生效，主智能体绝不开放沙箱）
@@ -84,9 +84,6 @@ platform:
     image: ${PLATFORM_SANDBOX_IMAGE:opensandbox/code-interpreter:v1.0.2}
     api-key: ${PLATFORM_SANDBOX_API_KEY:}
     workspace-root: /workspace
-    timeout-seconds: ${PLATFORM_SANDBOX_TIMEOUT_SECONDS:1800}
-    cpu: ${PLATFORM_SANDBOX_CPU:1}
-    memory: ${PLATFORM_SANDBOX_MEMORY:2Gi}
     use-server-proxy: ${PLATFORM_SANDBOX_USE_SERVER_PROXY:true}
     # 与内网 BatchSandbox 统一采用 volumes 声明式挂载；本地 Docker 环境通过 host-path 绑定挂载当前任务最小子树
     volumes:
@@ -94,10 +91,24 @@ platform:
         host-path: "{taskRootDir}"
         mount-path: /workspace
         read-only: false
+    # 沙箱 TTL 续期相关配置（对齐 application.yml）
+    renewal:
+      enabled: ${PLATFORM_SANDBOX_RENEWAL_ENABLED:true}
+      before: ${PLATFORM_SANDBOX_RENEWAL_BEFORE:5m}
+      extension: ${PLATFORM_SANDBOX_RENEWAL_EXTENSION:10m}
+      maxFailures: ${PLATFORM_SANDBOX_RENEWAL_MAX_FAILURES:3}
 
   data-cleanup-retention-days: ${PLATFORM_DATA_CLEANUP_RETENTION_DAYS:15}
   application-root: ${PLATFORM_APPLICATION_ROOT:.}
   application-jar: ${PLATFORM_APPLICATION_JAR:target/risk-agas.jar}
+  cutover-mode: ${PLATFORM_CUTOVER_MODE:CANARY}
+  cutover-enforce-readiness: ${PLATFORM_CUTOVER_ENFORCE_READINESS:false}
+  cutover-database-backup-verified: ${PLATFORM_CUTOVER_DATABASE_BACKUP_VERIFIED:false}
+  cutover-data-backup-verified: ${PLATFORM_CUTOVER_DATA_BACKUP_VERIFIED:false}
+  cutover-shadow-verified: ${PLATFORM_CUTOVER_SHADOW_VERIFIED:false}
+  cutover-legacy-routing-verified: ${PLATFORM_CUTOVER_LEGACY_ROUTING_VERIFIED:false}
+  cutover-security-verified: ${PLATFORM_CUTOVER_SECURITY_VERIFIED:false}
+  legacy-worker-enabled: ${PLATFORM_LEGACY_WORKER_ENABLED:false}
 
 agent:
   default-model-name: ${LLM_MODEL:deepseek-chat}

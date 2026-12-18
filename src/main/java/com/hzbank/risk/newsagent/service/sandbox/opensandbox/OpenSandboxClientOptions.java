@@ -41,12 +41,6 @@ public class OpenSandboxClientOptions extends SandboxClientOptions {
     /** 注入沙箱容器的环境变量。 */
     private Map<String, String> environment = new LinkedHashMap<>();
 
-    /** 转发给沙箱服务端的资源提示（CPU、内存等），例如 {@code cpu=2}。 */
-    private Map<String, String> resource = new LinkedHashMap<>();
-
-    /** 容器入口命令覆盖项。{@code null} 表示沿用镜像默认入口。 */
-    private List<String> entrypoint;
-
     /** 是否使用服务端代理访问沙箱内端口。 */
     private boolean useServerProxy;
 
@@ -57,9 +51,6 @@ public class OpenSandboxClientOptions extends SandboxClientOptions {
 
     /** 创建沙箱时挂载的存储卷列表（内网 BatchSandbox PVC+subPath 或本地 Docker hostPath）。 */
     private List<VolumeMount> volumes = new ArrayList<>();
-
-    /** 服务端容器超时回收时间（秒），防泄漏兜底 TTL。 */
-    private Integer timeoutSeconds;
 
     /** 注入到 OpenSandbox 沙箱元数据中的溯源标签（session_id、conversation_id、oper_no、agent_name）。 */
     private Map<String, String> metadata = new LinkedHashMap<>();
@@ -73,6 +64,11 @@ public class OpenSandboxClientOptions extends SandboxClientOptions {
     @JsonIgnore
     @EqualsAndHashCode.Exclude
     private Consumer<String> onSandboxDestroyed;
+
+    /** OpenSandboxSandbox 实例回调（仅运行时使用，不序列化），用于运行时持有沙箱引用以便续期。 */
+    @JsonIgnore
+    @EqualsAndHashCode.Exclude
+    private Consumer<OpenSandboxSandbox> onSandboxReady;
 
     /** 返回后端类型判别符，固定为 {@code "opensandbox"}。 */
     @Override

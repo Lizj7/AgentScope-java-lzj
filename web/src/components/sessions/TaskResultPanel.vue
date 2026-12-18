@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch } from 'vue';
+import { ref, computed, onMounted } from 'vue';
 import MarkdownContent from '../common/MarkdownContent.vue'
 import UiIcon from '../common/UiIcon.vue'
 import { resultText as text, taskReport, taskScreeningSource, taskScreeningGetId } from '@/utils/task-results'
@@ -19,34 +19,9 @@ const lines = value => Array.isArray(value) ? value.filter(item => typeof item =
 const simulated = computed(() => isSimulatedPayload(listSource.value?.stage.data_json ?? {}))
 const assessmentDate = row => text(row, ['warning_date', 'assessment_date']) || text(listSource.value?.stage.data_json ?? {}, ['as_of_date', 'primary_date']) || '未提供'
 
-/** 组装报告展示 Markdown：顶部拼入「一、排查摘要」，正文衔接「二、分析总结」（兼顾历史报告防重复）。 */
-const composeReportMarkdown = (record) => {
-    if (!record) {
-return '';
-}
-    const summary = typeof record.reportSummary === 'string' ? record.reportSummary.trim() : '';
-    const markdown = typeof record.reportMarkdown === 'string' ? record.reportMarkdown.trim() : '';
-    if (!summary && !markdown) {
-return '';
-}
-    if (markdown && /(?:^|\n)\s*#{1,6}\s*一、排查摘要/.test(markdown)) {
-        return markdown;
-    }
-    const sections = [];
-    if (summary) {
-        sections.push(`## 一、排查摘要\n\n${summary}`);
-    }
-    if (markdown) {
-        const hasAnalysisHeading = /(?:^|\n)\s*#{1,6}\s*二、分析总结/.test(markdown);
-        sections.push(hasAnalysisHeading ? markdown : `## 二、分析总结\n\n${markdown}`);
-    }
-    return sections.join('\n\n');
-};
-
 const fetchReportList = async () => {
     const uid = listSourceId.value;
     if (!uid) {
-        reportData.value = '';
         console.warn('任务 ID 不存在');
         return;
     }
@@ -56,7 +31,7 @@ const fetchReportList = async () => {
     try {
         const res = await listReport({uid});
         const rawList = res.result || [];
-        reportData.value = composeReportMarkdown(rawList[0]);
+        reportData.value = rawList[0]?.reportMarkdown;
     } catch (error) {
         console.error('获取报告失败:', error);
     } finally {
@@ -64,9 +39,9 @@ const fetchReportList = async () => {
     }
 };
 
-watch(listSourceId, () => {
+onMounted(async () => {
   fetchReportList()
-}, { immediate: true })
+})
 </script>
 
 <template>

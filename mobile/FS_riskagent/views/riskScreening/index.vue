@@ -7,7 +7,7 @@
         :rightIcon="baseImage1"
         :iconWidth="35"
         :iconHeight="35"
-        @clickEvent="onRightClick"
+        @clickEvent="openPopup"
       />
     </template>
     <div class="risk-screening-page">
@@ -63,9 +63,6 @@
         </div>
       </div>
         <ChatBottomBar
-            :isWebActive="isWebActive"
-            tips="主智能体自由对话 · 复杂排查自动调度子智能体"
-            @toggleWebSearch="toggleState"
         >
           <template #agent-select>
             <PopoverIndex
@@ -95,21 +92,16 @@
         </ChatBottomBar>
     </div>
     <!-- 右侧弹窗 -->
-    <RightPopup
+    <HistoryPopup
       v-model="rightPopupShow"
-      :historyList="historyList"
-      :activeTab="historyTab"
-      :loading="historyLoading"
-      @tab-change="(tab) => loadHistoryList(tab, searchKeyword)"
-      @search="(kw) => loadHistoryList(historyTab, kw)"
-      @archive="handleArchive"
-      @unarchive="handleUnarchive"
-      @rename="({ item, title }) => handleRename(item, title)"
+      @new-chat="closePopup"
+      @item-click="onItemClick"
     />
   </PageLayout>
 </template>
 <script setup>
 import { ref, onMounted } from "vue";
+import { useRouter } from "vue-router";
 import { storeToRefs } from "pinia";
 import useAgentStore from "@/pages/FS_riskagent/store/agent";
 import znticon from "@/pages/FS_riskagent/assets/znticon.svg";
@@ -117,15 +109,14 @@ import znt from "@/pages/FS_riskagent/assets/znt.svg";
 import baseImage1 from "@/pages/FS_riskagent/assets/history.svg";
 import PageLayout from "@/pages/FS_riskagent/component/PageLayout.vue";
 import FSHeaderTagBar from "@/pages/FS_riskagent/component/FSHeaderTagBar/index.vue";
-import RightPopup from "./component/RightPopup.vue";
+import HistoryPopup from "./component/history/HistoryPopup.vue";
 import PopoverIndex from "@/pages/FS_riskagent/component/PopoverIndex.vue";
 import ChatInputBar from "@/pages/FS_riskagent/component/ChatInputBar/index.vue";
 import ChatBottomBar from "@/pages/FS_riskagent/component/Common/ChatBottomBar.vue";
-import { useWebSearch } from "@/pages/FS_riskagent/composables/riskScreening/useWebSearch";
 import { useModelSelect } from "@/pages/FS_riskagent/composables/riskScreening/useModelSelect";
 import { useImageSelect } from "@/pages/FS_riskagent/composables/riskScreening/useImageSelect";
 import { useHotTopics } from "@/pages/FS_riskagent/composables/riskScreening/useHotTopics";
-import { useHistory } from "@/pages/FS_riskagent/composables/riskScreening/useHistory";
+import { useHistoryPopup } from "@/pages/FS_riskagent/composables/riskScreening/history/useHistoryPopup";
 import { useConversation } from "@/pages/FS_riskagent/composables/riskScreening/useConversation";
 
 const popoverIndexRef = ref(null);
@@ -135,41 +126,35 @@ const placeholder = ref("");
 
 const allAgentSelect = ref([]);
 
+const router = useRouter();
+
 const agentStore = useAgentStore();
 const { agentSelectList } = storeToRefs(agentStore);
 
-// 联网搜索开关
-const { isWebActive, toggleState } = useWebSearch();
 // 模型与智能体选择
 const { currenBigModel, currentAgent, onModelSelect, onAgentSelect } = useModelSelect();
 // 图片选择
 const { selectedImages, onSelectImage } = useImageSelect();
 // 热点话题加载与点击填入输入框
 const { hotTopics, loadHotTopics, onHotTopicClick } = useHotTopics(inputText, chatInputBarRef);
-// 对话历史列表与右侧弹窗（含未读红点、归档/还原、重命名）
-const {
-  rightPopupShow,
-  historyList,
-  historyTab,
-  searchKeyword,
-  historyLoading,
-  loadHistoryList,
-  onRightClick,
-  handleArchive,
-  handleUnarchive,
-  handleRename,
-} = useHistory();
+// 右侧弹窗显隐控制
+const { rightPopupShow, openPopup, closePopup } = useHistoryPopup();
+// 列表项点击：关闭弹窗并跳转任务页
+const onItemClick = (item) => {
+  closePopup();
+  router.push({
+    path: '/FS_riskagent/riskTaskPage',
+    query: { conversation: item.id },
+  });
+};
 // 对话发送、会话创建与停止
 const { isSending, handleSendMsg, handleStopMsg } = useConversation({
   currenBigModel,
   currentAgent,
-  isWebActive,
   inputText,
   chatInputBarRef,
 });
-
 onMounted(async () => {
-  loadHistoryList();
   // 确保缓存数据已加载（首次进入时 App.vue 可能尚未完成加载）
   await agentStore.loadAgentDataOnce();
   allAgentSelect.value = agentSelectList.value;
