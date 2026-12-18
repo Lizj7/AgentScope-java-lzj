@@ -1,5 +1,8 @@
 package com.hzbank.risk.newsagent.service.sandbox.opensandbox;
 
+import com.alibaba.opensandbox.sandbox.Sandbox;
+import com.alibaba.opensandbox.sandbox.domain.exceptions.SandboxApiException;
+import com.alibaba.opensandbox.sandbox.domain.exceptions.SandboxError;
 import com.alibaba.opensandbox.sandbox.domain.models.sandboxes.Volume;
 import io.agentscope.harness.agent.sandbox.ExecResult;
 import io.agentscope.harness.agent.sandbox.SandboxState;
@@ -12,15 +15,22 @@ import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * 验证子智能体 OpenSandbox BatchSandbox 声明式多卷挂载、路径穿越拦截、
@@ -66,7 +76,6 @@ class OpenSandboxIsolationTest {
         assertTrue(serialized.contains("task-workspace"));
         SandboxState deserialized = client.deserializeState(serialized);
         OpenSandboxState restored = assertInstanceOf(OpenSandboxState.class, deserialized);
-        assertNull(restored.getApiKey());
         assertEquals("session-1", restored.getMetadata().get("session_id"));
         assertEquals(1, restored.getVolumes().size());
         assertEquals("/nas/workspaces/local-dev/conv-1/tasks/session-1", restored.getVolumes().get(0).getHostPath());
@@ -156,16 +165,13 @@ class OpenSandboxIsolationTest {
     }
 
     @Test
-    void resumeRebindsApiKeyAndLifecycleCallbacksFromRuntimeOptionsWithoutPersistingSecrets() {
+    void resumeUsesCurrentCredentialsAndCallbacksWithoutPersistingThem() throws Exception {
         OpenSandboxClientOptions options = new OpenSandboxClientOptions();
         options.setDomain("http://127.0.0.1:8099");
         options.setProtocol("http");
         options.setImage("opensandbox/code-interpreter:v1.0.2");
         options.setApiKey("runtime-only-sandbox-key");
         options.setWorkspaceRoot("/workspace");
-        options.setOnSandboxCreated(id -> {});
-        options.setOnSandboxDestroyed(id -> {});
-        options.setOnSandboxReady(sandbox -> {});
 
         OpenSandboxClient client =
                 assertInstanceOf(OpenSandboxClient.class, options.createClient());
@@ -175,26 +181,96 @@ class OpenSandboxIsolationTest {
         initialState.setSandboxId("sbx-existing-001");
 
         String serialized = client.serializeState(initialState);
+        assertFalse(serialized.contains("apiKey"));
         assertFalse(serialized.contains("runtime-only-sandbox-key"));
+        assertEquals("runtime-only-sandbox-key", created.buildConnectionConfig().getApiKey());
         assertFalse(serialized.contains("onSandboxCreated"));
         assertFalse(serialized.contains("onSandboxDestroyed"));
         assertFalse(serialized.contains("onSandboxReady"));
 
         SandboxState deserialized = client.deserializeState(serialized, null);
-        OpenSandboxState rawRestored = assertInstanceOf(OpenSandboxState.class, deserialized);
-        assertNull(rawRestored.getApiKey());
-        assertNull(rawRestored.getOnSandboxCreated());
-        assertNull(rawRestored.getOnSandboxDestroyed());
-        assertNull(rawRestored.getOnSandboxReady());
-
+        AtomicReference<String> reattachedId = new AtomicReference<>();
+        AtomicReference<String> destroyedId = new AtomicReference<>();
+        AtomicReference<OpenSandboxSandbox> readySandbox = new AtomicReference<>();
+        OpenSandboxClientOptions resumeOptions = new OpenSandboxClientOptions();
+        resumeOptions.setApiKey("current-runtime-key");
+        resumeOptions.setOnSandboxCreated(reattachedId::set);
+        resumeOptions.setOnSandboxDestroyed(destroyedId::set);
+        resumeOptions.setOnSandboxReady(readySandbox::set);
+        OpenSandboxClient resumeClient = new OpenSandboxClient(resumeOptions);
         OpenSandboxSandbox resumed =
-                assertInstanceOf(OpenSandboxSandbox.class, client.resume(rawRestored));
-        OpenSandboxState resumedState = resumed.getSandboxState();
-        assertEquals("sbx-existing-001", resumedState.getSandboxId());
-        assertEquals("runtime-only-sandbox-key", resumedState.getApiKey());
-        assertNotNull(resumedState.getOnSandboxCreated());
-        assertNotNull(resumedState.getOnSandboxDestroyed());
-        assertNotNull(resumedState.getOnSandboxReady());
+                spy(assertInstanceOf(OpenSandboxSandbox.class, resumeClient.resume(deserialized)));
+        doReturn(mock(Sandbox.class)).when(resumed).connect("sbx-existing-001");
+
+        assertEquals("current-runtime-key", resumed.buildConnectionConfig().getApiKey());
+        resumed.ensureSandboxRunning();
+        assertEquals("sbx-existing-001", reattachedId.get());
+        assertEquals(resumed, readySandbox.get());
+        resumed.shutdown();
+        assertEquals("sbx-existing-001", destroyedId.get());
+        assertEquals(serialized, resumeClient.serializeState(resumed.getSandboxState()));
+    }
+
+    @Test
+    void reconnectReusesExistingSandbox() {
+        OpenSandboxState state = new OpenSandboxState();
+        state.setWorkspaceSpec(new WorkspaceSpec());
+        state.setSandboxId("existing");
+        state.setWorkspaceRootReady(true);
+        OpenSandboxSandbox sandbox = spy(new OpenSandboxSandbox(state));
+        Sandbox existing = mock(Sandbox.class);
+        doReturn(existing).when(sandbox).connect("existing");
+
+        sandbox.ensureSandboxRunning();
+
+        assertEquals(existing, sandbox.getHandle());
+        assertEquals("existing", state.getSandboxId());
+        assertTrue(state.isWorkspaceRootReady());
+        verify(sandbox, never()).createSandbox();
+    }
+
+    @Test
+    void reconnectDoesNotReplaceSandboxOnAuthenticationTimeoutOrEndpointFailure() {
+        for (RuntimeException failure : List.of(
+                new SandboxApiException("Unauthorized", null, 401, mock(SandboxError.class)),
+                new IllegalStateException("Connection timed out"),
+                new SandboxApiException("Endpoint not found", null, 404, mock(SandboxError.class)))) {
+            OpenSandboxState state = new OpenSandboxState();
+            state.setWorkspaceSpec(new WorkspaceSpec());
+            state.setSandboxId("existing");
+            OpenSandboxSandbox sandbox = spy(new OpenSandboxSandbox(state));
+            doThrow(failure).when(sandbox).connect("existing");
+            doReturn(false).when(sandbox).isSandboxMissing("existing");
+
+            assertEquals(failure, assertThrows(RuntimeException.class, sandbox::ensureSandboxRunning));
+            assertEquals("existing", state.getSandboxId());
+            verify(sandbox, never()).createSandbox();
+        }
+    }
+
+    @Test
+    void reconnectReplacesConfirmedMissingSandboxOnlyAfterCreationSucceeds() {
+        OpenSandboxState state = new OpenSandboxState();
+        state.setWorkspaceSpec(new WorkspaceSpec());
+        state.setSandboxId("existing");
+        state.setWorkspaceRootReady(true);
+        OpenSandboxSandbox sandbox = spy(new OpenSandboxSandbox(state));
+        Sandbox replacement = mock(Sandbox.class);
+        when(replacement.getId()).thenReturn("replacement");
+        doThrow(new SandboxApiException("Not found", null, 404, mock(SandboxError.class)))
+                .when(sandbox).connect("existing");
+        doReturn(true).when(sandbox).isSandboxMissing("existing");
+        doThrow(new IllegalStateException("Create failed"))
+                .doReturn(replacement).when(sandbox).createSandbox();
+
+        assertThrows(IllegalStateException.class, sandbox::ensureSandboxRunning);
+        assertEquals("existing", state.getSandboxId());
+        assertTrue(state.isWorkspaceRootReady());
+
+        sandbox.ensureSandboxRunning();
+
+        assertEquals("replacement", state.getSandboxId());
+        assertFalse(state.isWorkspaceRootReady());
     }
 
     @Test

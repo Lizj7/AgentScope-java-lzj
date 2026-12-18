@@ -33,7 +33,7 @@ public class OpenSandboxClient implements SandboxClient<OpenSandboxClientOptions
     /** 配置项未指定工作区根路径时使用的默认值。 */
     private static final String DEFAULT_WORKSPACE_ROOT = "/workspace";
 
-    /** 运行时配置项引用；用于在 {@link #resume} 时回填 {@code @JsonIgnore} 凭据与生命周期回调。 */
+    /** 运行时配置项引用；用于向恢复后的沙箱句柄提供凭据和生命周期回调。 */
     @Getter(AccessLevel.NONE)
     private final OpenSandboxClientOptions runtimeOptions;
 
@@ -42,7 +42,7 @@ public class OpenSandboxClient implements SandboxClient<OpenSandboxClientOptions
         this(null);
     }
 
-    /** 创建绑定运行时配置项的客户端，确保从持久化快照恢复时能回填运行时凭据与回调。 */
+    /** 创建绑定运行时配置项的客户端，用于从持久化状态恢复沙箱句柄。 */
     public OpenSandboxClient(OpenSandboxClientOptions runtimeOptions) {
         this.runtimeOptions = runtimeOptions;
     }
@@ -93,7 +93,6 @@ public class OpenSandboxClient implements SandboxClient<OpenSandboxClientOptions
             state.setImage(effectiveOptions.getImage());
             state.setDomain(effectiveOptions.getDomain());
             state.setProtocol(effectiveOptions.getProtocol());
-            state.setApiKey(effectiveOptions.getApiKey());
             state.setEnvironment(effectiveOptions.getEnvironment());
             state.setUseServerProxy(effectiveOptions.isUseServerProxy());
             state.setExtensions(effectiveOptions.getExtensions());
@@ -105,9 +104,6 @@ public class OpenSandboxClient implements SandboxClient<OpenSandboxClientOptions
                                 .collect(Collectors.toCollection(ArrayList::new)));
             }
             state.setMetadata(effectiveOptions.getMetadata());
-            state.setOnSandboxCreated(effectiveOptions.getOnSandboxCreated());
-            state.setOnSandboxDestroyed(effectiveOptions.getOnSandboxDestroyed());
-            state.setOnSandboxReady(effectiveOptions.getOnSandboxReady());
         }
 
         if (snapshotSpec != null) {
@@ -119,13 +115,13 @@ public class OpenSandboxClient implements SandboxClient<OpenSandboxClientOptions
                 sessionId,
                 state.getImage(),
                 state.getDomain());
-        return new OpenSandboxSandbox(state);
+        return new OpenSandboxSandbox(state, effectiveOptions);
     }
 
     /**
      * 从既有状态恢复沙箱。
      *
-     * <p>这里只还原句柄外壳，并回填因 {@code @JsonIgnore} 未参与序列化的运行时凭据与生命周期回调；
+     * <p>从持久化状态和当前运行时配置组装沙箱句柄；
      * 究竟是重连既有沙箱还是新建一个，由 {@link OpenSandboxSandbox#start()} 内部的
      * {@code ensureSandboxRunning()} 决定。
      */
@@ -135,33 +131,11 @@ public class OpenSandboxClient implements SandboxClient<OpenSandboxClientOptions
             throw new IllegalArgumentException(
                     "Expected OpenSandboxState but got: " + state.getClass().getName());
         }
-        rebindRuntimeOptions(openSandboxState);
         log.debug(
                 "[sandbox-opensandbox] Resuming sandbox: session={}, sandboxId={}",
                 openSandboxState.getSessionId(),
                 openSandboxState.getSandboxId());
-        return new OpenSandboxSandbox(openSandboxState);
-    }
-
-    /** 将运行时配置项中的非持久化字段（API Key 与生命周期回调）补注回恢复后的沙箱状态。 */
-    private void rebindRuntimeOptions(OpenSandboxState state) {
-        if (runtimeOptions == null) {
-            return;
-        }
-        if ((state.getApiKey() == null || state.getApiKey().isBlank())
-                && runtimeOptions.getApiKey() != null
-                && !runtimeOptions.getApiKey().isBlank()) {
-            state.setApiKey(runtimeOptions.getApiKey());
-        }
-        if (state.getOnSandboxCreated() == null && runtimeOptions.getOnSandboxCreated() != null) {
-            state.setOnSandboxCreated(runtimeOptions.getOnSandboxCreated());
-        }
-        if (state.getOnSandboxDestroyed() == null && runtimeOptions.getOnSandboxDestroyed() != null) {
-            state.setOnSandboxDestroyed(runtimeOptions.getOnSandboxDestroyed());
-        }
-        if (state.getOnSandboxReady() == null && runtimeOptions.getOnSandboxReady() != null) {
-            state.setOnSandboxReady(runtimeOptions.getOnSandboxReady());
-        }
+        return new OpenSandboxSandbox(openSandboxState, runtimeOptions);
     }
 
     /**

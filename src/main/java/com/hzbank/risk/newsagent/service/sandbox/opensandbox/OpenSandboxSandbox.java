@@ -15,7 +15,9 @@ import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import com.alibaba.opensandbox.sandbox.Sandbox;
+import com.alibaba.opensandbox.sandbox.SandboxManager;
 import com.alibaba.opensandbox.sandbox.config.ConnectionConfig;
+import com.alibaba.opensandbox.sandbox.domain.exceptions.SandboxApiException;
 import com.alibaba.opensandbox.sandbox.domain.models.execd.executions.Execution;
 import com.alibaba.opensandbox.sandbox.domain.models.execd.executions.OutputMessage;
 import com.alibaba.opensandbox.sandbox.domain.models.execd.executions.RunCommandRequest;
@@ -30,6 +32,7 @@ import io.agentscope.harness.agent.sandbox.AbstractBaseSandbox;
 import io.agentscope.harness.agent.sandbox.ExecResult;
 import io.agentscope.harness.agent.sandbox.SandboxException;
 import io.agentscope.harness.agent.sandbox.SandboxFileTransfer;
+import lombok.AccessLevel;
 import lombok.Data;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -66,13 +69,23 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
     /** 沙箱状态；真正的沙箱连接在 {@link #start()} 时建立。 */
     private final OpenSandboxState sandboxState;
 
+    /** 仅供当前句柄使用的连接凭据与生命周期回调。 */
+    @Getter(AccessLevel.NONE)
+    private final OpenSandboxClientOptions runtimeOptions;
+
     /** 活跃的 OpenSandbox 句柄；在 {@link #start()} 完成连接或创建之前为 {@code null}。 */
     private volatile Sandbox handle;
 
     /** 基于给定状态构造；须同时传给基类，故此处不能用 {@code @RequiredArgsConstructor} 替代。 */
     public OpenSandboxSandbox(OpenSandboxState state) {
+        this(state, null);
+    }
+
+    /** 使用持久化状态和当前运行时配置创建句柄。 */
+    OpenSandboxSandbox(OpenSandboxState state, OpenSandboxClientOptions runtimeOptions) {
         super(state);
         this.sandboxState = state;
+        this.runtimeOptions = runtimeOptions != null ? runtimeOptions : new OpenSandboxClientOptions();
     }
 
     // ------------------------------------------------------------------
@@ -137,37 +150,35 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         }
     }
 
-    /**
-     * 确保存在一个可用的沙箱句柄：优先重连既有沙箱，失败则新建。
-     *
-     * <p>重连失败通常意味着沙箱已被服务端回收，此时清空状态里的 {@code sandboxId}，
-     * 让后续逻辑走新建分支，并由基类从快照恢复工作区。
-     */
-    private void ensureSandboxRunning() throws Exception {
+    /** 优先重连既有沙箱，仅在服务端确认沙箱不存在时创建替代实例。 */
+    void ensureSandboxRunning() {
         String existingId = sandboxState.getSandboxId();
 
-        if (existingId != null && !existingId.isBlank()) {
+        if (notBlank(existingId)) {
+            Sandbox existing = null;
             try {
-                this.handle = connect(existingId);
+                existing = connect(existingId);
+            } catch (SandboxApiException exception) {
+                if (!Integer.valueOf(404).equals(exception.getStatusCode())
+                        || !isSandboxMissing(existingId)) {
+                    throw exception;
+                }
+                log.info("[sandbox-opensandbox] Sandbox {} no longer exists; creating a replacement",
+                        existingId);
+            }
+            if (existing != null) {
+                this.handle = existing;
                 log.debug("[sandbox-opensandbox] Reattached to sandbox: {}", existingId);
                 notifySandboxCreated(existingId);
                 notifySandboxReady();
                 return;
-
-            } catch (Exception e) {
-                log.warn(
-                        "[sandbox-opensandbox] Could not reattach to sandbox {} ({}); creating a"
-                                + " replacement",
-                        existingId,
-                        e.getMessage());
-                // 沙箱已不存在，清掉 id 以便下方走新建流程。
-                sandboxState.setSandboxId(null);
             }
         }
 
         Sandbox created = createSandbox();
         this.handle = created;
         sandboxState.setSandboxId(created.getId());
+        sandboxState.setWorkspaceRootReady(false);
         notifySandboxCreated(created.getId());
         notifySandboxReady();
         log.info(
@@ -231,11 +242,12 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
 
     /** 安全触发沙箱创建/重连成功回调，异常仅记告警不阻断沙箱启动。 */
     private void notifySandboxCreated(String sandboxId) {
-        if (sandboxId == null || sandboxId.isBlank() || sandboxState.getOnSandboxCreated() == null) {
+        Consumer<String> callback = runtimeOptions.getOnSandboxCreated();
+        if (!notBlank(sandboxId) || callback == null) {
             return;
         }
         try {
-            sandboxState.getOnSandboxCreated().accept(sandboxId);
+            callback.accept(sandboxId);
         } catch (RuntimeException e) {
             log.warn(
                     "[sandbox-opensandbox] onSandboxCreated callback failed for sandbox {}: {}",
@@ -246,7 +258,7 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
 
     /** 安全触发沙箱就绪回调，异常仅记告警不阻断沙箱启动。 */
     private void notifySandboxReady() {
-        Consumer<OpenSandboxSandbox> callback = sandboxState.getOnSandboxReady();
+        Consumer<OpenSandboxSandbox> callback = runtimeOptions.getOnSandboxReady();
         if (callback == null) {
             return;
         }
@@ -262,11 +274,12 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
 
     /** 安全触发沙箱销毁回调，异常仅记告警不阻断关闭流程。 */
     private void notifySandboxDestroyed(String sandboxId) {
-        if (sandboxState.getOnSandboxDestroyed() == null) {
+        Consumer<String> callback = runtimeOptions.getOnSandboxDestroyed();
+        if (callback == null) {
             return;
         }
         try {
-            sandboxState.getOnSandboxDestroyed().accept(sandboxId);
+            callback.accept(sandboxId);
         } catch (RuntimeException e) {
             log.warn(
                     "[sandbox-opensandbox] onSandboxDestroyed callback failed for sandbox {}: {}",
@@ -275,8 +288,24 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         }
     }
 
+    /** 用沙箱详情接口确认实例不存在，排除重连过程中其他端点返回的 404。 */
+    boolean isSandboxMissing(String sandboxId) {
+        try (SandboxManager manager = SandboxManager.builder()
+                .connectionConfig(buildConnectionConfig()).build()) {
+            try {
+                manager.getSandboxInfo(sandboxId);
+                return false;
+            } catch (SandboxApiException exception) {
+                if (Integer.valueOf(404).equals(exception.getStatusCode())) {
+                    return true;
+                }
+                throw exception;
+            }
+        }
+    }
+
     /** 按沙箱 id 重连既有沙箱。 */
-    private Sandbox connect(String sandboxId) {
+    Sandbox connect(String sandboxId) {
         Sandbox existing = Sandbox.connector()
                 .sandboxId(sandboxId)
                 .connectionConfig(buildConnectionConfig())
@@ -287,7 +316,7 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
     }
 
     /** 新建沙箱；状态中已固化的镜像、最小挂载卷、TTL、元数据、资源与扩展参数在此重放。 */
-    private Sandbox createSandbox() {
+    Sandbox createSandbox() {
         Sandbox.Builder builder = Sandbox.builder().connectionConfig(buildConnectionConfig());
 
         if (notBlank(sandboxState.getImage())) {
@@ -422,16 +451,8 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         return result;
     }
 
-    /** 构建连接配置；API Key 从 state 读取（@JsonIgnore，不随快照持久化）。 */
-    private ConnectionConfig buildConnectionConfig() {
-        if (log.isDebugEnabled()) {
-            log.debug("=== SandboxState ConnectionConfig ===");
-            log.debug("Domain: {}", sandboxState.getDomain());
-            log.debug("Protocol: {}", sandboxState.getProtocol());
-            log.debug("API Key: {}", maskSecret(sandboxState.getApiKey()));
-            log.debug("UseServerProxy: {}", sandboxState.isUseServerProxy());
-        }
-
+    /** 从持久化状态获取连接地址，从运行时配置获取 API Key。 */
+    ConnectionConfig buildConnectionConfig() {
         ConnectionConfig.Builder builder = ConnectionConfig.builder();
         if (notBlank(sandboxState.getDomain())) {
             builder.domain(sandboxState.getDomain());
@@ -439,28 +460,14 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         if (notBlank(sandboxState.getProtocol())) {
             builder.protocol(sandboxState.getProtocol());
         }
-        if (notBlank(sandboxState.getApiKey())) {
-            builder.apiKey(sandboxState.getApiKey());
-            if (log.isDebugEnabled()) {
-                log.debug("API Key 已设置到 ConnectionConfig: {}", maskSecret(sandboxState.getApiKey()));
-            }
-        } else {
-            if (log.isDebugEnabled()) {
-                log.debug("警告：API Key 为空，未设置到 ConnectionConfig！");
-            }
+        String apiKey = runtimeOptions.getApiKey();
+        if (notBlank(apiKey)) {
+            builder.apiKey(apiKey);
         }
         if (sandboxState.isUseServerProxy()) {
             builder.useServerProxy(true);
         }
         return builder.build();
-    }
-
-    /** 脱敏展示密钥，兼容任意长度（避免短密钥 substring 越界）。 */
-    private static String maskSecret(String secret) {
-        if (secret == null || secret.isBlank()) {
-            return "null";
-        }
-        return secret.length() <= 4 ? "****" : secret.substring(0, 4) + "****";
     }
 
     // ------------------------------------------------------------------

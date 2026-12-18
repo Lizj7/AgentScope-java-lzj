@@ -51,7 +51,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -400,8 +399,6 @@ class MultiReplicaRuntimeControlTest {
 
         Sandbox sandbox = client.create(new WorkspaceSpec(), null, options);
         OpenSandboxState state = (OpenSandboxState) sandbox.getState();
-        assertNotNull(state.getOnSandboxCreated());
-        assertNotNull(state.getOnSandboxDestroyed());
 
         String json = client.serializeState(state);
         assertFalse(json.contains("onSandboxCreated"));
@@ -410,8 +407,6 @@ class MultiReplicaRuntimeControlTest {
 
         SandboxState restored = client.deserializeState(json);
         OpenSandboxState restoredOpen = (OpenSandboxState) restored;
-        assertNull(restoredOpen.getOnSandboxCreated());
-        assertNull(restoredOpen.getOnSandboxDestroyed());
         assertEquals("http://127.0.0.1:8099", restoredOpen.getDomain());
     }
 }

@@ -8,11 +8,10 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Consumer;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
-/** OpenSandbox 沙箱的可序列化状态，承载重连所需的全部上下文。API Key 标记 @JsonIgnore，不参与序列化。 */
+/** OpenSandbox 沙箱的可序列化状态，记录重连和重建所需的信息。 */
 @Data
 @EqualsAndHashCode(callSuper = true)
 public class OpenSandboxState extends SandboxState {
@@ -49,25 +48,6 @@ public class OpenSandboxState extends SandboxState {
 
     /** 沙箱溯源元数据（session_id / conversation_id / oper_no / agent_name）。 */
     private Map<String, String> metadata = new LinkedHashMap<>();
-
-    /** API Key；仅运行时内存使用，标记 @JsonIgnore 严禁落库或随快照序列化。 */
-    @JsonIgnore
-    private String apiKey;
-
-    /** 沙箱创建或重连成功回调；仅运行时使用，严禁随快照序列化。 */
-    @JsonIgnore
-    @EqualsAndHashCode.Exclude
-    private Consumer<String> onSandboxCreated;
-
-    /** 沙箱销毁回调；仅运行时使用，严禁随快照序列化。 */
-    @JsonIgnore
-    @EqualsAndHashCode.Exclude
-    private Consumer<String> onSandboxDestroyed;
-
-    /** OpenSandboxSandbox 实例回调；仅运行时使用，严禁随快照序列化，用于运行时持有沙箱引用以便续期。 */
-    @JsonIgnore
-    @EqualsAndHashCode.Exclude
-    private Consumer<OpenSandboxSandbox> onSandboxReady;
 
     /** 沙箱到期时间（服务端续期 API 返回）；仅运行时使用，严禁随快照序列化。 */
     @JsonIgnore
