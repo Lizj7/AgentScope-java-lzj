@@ -41,6 +41,8 @@ platform:
   local-auth-bypass: true
   local-default-oper-no: ${LOCAL_DEFAULT_OPER_NO:local-dev}
   local-default-node-no: ${LOCAL_DEFAULT_NODE_NO:000000}
+  # 本地免行内 MCP 远端依赖兜底（仅 local profile 启用：bd_search 走公开检索，lookup_customer_by_name 查本地宽表，query_rela_data 返回空图谱）
+  local-mcp-fallback: ${PLATFORM_LOCAL_MCP_FALLBACK:true}
 
   data-api:
     token: ${PLATFORM_DATA_API_TOKEN:}
@@ -68,7 +70,7 @@ platform:
     system-prompt-skill-name: ${PLATFORM_SUPERVISOR_PROMPT_SKILL:supervisor-system-prompt}
     # 外网本地回归环境白名单（保留白名单配置项，新增子智能体按需追加至此）
     allowed-subagents:
-      - ext-news-analyst
+      - risk-patrol-analyst
       - python-sandbox-runner
     concurrency:
       per-conversation: 2

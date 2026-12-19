@@ -63,6 +63,70 @@ SKILL 仓库和 MCP 工具白名单。`UpdateStage` 与 `PublishStageResult` 由
 恢复不兼容的 Python AgentState。Java run 使用数据库状态原子认领、运行心跳和完成前校验，
 防止过期 worker 覆盖后续重试结果。
 
+### 工作流阶段上下文
+
+默认启用 `platform.stage-context-enabled`。受控任务通过 `UpdateStage` 进入新阶段后，
+推理请求保留系统提示、用户问题、人工审核、切换阶段的整组工具调用及当前阶段历史。
+已完成阶段以最近一次成功发布的摘要和产物 ID 写入推进回执的 `previous_stage_results`。
+门禁拒绝不会切换阶段。无法核实上游发布回执或定位切换边界时，运行时保留完整输入。
+设为 `false` 可关闭筛选和产物回查工具。普通聊天和自由模式不启用阶段筛选。
+
+- `PublishStageResult` 的 `data` 应携带关键事实和可用的 `file_ref`。上游阶段均分
+  `platform.stage-context-data-chars` 的字符预算（默认 6000），每阶段另保留最多 512 个摘要字符。
+  超限时标明截断，优先保留短文件引用和标量。该字符预算只约束上游数据。
+- 需要原文时，`ReadStageResult` 仅按本会话已接受的 `stage_result_id` 读取 `summary`、
+  `content_markdown` 或 `data`。从 `offset=0` 开始，按 `next_offset` 继续到空值。
+  `data` 要拼接所有页再解析。分页读取不会重新调用业务工具。
+- 完整 SDK 历史保留在平台检查点中。受控任务每次用独立内存存储，跨实例恢复以平台检查点为准。
+  通过 `MODEL_CALL_END` 事件的 `input_tokens`、`output_tokens`、`cached_tokens`
+  核对逐轮用量。统计依赖模型网关返回 usage，缺失或全零时无法判断实际窗口占用。
+
+### 阶段内输入预算
+
+`platform.stage-budget-enabled` 默认为 `true`，独立于跨阶段筛选开关，只用于受控工作流。
+每轮先完成阶段交接和大结果卸载，再用 Java 估算 OpenAI 格式化后的消息、工具定义和请求格式。
+估算按 UTF-8 每 3 字节约 1 token 加消息开销计算，无额外模型调用。实际分词与网关模板可能不同，
+不能用估算代替网关用量，也不保证网关一定接受请求。
+
+按有效模型名配置窗口。以下为配置模板，部署时要核实窗口并为输出和估算误差留出余量。
+带点的模型名用方括号保留原名。未确认时省略对应模型条目。
+
+```yaml
+platform:
+  stage-budget-enabled: true
+  stage-model-budgets:
+    "[qwen-chat-3.8]":
+      window-tokens: ${QWEN_CONTEXT_WINDOW}
+      reserve-tokens: ${QWEN_OUTPUT_RESERVE}
+    "[deepseek-chat-v4]":
+      window-tokens: ${DEEPSEEK_CONTEXT_WINDOW}
+      reserve-tokens: ${DEEPSEEK_OUTPUT_RESERVE}
+```
+
+可用输入预算为窗口减去输出预留。请求指定更大的生成上限时，按更大值预留。
+配置须满足 `0 < reserve-tokens < window-tokens`。缺少模型条目时只按 32000 个输入 token
+的软目标触发整理，不据此拦截请求。软目标不代表内网模型窗口。
+
+| 预估输入占可用预算比例 | 逐档增加的处理 |
+|---|---|
+| 60% | 对当前固定版本 SKILL 的 references 比对工具、参数及完整内容，保留最新相同副本 |
+| 75% | 将确认写入成功且可回查的 `write_file` 长正文替换为历史调用引用，保留路径和回执 |
+| 85% | 对退出码为零且输出未截断的 `execute` 长命令做相同处理，保留输出。缩短后来同参调用成功的旧工具报错 |
+| 压缩后仍超过已配置的可用预算 | 记录超限原因并在调用网关前停止，错误中给出预计输入、可用预算及输出预留 |
+
+最近 4 个 assistant 轮次、系统与用户指令、活动 SKILL 正文、上游摘要、人工审核、业务工具结果、
+未完成或无法配对的调用均保留。长入参阈值为 1024 个字符。启用沙箱后，`ReadStageInput`
+可按 `tool_call_id` 及 `offset` 分页回查当前阶段成功写入的正文及命令，按 `next_offset` 继续到空值。
+回查从原始 SDK 历史取值，不访问当前文件或重放命令。未向模型提供回查工具时不精简长入参。
+
+发生压缩、达到 85% 或超限时，`CONTEXT_COMPACTED` 记录触发原因、阈值、预算、
+`estimated_tokens_before`、`estimated_tokens_after`、`estimated_tool_tokens`、
+`estimated_tokens_saved` 及按类型统计的修改块数。事件不含正文或工具参数。
+`outcome` 分别为 `compacted`、`protected`（没有可安全精简的内容）或 `blocked`。
+对照 `MODEL_CALL_END.input_tokens` 检查实际消耗，并留意网关未返回 usage 的情况。
+
+### 人工审核与切换
+
 人工审核使用由 Java 后端控制的版本化契约。当前
 `customer_relation_confirmation` 固定为 `schema_version: 1`：模型工具 Schema 禁止任意
 扩展字段，运行时在入库前统一归一化主体、关联企业、关系和证据字段，API 查询时兼容历史
