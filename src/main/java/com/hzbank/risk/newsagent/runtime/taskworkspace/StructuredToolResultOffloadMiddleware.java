@@ -52,6 +52,8 @@ public class StructuredToolResultOffloadMiddleware implements HarnessRuntimeMidd
             Set.of(
                     "UpdateStage",
                     "PublishStageResult",
+                    "ReadStageResult",
+                    "ReadStageInput",
                     "RequestHumanInput",
                     "load_skill_through_path",
                     "read_file",
@@ -75,6 +77,7 @@ public class StructuredToolResultOffloadMiddleware implements HarnessRuntimeMidd
     private final AtomicInteger sequence = new AtomicInteger(0);
     private final Map<String, String> fingerprintToPlaceholder = new ConcurrentHashMap<>();
 
+    /** 使用默认的文本预览长度与排除列表。 */
     public StructuredToolResultOffloadMiddleware(
             Path taskWorkDir,
             ObjectMapper objectMapper,
@@ -84,6 +87,7 @@ public class StructuredToolResultOffloadMiddleware implements HarnessRuntimeMidd
         this(taskWorkDir, objectMapper, maxResultChars, maxArrayItems, previewItems, 1200, DEFAULT_EXCLUDED_TOOLS);
     }
 
+    /** 按任务目录和配置阈值初始化本次执行的卸载策略。 */
     public StructuredToolResultOffloadMiddleware(
             Path taskWorkDir,
             ObjectMapper objectMapper,
@@ -129,6 +133,7 @@ public class StructuredToolResultOffloadMiddleware implements HarnessRuntimeMidd
         return next.apply(new ReasoningInput(updatedMessages, input.tools(), input.options()));
     }
 
+    /** 只替换工具返回，保留消息身份和所有非工具消息。 */
     private Msg maybeOffloadMessage(Msg msg) {
         if (msg == null || msg.getRole() != MsgRole.TOOL) {
             return msg;
@@ -163,6 +168,7 @@ public class StructuredToolResultOffloadMiddleware implements HarnessRuntimeMidd
                 .build();
     }
 
+    /** 检查单个返回的长度、数组大小和排除列表，复用已落盘的摘要。 */
     private ToolResultBlock maybeOffloadToolResult(ToolResultBlock block) {
         if (isAlreadyOffloaded(block)) {
             return block;
@@ -281,6 +287,7 @@ public class StructuredToolResultOffloadMiddleware implements HarnessRuntimeMidd
         }
     }
 
+    /** 选择最大数组并记录分页所需路径、总数及有限样本。 */
     private void addPrimaryArrayPreview(
             Map<String, Object> summary, JsonNode root, List<Map<String, Object>> arrays) {
         if (arrays.isEmpty()) {
@@ -309,6 +316,7 @@ public class StructuredToolResultOffloadMiddleware implements HarnessRuntimeMidd
         }
     }
 
+    /** 按点分路径查找摘要所引用的数组。 */
     private static JsonNode locateByPath(JsonNode root, String path) {
         if ("$".equals(path) || path == null || path.isBlank()) {
             return root;
@@ -323,11 +331,13 @@ public class StructuredToolResultOffloadMiddleware implements HarnessRuntimeMidd
         return cursor;
     }
 
+    /** 检查结果是否已经替换为落盘引用。 */
     private boolean isAlreadyOffloaded(ToolResultBlock block) {
         Map<String, Object> meta = block.getMetadata();
         return meta != null && Boolean.TRUE.equals(meta.get(OFFLOADED_METADATA_KEY));
     }
 
+    /** 按原始顺序合并文本块，保留块间换行。 */
     private static String extractText(ToolResultBlock block) {
         List<ContentBlock> outputs = block.getOutput();
         if (outputs == null || outputs.isEmpty()) {
@@ -345,6 +355,7 @@ public class StructuredToolResultOffloadMiddleware implements HarnessRuntimeMidd
         return sb.toString();
     }
 
+    /** 尝试解析结构化对象或数组，普通文本走预览逻辑。 */
     private JsonNode tryParseJson(String text) {
         String trimmed = text.trim();
         if (!(trimmed.startsWith("{") || trimmed.startsWith("["))) {
@@ -357,6 +368,7 @@ public class StructuredToolResultOffloadMiddleware implements HarnessRuntimeMidd
         }
     }
 
+    /** 按调用标识、工具名及输出内容识别重复卸载。 */
     private static String buildFingerprint(String callId, String toolName, String text) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
@@ -367,6 +379,7 @@ public class StructuredToolResultOffloadMiddleware implements HarnessRuntimeMidd
         }
     }
 
+    /** 将工具名规范化为可用于工作区文件名的片段。 */
     private static String sanitize(String raw) {
         String cleaned = raw.replaceAll("[^a-zA-Z0-9_\\-]", "_").replaceAll("_+", "_");
         return cleaned.isBlank() ? "item" : cleaned;

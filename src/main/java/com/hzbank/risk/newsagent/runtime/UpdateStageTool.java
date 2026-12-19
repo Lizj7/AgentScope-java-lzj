@@ -1,11 +1,6 @@
 package com.hzbank.risk.newsagent.runtime;
 
-import com.hzbank.risk.newsagent.common.platform.constant.ErrorMessages;
-import com.fasterxml.jackson.core.JsonProcessingException;
-
-import io.agentscope.core.message.TextBlock;
 import io.agentscope.core.message.ToolResultBlock;
-import io.agentscope.core.message.ToolResultState;
 import io.agentscope.core.permission.PermissionContextState;
 import io.agentscope.core.permission.PermissionDecision;
 import io.agentscope.core.state.AgentState;
@@ -16,7 +11,7 @@ import reactor.core.publisher.Mono;
 
 import java.util.Map;
 
-/** UpdateStageTool 类型，封装当前模块的数据与行为。 */
+/** 校验工作流准出条件并记录阶段推进结果。 */
 public final class UpdateStageTool extends ToolBase {
 
     /** 创建业务对象并返回处理结果。 */
@@ -52,7 +47,7 @@ public final class UpdateStageTool extends ToolBase {
         if (Boolean.TRUE.equals(result.get("accepted"))) {
             context.persistStageUpdate(state);
         }
-        return Mono.just(result(parameter, context, result));
+        return Mono.just(context.gateResult(parameter.getToolUseBlock().getId(), getName(), result));
     }
 
     /** 【响应式异步权限校验 | 返回 Mono】工作流阶段更新属于平台内部事件，默认放行。 */
@@ -61,22 +56,5 @@ public final class UpdateStageTool extends ToolBase {
             Map<String, Object> input, PermissionContextState permissionContext) {
         return Mono.just(
                 PermissionDecision.allow("Workflow stage updates are internal journal events."));
-    }
-
-    /** 处理 result 对应的业务逻辑。 */
-    private ToolResultBlock result(
-            ToolCallParam parameter, RuntimeExecutionContext context, Map<String, Object> value) {
-        try {
-            String json = context.objectMapper().writeValueAsString(value);
-            return ToolResultBlock.builder()
-                    .id(parameter.getToolUseBlock().getId())
-                    .name(getName())
-                    .output(TextBlock.builder().text(json).build())
-                    .state(ToolResultState.SUCCESS)
-                    .build();
-        } catch (JsonProcessingException exception) {
-            return ToolResultBlock.error(ErrorMessages.WORKFLOW_TRANSITION_SERIALIZATION_FAILED)
-                    .withIdAndName(parameter.getToolUseBlock().getId(), getName());
-        }
     }
 }

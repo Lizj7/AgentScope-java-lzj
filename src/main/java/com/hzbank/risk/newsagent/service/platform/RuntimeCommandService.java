@@ -16,7 +16,11 @@ import com.hzbank.risk.newsagent.dto.platform.RuntimeRequests.HumanInteractionRe
 import com.hzbank.risk.newsagent.dto.platform.RuntimeRequests.RunCreateRequest;
 import com.hzbank.risk.newsagent.dto.platform.RuntimeRequests.SessionCreateRequest;
 import com.hzbank.risk.newsagent.dto.platform.SessionViews.AgentSessionView;
-import com.hzbank.risk.newsagent.repository.platform.*;
+import com.hzbank.risk.newsagent.repository.platform.ChatRepository;
+import com.hzbank.risk.newsagent.repository.platform.RunQueryRepository;
+import com.hzbank.risk.newsagent.repository.platform.RuntimeConfigurationRepository;
+import com.hzbank.risk.newsagent.repository.platform.SessionCommandRepository;
+import com.hzbank.risk.newsagent.repository.platform.SessionQueryRepository;
 import com.hzbank.risk.newsagent.repository.platform.SessionCommandRepository.CreatedSession;
 import com.hzbank.risk.newsagent.repository.platform.SessionCommandRepository.LockedInteraction;
 import com.hzbank.risk.newsagent.repository.platform.SessionCommandRepository.LockedSession;
@@ -32,6 +36,7 @@ import com.hzbank.risk.newsagent.service.sandbox.opensandbox.OpenSandboxLifecycl
 import com.hzbank.risk.newsagent.workflow.platform.WorkflowGuard;
 import com.hzbank.risk.newsagent.workflow.platform.WorkflowManifestValidator;
 import com.hzbank.risk.newsagent.workflow.platform.WorkflowState;
+import io.agentscope.core.state.AgentState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -91,7 +96,7 @@ public class RuntimeCommandService {
      * 投递至异步线程池执行，避免子线程读到未提交的会话数据。
      */
     @Transactional
-    public AgentSessionView createSession(SessionCreateRequest request,String operNo,String nodeNo) {
+    public AgentSessionView createSession(SessionCreateRequest request, String operNo, String nodeNo) {
         cutoverService.requireSessionCreationAllowed();
         AgentDefinition agent =
                 modelCatalog.forTask(loadCurrentAgent(request.agentId()), request.modelName());
@@ -119,7 +124,7 @@ public class RuntimeCommandService {
         } else {
             spec = null;
         }
-        WorkflowState workflowState = (spec == null) ? null : new WorkflowState();
+        WorkflowState workflowState = (spec == null) ? null : WorkflowState.initial(spec.initial());
         // title 仅由用户原始输入派生；rawInputText 为空时回退用 inputText（兼容 /sessions 直连接口）
         String titleSource =
                 request.rawInputText() != null && !request.rawInputText().isBlank()
@@ -170,10 +175,11 @@ public class RuntimeCommandService {
                 configurationRepository.findPinnedAgent(
                         session.agentId(), session.bindingSnapshotJson());
         WorkflowGuard guard = buildWorkflowGuard(session);
-        if (guard.canFinish()) {
+        AgentState restoredState = stateCodec.decode(session.stateJson(), session.id());
+        if (guard.canFinish(restoredState)) {
             throw conflictException(ErrorMessages.WORKFLOW_IS_ALREADY_AT_A_TERMINAL_STAGE);
         }
-        String prompt = buildContinuationPrompt(guard);
+        String prompt = buildContinuationPrompt(guard, restoredState);
         String conversationId = chatRepository.findConversationIdBySessionId(sessionId);
         String runId =
                 sessionCommandRepository.startRecoveryRun(session, agent.modelName(), prompt);
@@ -288,10 +294,12 @@ public class RuntimeCommandService {
         }
         // 立即中断执行线程（若存在）；DB 状态由下方事务统一更新并返回停止前绑定的 sandboxId
         boolean interrupted = executionCoordinator.stop(sessionId);
-        LOGGER.info("[STOP] sessionId={} 线程中断结果: {}", sessionId, interrupted ? "已中断活跃线程" : "无活跃执行（waiting_human/其他副本/已结束）");
+        LOGGER.info("[STOP] sessionId={} 线程中断结果: {}", sessionId,
+                interrupted ? "已中断活跃线程" : "无活跃执行（waiting_human/其他副本/已结束）");
         final String previousSandboxId = journalService.stopSession(sessionId);
         LOGGER.info(
-                "[STOP] sessionId={} DB 状态更新完成（run→failed, interaction→cancelled, session→stopped, previousSandboxId={}）",
+                "[STOP] sessionId={} DB 状态更新完成（run→failed, interaction→cancelled, "
+                        + "session→stopped, previousSandboxId={}）",
                 sessionId,
                 previousSandboxId);
         // 事务提交后再销毁 OpenSandbox 容器并触发 NAS 归档，确保 DB stopped 状态先于容器终止对其他副本可见。
@@ -361,12 +369,12 @@ public class RuntimeCommandService {
     }
 
     /** 构造失败重试时传递给智能体的续跑提示词。 */
-    private String buildContinuationPrompt(WorkflowGuard guard) {
+    private String buildContinuationPrompt(WorkflowGuard guard, AgentState state) {
         Map<String, Object> details = new LinkedHashMap<>();
         details.put("current_stage", guard.state().getCurrentStage());
         details.put("allowed_next", guard.allowedNext());
-        return "Continue the persisted orchestrator workflow without repeating the progress report."
-                   + " "
+        details.put("unmet_requirements", guard.unmetCurrentRequirements(state));
+        return "Continue the persisted orchestrator workflow without repeating the progress report. "
                 + objectMapper.valueToTree(details);
     }
 

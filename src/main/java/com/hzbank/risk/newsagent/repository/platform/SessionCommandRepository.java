@@ -19,6 +19,7 @@ import com.hzbank.risk.newsagent.mapper.platform.support.JsonColumnMapper;
 import com.hzbank.risk.newsagent.runtime.RuntimeModels.ExternalResult;
 import com.hzbank.risk.newsagent.runtime.RuntimeModels.RuntimeCheckpoint;
 import com.hzbank.risk.newsagent.util.IdGenerator;
+import com.hzbank.risk.newsagent.workflow.platform.WorkflowState;
 
 import org.springframework.stereotype.Repository;
 
@@ -102,6 +103,9 @@ public class SessionCommandRepository {
         entity.setStateJson(jsonColumnMapper.toJson(stateEnvelope));
         entity.setWorkflowSpecJson(workflowSpec == null ? null : jsonColumnMapper.toJson(workflowSpec));
         entity.setWorkflowStateJson(workflowState == null ? null : jsonColumnMapper.toJson(workflowState));
+        if (workflowState instanceof WorkflowState ws && ws.getCurrentStage() != null) {
+            entity.setCurrentStage(ws.getCurrentStage());
+        }
         entity.setBindingSnapshotJson(jsonColumnMapper.toJson(bindingSnapshot));
         entity.setStartedAt(now);
         entity.setOperNo(operNo);
@@ -295,6 +299,7 @@ public class SessionCommandRepository {
         jngAgentMessageMapper.insert(entity);
     }
 
+    /** 写入会话关联的运行记录。 */
     private void insertRun(
             String runId,
             String sessionId,
@@ -316,14 +321,18 @@ public class SessionCommandRepository {
         jngAgentRunMapper.insert(entity);
     }
 
+    /** 保留数据库空值，兼容未配置工作流的会话。 */
     private JsonNode nullableObject(Object value) {
         return value == null ? null : jsonColumnMapper.objectNode(value);
     }
 
+    /** 新建会话及其首次运行标识。 */
     public record CreatedSession(String sessionId, String runId) {}
 
+    /** 恢复运行标识及检查点工具回执。 */
     public record ResumeRun(String runId, ExternalResult externalResult) {}
 
+    /** 持有行锁期间读取的会话和工作流检查点。 */
     public record LockedSession(
             String id,
             String agentId,
@@ -336,6 +345,7 @@ public class SessionCommandRepository {
             JsonNode bindingSnapshotJson,
             String operNo) {}
 
+    /** 持有行锁期间读取的人工交互请求。 */
     public record LockedInteraction(
             String id,
             String sessionId,

@@ -4,9 +4,12 @@
 <mapper namespace="com.hzbank.risk.newsagent.mapper.platform.JngAgentStageResultMapper">
 
     <select id="findNextStageSequence" resultType="java.lang.Integer">
-        SELECT COALESCE(MAX(sequence_no), 0) + 1
+        SELECT sequence_no + 1
         FROM jng_agent_stage_result
         WHERE session_id = #{sessionId}
+        ORDER BY sequence_no DESC
+        LIMIT 1
+        FOR UPDATE
     </select>
 
 </mapper>

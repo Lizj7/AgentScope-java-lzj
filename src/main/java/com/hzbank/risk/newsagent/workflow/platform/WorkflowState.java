@@ -5,7 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** WorkflowState 类型，封装当前模块的数据与行为。 */
+/** 保存会话的阶段、准出证据和待纠正的门禁拒绝。 */
 public class WorkflowState {
 
     private String currentStage;
@@ -19,6 +19,40 @@ public class WorkflowState {
     private List<String> completedStageOutputs = new ArrayList<>();
 
     private List<Map<String, Object>> violations = new ArrayList<>();
+
+    private PendingGateRejection pendingGateRejection;
+
+    /** 新会话从首条上下文起收集首阶段的准出证据。 */
+    public static WorkflowState initial(String initialStage) {
+        WorkflowState state = new WorkflowState();
+        state.setCurrentStage(initialStage);
+        state.getVisitedStages().add(initialStage);
+        state.setStageStartedAtContextIndex(0);
+        return state;
+    }
+
+    /** 旧检查点没有此字段，默认未锁定。 */
+    public PendingGateRejection getPendingGateRejection() {
+        return pendingGateRejection;
+    }
+
+    /** 保存或清除跨轮次纠正状态。 */
+    public void setPendingGateRejection(PendingGateRejection pendingGateRejection) {
+        this.pendingGateRejection = pendingGateRejection;
+    }
+
+    /** 最近一次阶段推进拒绝及仍需补齐的证据。 */
+    public record PendingGateRejection(
+            String code, String message, String currentStage, String requestedStage,
+            List<String> missingTools, List<String> missingInteractions,
+            boolean missingStageOutput, int consecutiveRejections) {
+
+        /** 固化缺项列表，兼容检查点中的空集合字段。 */
+        public PendingGateRejection {
+            missingTools = missingTools == null ? List.of() : List.copyOf(missingTools);
+            missingInteractions = missingInteractions == null ? List.of() : List.copyOf(missingInteractions);
+        }
+    }
 
     /** 读取当前对象的配置或业务属性。 */
     public String getCurrentStage() {

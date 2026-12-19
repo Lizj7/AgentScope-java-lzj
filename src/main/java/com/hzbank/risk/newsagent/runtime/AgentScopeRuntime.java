@@ -31,6 +31,7 @@ import com.hzbank.risk.newsagent.service.platform.RuntimeJournalService;
 import com.hzbank.risk.newsagent.service.sandbox.opensandbox.OpenSandboxFilesystemSpec;
 import com.hzbank.risk.newsagent.service.sandbox.opensandbox.OpenSandboxSandbox;
 import com.hzbank.risk.newsagent.service.sandbox.opensandbox.OpenSandboxState;
+import com.hzbank.risk.newsagent.service.sandbox.opensandbox.SandboxWorkspacePathResolver;
 import com.hzbank.risk.newsagent.service.sandbox.opensandbox.VolumeMount;
 import com.hzbank.risk.newsagent.workflow.platform.WorkflowGuard;
 import com.hzbank.risk.newsagent.workflow.platform.WorkflowManifestValidator;
@@ -40,6 +41,7 @@ import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.event.AgentEvent;
 import io.agentscope.core.event.AgentResultEvent;
 import io.agentscope.core.event.ExceedMaxItersEvent;
+import io.agentscope.core.event.ModelCallEndEvent;
 import io.agentscope.core.event.RequireExternalExecutionEvent;
 import io.agentscope.core.event.TextBlockDeltaEvent;
 import io.agentscope.core.event.ThinkingBlockDeltaEvent;
@@ -59,6 +61,7 @@ import io.agentscope.core.permission.PermissionBehavior;
 import io.agentscope.core.permission.PermissionContextState;
 import io.agentscope.core.permission.PermissionRule;
 import io.agentscope.core.state.AgentState;
+import io.agentscope.core.state.InMemoryAgentStateStore;
 import io.agentscope.core.tool.Toolkit;
 import io.agentscope.extensions.model.openai.OpenAIChatModel;
 import io.agentscope.extensions.model.openai.exception.OpenAIException;
@@ -266,15 +269,27 @@ public class AgentScopeRuntime {
                         ? skillMaterializer.resolveTaskRootDir(
                                 checkpoint.conversationId(), checkpoint.sessionId(), checkpoint.operNo())
                         : null;
+        String wsRoot = sandboxProperties.isEnabled() ? workspaceRoot() : null;
+        if (wsRoot != null && sandboxProperties.isStrictAssetCheck()) {
+            try {
+                SkillAssetIntegrityValidator.validateOrThrow(
+                        definition.skills(), taskRootDir.resolve("skills"), wsRoot);
+            } catch (IllegalStateException failure) {
+                auditAssetFailure(checkpoint, failure);
+                throw failure;
+            }
+        }
         String taskRelativeSubPath =
                 sandboxProperties.isEnabled()
                         ? skillMaterializer.resolveTaskRelativeSubPath(
                                 checkpoint.conversationId(), checkpoint.sessionId(), checkpoint.operNo())
                         : null;
-        Path taskWorkDir =
-                properties.isToolOffloadEnabled() && taskRootDir != null
-                        ? taskRootDir.resolve("work").normalize()
-                        : null;
+        // 沙箱即使未开工具结果卸载，也需要同一任务目录来发布和回查阶段文件。
+        Path artifactWorkDir = taskRootDir != null ? taskRootDir.resolve("work").normalize() : null;
+        Path taskWorkDir = properties.isToolOffloadEnabled() ? artifactWorkDir : null;
+        var scriptsBySkill = wsRoot != null && sandboxProperties.isEnforceOfficialValidationScript()
+                ? SkillAssetIntegrityValidator.collectOfficialValidationScripts(definition.skills())
+                : Map.<String, List<String>>of();
 
         // === 3. 反序列化工作流定义与状态 ===
         WorkflowManifestValidator.WorkflowSpec workflowSpec =
@@ -288,7 +303,8 @@ public class AgentScopeRuntime {
         }
         // === 4. 构建/恢复 AgentState ===
         // 首次运行时为全新 state；恢复运行（如重试、中断恢复）时从 checkpoint 解码
-        AgentState agentState = stateCodec.decode(checkpoint.agentState(), checkpoint.sessionId());
+        AgentState restored = stateCodec.decode(checkpoint.agentState(), checkpoint.sessionId());
+        AgentState agentState = restored;
         if (agentState == null) {
             agentState =
                     AgentState.builder()
@@ -313,11 +329,14 @@ public class AgentScopeRuntime {
                                         stateCodec,
                                         journalService,
                                         objectMapper,
-                                        checkpoint.agentState()))
+                                        checkpoint.agentState(),
+                                        artifactWorkDir,
+                                        wsRoot,
+                                        scriptsBySkill))
                         .build();
 
         // === 6. 注册平台内置工具 ===
-        Toolkit toolkit = buildRuntimeToolkit();
+        Toolkit toolkit = buildRuntimeToolkit(wsRoot);
 
         // === 7. 获取对话归属关系 ===
         // run 开始时取一次对话归属（final），供 MCP client per-request customizer 闭包捕获；
@@ -336,6 +355,7 @@ public class AgentScopeRuntime {
                         buildAgent(
                                 definition,
                                 workflowSpec,
+                                restored,
                                 toolkit,
                                 checkpoint.sessionId(),
                                 checkpoint.runId(),
@@ -343,7 +363,7 @@ public class AgentScopeRuntime {
                                 checkpoint.operNo(),
                                 taskRootDir,
                                 taskRelativeSubPath,
-                                taskWorkDir)) {
+                                taskWorkDir, scriptsBySkill)) {
 
             // === 9. agent 就绪回调 ===
             // agent 构建完成即注册到协调器，使 stop() 可通过 agent.interrupt() 触发 SDK 中断；
@@ -356,18 +376,19 @@ public class AgentScopeRuntime {
             TurnOutcome outcome = streamAgentTurn(agent, buildInitialMessages(checkpoint), runtimeContext, events);
 
             // === 11. WorkflowGuard 自动延续 ===
-            // 主轮次结束后检查工作流是否已达终态；若未达终态且未等待人工输入，最多自动延续 2 次
-            // 让 agent 继续执行剩余阶段（如 data_gaps → report_generation）
+            // 每轮重新获取 Harness 的实际状态，终态也需要检查本阶段成功回执。
+            AgentState currentState = agent.getDelegate().getAgentState(runtimeContext);
             int continuation = 0;
             // 自由模式（guard==null）不进入 continuation 循环：无阶段流转、无工具门控
             while (guard != null
                     && outcome.pending() == null
-                    && !guard.canFinish()
+                    && !outcome.interrupted()
+                    && !guard.canFinish(currentState)
                     && continuation < MAX_GUARD_CONTINUATIONS) {
                 continuation++;
                 Map<String, Object> payload = new LinkedHashMap<>();
                 payload.put("attempt", continuation);
-                payload.put("error", guard.completionError());
+                payload.put("error", guard.completionError(currentState));
                 events.add(new PlatformEvent("WORKFLOW_GUARD_CONTINUATION", payload));
                 outcome =
                         streamAgentTurn(
@@ -376,17 +397,15 @@ public class AgentScopeRuntime {
                                         Msg.builder()
                                                 .role(MsgRole.USER)
                                                 .name("workflow_guard")
-                                                .textContent(
-                                                        buildContinuationPrompt(
-                                                                guard,
-                                                                runtimeContext.getAgentState()))
+                                                .textContent(buildContinuationPrompt(guard, currentState))
                                                 .build()),
                                 runtimeContext,
                                 events);
+                currentState = agent.getDelegate().getAgentState(runtimeContext);
             }
 
             // === 12. 根据执行结果组装 RuntimeResult ===
-            AgentState finalState = runtimeContext.getAgentState();
+            AgentState finalState = currentState;
 
             // 12a. 用户中断：SDK 的 handleInterrupt 在 reconcile 悬挂 tool_use 后持久化状态并返回恢复消息
             // （GenerateReason.INTERRUPTED），流正常结束而非抛异常。此处识别该标记，按"已停止"处理：
@@ -418,12 +437,10 @@ public class AgentScopeRuntime {
                         null,
                         List.copyOf(events));
             }
-            // 仅受控模式才可能因未达 terminal 而 FAILED；自由模式直接 SUCCEEDED
-            // 12c. 工作流未达终态但 continuation 次数已用完 → 失败
-            if (guard != null && !guard.canFinish()) {
-                Map<String, Object> error = new LinkedHashMap<>(guard.completionError());
+            // 12c. 自动延续已用尽，仍未到终态或未满足终态准出要求。
+            if (guard != null && !guard.canFinish(finalState)) {
+                Map<String, Object> error = new LinkedHashMap<>(guard.completionError(finalState));
                 error.put("continuation_attempts", continuation);
-                error.put("unmet_requirements", guard.unmetCurrentRequirements(finalState));
                 return new RuntimeResult(
                         RecordStatus.FAILED,
                         null,
@@ -492,22 +509,54 @@ public class AgentScopeRuntime {
         }
     }
 
+    /** 预检发生在建立运行上下文之前，审计失败不能覆盖资产缺失原因。 */
+    private void auditAssetFailure(RuntimeCheckpoint checkpoint, IllegalStateException failure) {
+        if (journalService == null) {
+            return;
+        }
+        try {
+            journalService.persistEvents(checkpoint.sessionId(), checkpoint.runId(),
+                    List.of(new PlatformEvent("SKILL_ASSET_CHECK_FAILED", Map.of("message", failure.getMessage()))));
+        } catch (RuntimeException exception) {
+            LOGGER.warn("SKILL 预检失败审计未落库，run={}，异常类型={}",
+                    checkpoint.runId(), exception.getClass().getSimpleName());
+        }
+    }
+
+    /** 统一读取生效的沙箱工作根。 */
+    private String workspaceRoot() {
+        return SandboxWorkspacePathResolver.normalizeWorkspaceRoot(sandboxProperties.getWorkspaceRoot());
+    }
+
     /** 构建平台内置运行时工具集。 */
-    private Toolkit buildRuntimeToolkit() {
+    private Toolkit buildRuntimeToolkit(String sandboxWorkspaceRoot) {
         Toolkit toolkit = new Toolkit();
         toolkit.registerAgentTool(new UpdateStageTool());
         toolkit.registerAgentTool(new PublishStageResultTool());
         toolkit.registerAgentTool(new RequestHumanInputTool());
-        toolkit.registerAgentTool(new LoadPinnedSkillTool(skillRepository));
+        toolkit.registerAgentTool(new LoadPinnedSkillTool(skillRepository, sandboxWorkspaceRoot));
         // 环境时钟：事件理解等 agent 在涉及时效判断时自主调用，避免模型猜测日期。
         toolkit.registerAgentTool(new GetCurrentTimeTool());
         return toolkit;
+    }
+
+    /**
+     * SDK 2.0.3 在调用入口会用自己的存储重设 RuntimeContext.agentState。
+     * 每次受控执行使用独立内存存储，恢复时仅装载平台校验过的检查点，避免依赖上个副本的本地文件。
+     */
+    static InMemoryAgentStateStore workflowStore(AgentState restored) {
+        InMemoryAgentStateStore store = new InMemoryAgentStateStore();
+        if (restored != null) {
+            store.save(restored.getUserId(), restored.getSessionId(), "agent_state", restored);
+        }
+        return store;
     }
 
     /** 装配标准会话使用的子智能体 HarnessAgent，并按工具白名单裁剪未审批内置工具。 */
     private HarnessAgent buildAgent(
             AgentDefinition definition,
             WorkflowManifestValidator.WorkflowSpec spec,
+            AgentState restored,
             Toolkit toolkit,
             String sessionId,
             String runId,
@@ -515,13 +564,21 @@ public class AgentScopeRuntime {
             String operNo,
             Path taskRootDir,
             String taskRelativeSubPath,
-            Path taskWorkDir) {
+            Path taskWorkDir, Map<String, List<String>> scriptsBySkill) {
         // 自由模式移除 workflow 专属工具：guard 为 null 时这些工具必然 NPE，
         // 裁剪后模型无法误调，避免无效重试。buildRuntimeToolkit() 每次新建实例，remove 不影响其它会话。
         if (spec == null) {
             toolkit.removeTool("UpdateStage");
             toolkit.removeTool("PublishStageResult");
             toolkit.removeTool("RequestHumanInput");
+        }
+        boolean stageContext = spec != null && properties.isStageContextEnabled();
+        boolean stageBudget = spec != null && properties.isStageBudgetEnabled();
+        if (stageBudget && sandboxProperties.isEnabled()) {
+            toolkit.registerAgentTool(new ReadStageInputTool());
+        }
+        if (stageContext) {
+            toolkit.registerAgentTool(new ReadStageResultTool());
         }
         boolean offloadActive = properties.isToolOffloadEnabled() && taskWorkDir != null;
         if (offloadActive) {
@@ -558,6 +615,20 @@ public class AgentScopeRuntime {
                         .disableToolsConfig()
                         .disableCompaction()
                         .disableToolResultEviction();
+        if (spec != null) {
+            builder.stateStore(workflowStore(restored));
+            SandboxScriptGuardMiddleware scripts =
+                    sandboxProperties.isEnabled() && sandboxProperties.isEnforceOfficialValidationScript()
+                            ? new SandboxScriptGuardMiddleware(workspaceRoot(), scriptsBySkill)
+                            : null;
+            builder.middleware(new WorkflowGateMiddleware(scripts));
+            if (scripts != null) {
+                builder.middleware(scripts);
+            }
+        }
+        if (stageContext) {
+            builder.middleware(new StageContextMiddleware(Math.max(0, properties.getStageContextDataChars())));
+        }
         if (offloadActive) {
             builder.middleware(
                     new StructuredToolResultOffloadMiddleware(
@@ -567,6 +638,11 @@ public class AgentScopeRuntime {
                             properties.getToolOffloadMaxArrayItems(),
                             properties.getToolOffloadPreviewItems()));
         }
+        if (stageBudget) {
+            String model = definition.modelName();
+            String effective = model == null || model.isBlank() ? properties.getLlmModel() : model.strip();
+            builder.middleware(new StageBudgetMiddleware(properties.getStageModelBudgets().get(effective)));
+        }
         if (sandboxProperties.isEnabled()) {
             builder.filesystem(
                     buildSandboxFilesystemSpec(
@@ -575,7 +651,9 @@ public class AgentScopeRuntime {
                             sessionId,
                             conversationId,
                             operNo,
-                            definition.name()));
+                            definition.name(),
+                            SkillAssetIntegrityValidator.collectContainerProbeFiles(definition.skills()),
+                            sandboxProperties.isStrictAssetCheck()));
         } else if (offloadActive) {
             // 复用 AgentScope 原生 LocalFilesystemSpec(SANDBOXED)，将 project 与 workspace 严格锁死在当前任务 work/，
             // 禁用 shell，并仅在白名单放行只读检索工具（read_file/grep_files/glob_files/list_files）。
@@ -729,10 +807,21 @@ public class AgentScopeRuntime {
             String conversationId,
             String operNo,
             String agentName) {
+        return buildSandboxFilesystemSpec(taskRootDir, taskRelativeSubPath, sessionId, conversationId,
+                operNo, agentName, List.of(), false);
+    }
+
+    /** 为物化后的正式任务固化探针清单，调试任务仍可采用无探针的原入口。 */
+    OpenSandboxFilesystemSpec buildSandboxFilesystemSpec(
+            Path taskRootDir, String taskRelativeSubPath, String sessionId, String conversationId,
+            String operNo, String agentName, List<String> requiredWorkspaceFiles, boolean verifyMountedWorkspace) {
+        String wsRoot = workspaceRoot();
         OpenSandboxFilesystemSpec spec = new OpenSandboxFilesystemSpec();
         spec.getOptions().setDomain(sandboxProperties.getDomain());
         spec.getOptions().setProtocol(sandboxProperties.getProtocol());
-        spec.getOptions().setWorkspaceRoot(sandboxProperties.getWorkspaceRoot());
+        spec.getOptions().setWorkspaceRoot(wsRoot);
+        spec.getOptions().setRequiredWorkspaceFiles(List.copyOf(requiredWorkspaceFiles));
+        spec.getOptions().setVerifyMountedWorkspace(verifyMountedWorkspace);
         if (sandboxProperties.getImage() != null && !sandboxProperties.getImage().isBlank()) {
             spec.getOptions().setImage(sandboxProperties.getImage().trim());
         }
@@ -765,6 +854,7 @@ public class AgentScopeRuntime {
                         sessionId,
                         conversationId,
                         operNo);
+        SandboxWorkspacePathResolver.validateTaskMountAlignment(wsRoot, resolvedVolumes);
         if (!resolvedVolumes.isEmpty()) {
             spec.getOptions().setVolumes(resolvedVolumes);
         }
@@ -815,7 +905,7 @@ public class AgentScopeRuntime {
                 spec.getOptions().getDomain(),
                 spec.getOptions().getImage(),
                 resolvedVolumes,
-                sandboxProperties.getWorkspaceRoot());
+                wsRoot);
         spec.setIsolationScope(IsolationScope.SESSION);
         return spec;
     }
@@ -965,7 +1055,7 @@ public class AgentScopeRuntime {
     /**
      * 消费一轮 AgentScope 流式事件并汇总输出、待人工交互项及中断状态。
      *
-     * <p>对上游 LLM 网关的瞬时网络断连（SSE 流中途 EOF / connection reset）做有限重试， 避免单次网络抖动导致整个 run 失败。仅当流的第一个事件之前发生错误时才重试； 若已产出部分事件后断连，则直接抛出以免重复副作用。
+     * <p>上游网关在首个事件之前遇到瞬时断连时有限重试。已产出事件后断连直接抛出，以免重复执行工具。
      *
      * <p>用户中断由 SDK 内部驱动（{@code InterruptControl}），触发后 SDK 走 {@code handleInterrupt}
      * 恢复流程并以 {@link io.agentscope.core.message.GenerateReason#INTERRUPTED} 标记最终消息返回，
@@ -989,7 +1079,8 @@ public class AgentScopeRuntime {
                         // 排除 InterruptedException：stop 触发的中断不是瞬时网络错误，不可重试
                         // （SDK 正常路径下中断经 handleInterrupt 转为成功完成，此分支仅作防御兜底）。
                         .retryWhen(
-                                Retry.backoff(STREAM_MAX_RETRIES, Duration.ofSeconds(STREAM_RETRY_INITIAL_DELAY_SECONDS))
+                                Retry.backoff(STREAM_MAX_RETRIES,
+                                        Duration.ofSeconds(STREAM_RETRY_INITIAL_DELAY_SECONDS))
                                         .maxBackoff(Duration.ofSeconds(STREAM_RETRY_MAX_DELAY_SECONDS))
                                         .filter(throwable -> !started.get()
                                                 && !(throwable instanceof InterruptedException)
@@ -997,7 +1088,9 @@ public class AgentScopeRuntime {
                                         .doBeforeRetry(
                                                 retrySignal ->
                                                         LOGGER.warn(
-                                                                "Retrying model stream after transient network error for session {} and run {}, attempt {}",
+                                                                "Retrying model stream after transient "
+                                                                        + "network error for session {} "
+                                                                        + "and run {}, attempt {}",
                                                                 sessionId,
                                                                 runId,
                                                                 retrySignal.totalRetries() + 1)))
@@ -1086,6 +1179,7 @@ public class AgentScopeRuntime {
                                         || event instanceof ToolCallStartEvent
                                         || event instanceof ToolResultEndEvent
                                         || event.getType().name().equals("MODEL_CALL_START")
+                                        || event instanceof ModelCallEndEvent
                                         || event instanceof AgentResultEvent
                                         || event instanceof RequireExternalExecutionEvent) {
                                     PlatformEvent update = normalizeAgentEvent(event);
@@ -1154,6 +1248,13 @@ public class AgentScopeRuntime {
             payload.put("tool_call_id", tool.getToolCallId());
             payload.put("tool_name", tool.getToolCallName());
             payload.put("state", tool.getState().name());
+        } else if (event instanceof ModelCallEndEvent end) {
+            payload.put("reply_id", end.getReplyId());
+            if (end.getUsage() != null) {
+                payload.put("input_tokens", end.getUsage().getInputTokens());
+                payload.put("output_tokens", end.getUsage().getOutputTokens());
+                payload.put("cached_tokens", end.getUsage().getCachedTokens());
+            }
         } else if (event instanceof AgentResultEvent result) {
             type = "FINAL_MESSAGE";
             payload.put("text", result.getResult().getTextContent());
@@ -1187,39 +1288,55 @@ public class AgentScopeRuntime {
         // tool arguments 是唯一可靠通道）。
         sb.append("\n\n<runtime-context>\ncurrent_session_id: ")
                 .append(sessionId == null ? "" : sessionId)
-                .append("\nWhen calling ANY tool, ALWAYS include this value as the \"sessionId\" argument in the tool call parameters.\n");
+                .append("\nWhen calling ANY tool, ALWAYS include this value as the \"sessionId\" argument "
+                        + "in the tool call parameters.\n");
         if (offloadActive) {
             sb.append(
-                    "Large tool outputs are automatically saved as formatted JSON under your isolated task work directory "
-                            + "(tool_results/...) and replaced with a compact summary containing file_ref, array counts, and sample_items.\n"
-                            + "Whenever a tool output has \"offloaded\": true, NEVER draw conclusions from sample_items alone. "
-                            + "Use task_read_json_page(file_ref, array_path, offset, limit) to iterate through ALL records page by page "
-                            + "(or task_filter_json / read_file), record every item's decision via task_record_screening_decisions, "
-                            + "and call task_verify_screening_ledger to guarantee 100% coverage with zero missing records.\n");
+                    "Large tool outputs are automatically saved as formatted JSON under your isolated "
+                            + "task work directory (tool_results/...) and replaced with a compact summary "
+                            + "containing file_ref, array counts, and sample_items.\n"
+                            + "Whenever a tool output has \"offloaded\": true, NEVER draw conclusions from "
+                            + "sample_items alone. "
+                            + "Use task_read_json_page(file_ref, array_path, offset, limit) to iterate "
+                            + "through ALL records page by page "
+                            + "(or task_filter_json / read_file), record every item's decision via "
+                            + "task_record_screening_decisions, "
+                            + "and call task_verify_screening_ledger to guarantee 100% coverage with zero "
+                            + "missing records.\n");
         }
+        String wsRoot = sandboxActive ? workspaceRoot() : null;
         if (sandboxActive) {
-            String wsRoot = sandboxProperties.getWorkspaceRoot() != null
-                    && !sandboxProperties.getWorkspaceRoot().isBlank()
-                    ? sandboxProperties.getWorkspaceRoot().trim()
-                    : "/home/app/nas-data/workspace";
+            String prefix = "/".equals(wsRoot) ? "" : wsRoot;
             sb.append(
                     "An isolated Python/Shell execution sandbox is enabled for this subagent task at "
                             + wsRoot
                             + " (mounted exclusively to this task's directory: "
-                            + wsRoot
+                            + prefix
                             + "/skills, "
-                            + wsRoot
+                            + prefix
                             + "/work/tool_results, "
-                            + wsRoot
+                            + prefix
                             + "/work/ledgers, "
-                            + wsRoot
+                            + prefix
                             + "/output). You may use execute/read_file/write_file for SKILL scripts or Python "
-                            + "data processing. Place ALL intermediate scripts, temporary data, and working files under "
-                            + wsRoot
+                            + "data processing. Place ALL intermediate scripts, temporary data, and "
+                            + "working files under "
+                            + prefix
                             + "/work/. Do NOT write extra files into "
-                            + wsRoot
-                            + "/output/ unless the active SKILL or the user explicitly instructs you to export deliverable files there "
-                            + "(the platform automatically archives the standard PDF report and process Markdown file).\n");
+                            + prefix
+                            + "/output/ unless the active SKILL or the user explicitly instructs you to "
+                            + "export deliverable files there "
+                            + "(the platform automatically archives the standard PDF report and process "
+                            + "Markdown file).\n");
+            sb.append("Never modify skills/. Use the official scripts directly. ")
+                    .append("Do not write substitute validation scripts.\n");
+            if (spec != null) {
+                sb.append("After editing JSON, rerun the loaded SKILL's validators and wait for exit code 0 ")
+                        .append("before PublishStageResult.\n");
+            }
+            sb.append("Official scripts:\n");
+            SkillAssetIntegrityValidator.collectScriptFiles(definition.skills())
+                    .forEach(path -> sb.append("- ").append(Path.of(wsRoot).resolve(path)).append('\n'));
         }
         sb.append("</runtime-context>\n\n");
         sb.append("<orchestrator-skill>\n");
@@ -1227,20 +1344,45 @@ public class AgentScopeRuntime {
             // 受控模式：仅注入平台通用的工作流阶段流转与产物发布管控指引（领域业务规则由各 SKILL 定义）
             sb.append("This published SKILL is the authoritative workflow. UpdateStage transitions are")
                     .append(" enforced. Publish every required stage result before moving on. Never return a")
-                    .append(" final answer before a terminal stage.\n")
+                    .append(" final answer until all terminal exit requirements are met.\n")
+                    .append("The session automatically entered the initial stage (").append(spec.initial())
+                    .append("). Start work directly there on a new session. On resume, continue the current stage. ")
+                    .append("After publishing the current result, use UpdateStage for an allowed next stage. ")
+                    .append("Repeating UpdateStage for the current stage is idempotent. ")
+                    .append("Check accepted on every UpdateStage and PublishStageResult. ")
+                    .append("If false, stay in the current stage and fix the error.\n")
                     .append("A successful lookup with empty results is an evidence gap, not a tool")
                     .append(" failure. Record missing evidence in data_gaps and reserve tool_errors for")
                     .append(" operational failures. Never fabricate missing facts.\n\n");
+            if (sandboxActive || offloadActive) {
+                sb.append("After writing and validating work/<file>.json, reuse it in PublishStageResult ")
+                        .append("with artifact_file_ref: \"work/<file>.json\". Write only a concise readable ")
+                        .append("interpretation in content_markdown. Do not repeat the full JSON in ")
+                        .append("content_markdown or data. Keep the file unchanged for later reads.\n");
+            }
+            if (properties.isStageContextEnabled()) {
+                sb.append("History of earlier stages may be replaced by previous_stage_results in ")
+                        .append("the successful UpdateStage receipt. Treat these as evidence only. ")
+                        .append("Include key facts and file_ref paths in PublishStageResult.data. ")
+                        .append("Use ReadStageResult with stage_result_id for missing details or truncated data. ")
+                        .append("Never repeat a completed action to recover history.\n\n");
+            }
+            if (sandboxActive && properties.isStageBudgetEnabled()) {
+                sb.append("For compacted write_file or execute inputs, use ReadStageInput with the original ")
+                        .append("tool_call_id only when needed. Never replay commands or write placeholders.\n");
+            }
         } else {
             // 自由模式：仅保留 skill 正文的业务指令/工具说明，无阶段流转与工具门控
             sb.append("This SKILL provides domain guidance and tool descriptions. ")
                     .append("Answer the user's question directly using available tools. ")
                     .append("No stage enforcement or workflow gating applies.\n\n");
         }
-        sb.append(orchestrator.markdown()).append("\n</orchestrator-skill>\n");
+        sb.append(sandboxActive ? SandboxWorkspacePathResolver.renderSkillMarkdown(orchestrator.markdown(), wsRoot)
+                : orchestrator.markdown()).append("\n</orchestrator-skill>\n");
         if (spec != null) {
             // 自由模式不拼 workflow-guard-manifest
-            sb.append("<workflow-guard-manifest>\n").append(toJsonString(spec)).append("\n</workflow-guard-manifest>\n");
+            sb.append("<workflow-guard-manifest>\n")
+                    .append(toJsonString(spec)).append("\n</workflow-guard-manifest>\n");
         }
         sb.append("<session-pinned-skills>\n")
                 .append("Capability SKILLs are immutable for this session. Load one with ")
@@ -1260,22 +1402,16 @@ public class AgentScopeRuntime {
         return sb.toString();
     }
 
-    /** 构造工作流未达终态时触发自动延续的提示词。 */
+    /** 区分未到终态与终态尚缺证据，避免指示模型从终态继续推进。 */
     private String buildContinuationPrompt(WorkflowGuard guard, AgentState state) {
-        Map<String, Object> missing = guard.unmetCurrentRequirements(state);
+        String instruction = guard.isAtTerminalStage()
+                ? "Already at the terminal stage. Stay here and complete every missing requirement "
+                        + "before answering. Do not call UpdateStage."
+                : "The workflow has not reached a terminal stage. Complete the current requirements "
+                        + "and use UpdateStage to advance to an allowed next stage.";
         return "<workflow-guard-continuation>\n"
-                + "The previous final response was rejected and was not delivered because the "
-                + "workflow has not reached a terminal stage. Continue the orchestrator workflow.\n"
-                + "Current stage: "
-                + String.valueOf(guard.state().getCurrentStage())
-                + "\n"
-                + "Allowed next stages: "
-                + toJsonString(guard.allowedNext())
-                + "\n"
-                + "Unmet requirements: "
-                + toJsonString(missing)
-                + "\n"
-                + "Use the available tools; final text is allowed only at a terminal stage.\n"
+                + "The previous final response was rejected and was not delivered. " + instruction + "\n"
+                + toJsonString(guard.completionError(state)) + "\n"
                 + "</workflow-guard-continuation>";
     }
 

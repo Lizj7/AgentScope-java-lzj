@@ -13,9 +13,12 @@
     </resultMap>
 
     <select id="findNextEventSequence" resultType="java.lang.Integer">
-        SELECT COALESCE(MAX(sequence_no), 0) + 1
+        SELECT sequence_no + 1
         FROM jng_agent_run_event
         WHERE run_id = #{runId}
+        ORDER BY sequence_no DESC
+        LIMIT 1
+        FOR UPDATE
     </select>
 
     <select id="loadLatestRunEventsBySessionId" resultMap="loadEventsResult">

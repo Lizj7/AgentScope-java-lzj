@@ -1,10 +1,10 @@
 package com.hzbank.risk.newsagent.runtime;
 
 import com.hzbank.risk.newsagent.common.platform.constant.RecordStatus;
-
-import io.agentscope.core.message.TextBlock;
+import com.hzbank.risk.newsagent.runtime.StageArtifactResolver.ResolvedArtifact;
+import com.hzbank.risk.newsagent.runtime.StageArtifactResolver.StageArtifactException;
+import com.hzbank.risk.newsagent.workflow.platform.WorkflowGuard;
 import io.agentscope.core.message.ToolResultBlock;
-import io.agentscope.core.message.ToolResultState;
 import io.agentscope.core.permission.PermissionContextState;
 import io.agentscope.core.permission.PermissionDecision;
 import io.agentscope.core.state.AgentState;
@@ -13,13 +13,19 @@ import io.agentscope.core.tool.ToolCallParam;
 
 import reactor.core.publisher.Mono;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** PublishStageResultTool 类型，封装当前模块的数据与行为。 */
+/** 校验产物所属阶段并持久化当前阶段输出。 */
 public final class PublishStageResultTool extends ToolBase {
 
-    /** 创建业务对象并返回处理结果。 */
+    private static final String FILE_REF = "artifact_file_ref";
+    private static final Map<String, String> FILE_SCHEMA = Map.of("type", "string", "description",
+            "Reuse validated structured JSON from work/<file>.json. Pass its path here and write only a "
+                    + "short interpretation in content_markdown without repeating the JSON in data or Markdown.");
+
+    /** 声明阶段产物参数，兼容顶层及 data 内的文件引用。 */
     public PublishStageResultTool() {
         super(
                 ToolBase.builder()
@@ -63,6 +69,7 @@ public final class PublishStageResultTool extends ToolBase {
                                                                                 + " content_markdown."),
                                                         "content_markdown",
                                                                 Map.of("type", "string"),
+                                                        FILE_REF, FILE_SCHEMA,
                                                         "data",
                                                                 Map.of(
                                                                         "type",
@@ -79,6 +86,7 @@ public final class PublishStageResultTool extends ToolBase {
                                                                                 + " list).",
                                                                         "properties",
                                                                         Map.of(
+                                                                                FILE_REF, FILE_SCHEMA,
                                                                                 "uid",
                                                                                 Map.of(
                                                                                         "type",
@@ -103,13 +111,55 @@ public final class PublishStageResultTool extends ToolBase {
                         .concurrencySafe(false));
     }
 
-    /**
-     * SKILL 约定终版报告用 {@code final_report} 标识，但 manifest 中 terminal 阶段名是
-     * {@code report_generation}。此前二者必须严格相等，导致 agent 按 SKILL 传 final_report
-     * 被拒（stage_output_mismatch）。
-     * 现允许在 terminal 阶段将 final_report 归一化为当前阶段名。
-     */
+    /** 仅终态可使用的报告别名。 */
     private static final String FINAL_REPORT_ALIAS = "final_report";
+
+    /** 统一门禁与发布的取值顺序，顶层非空引用优先。 */
+    static String extractArtifactFileRef(Map<String, Object> input) {
+        String ref = text(input, FILE_REF);
+        if (ref.isBlank() && input.get("data") instanceof Map<?, ?> data && data.get(FILE_REF) != null) {
+            ref = data.get(FILE_REF).toString();
+        }
+        return ref.isBlank() ? "" : ref;
+    }
+
+    /** 只有未提供内联结果时才尝试自动关联，无法确定或读取文件时沿用原发布语义。 */
+    private ResolvedArtifact autoBind(RuntimeExecutionContext context, AgentState state, Map<String, Object> input) {
+        Object data = input.get("data");
+        if (context.taskWorkDir() == null || context.sandboxWorkspaceRoot() == null
+                || context.officialValidationScriptsBySkill().isEmpty()
+                || (data != null && !(data instanceof Map<?, ?> fields && fields.isEmpty()))
+                || StageArtifactResolver.containsJson(text(input, "content_markdown"))) {
+            return null;
+        }
+        try {
+            return SandboxScriptPolicy.findUniqueValidatedWorkJson(context.sandboxWorkspaceRoot(),
+                    context.officialValidationScriptsBySkill(), state,
+                    context.workflowGuard().state().getStageStartedAtContextIndex())
+                    .map(ref -> StageArtifactResolver.resolveAndRead(context.taskWorkDir(),
+                            context.sandboxWorkspaceRoot(), ref, context.objectMapper())).orElse(null);
+        } catch (StageArtifactException ignored) {
+            // 兜底引用不是模型的显式承诺，文件缺失或内容不合法不能阻断原有发布。
+            return null;
+        }
+    }
+
+    /** 批次预检和实际发布必须使用相同的终态别名规则。 */
+    static boolean matchesCurrentStage(WorkflowGuard guard, String requested) {
+        return guard.state().getCurrentStage().equals(requested)
+                || (FINAL_REPORT_ALIAS.equals(requested) && guard.isAtTerminalStage());
+    }
+
+    /** 发布目标错误时告知模型正确阶段，供工具与同批拦截共用。 */
+    static Map<String, Object> mismatch(WorkflowGuard guard, String requested, AgentState state) {
+        var missing = guard.unmetCurrentRequirements(state);
+        return Map.of("code", "stage_output_mismatch",
+                "message", "Stage output must match the current workflow stage.",
+                "current_stage", guard.state().getCurrentStage(), "requested_stage", requested,
+                "missing_tools", missing.get("tools"), "missing_interactions", missing.get("human_interactions"),
+                "missing_stage_output", missing.get("stage_output"), "allowed_next", guard.allowedNext(),
+                "action_required", "Call PublishStageResult with stage_code equal to current_stage before advancing.");
+    }
 
     /** 【响应式异步工具调用 | 返回 Mono】校验当前阶段并持久化阶段产物与状态快照。 */
     @Override
@@ -118,25 +168,70 @@ public final class PublishStageResultTool extends ToolBase {
                 parameter.getRuntimeContext().get(RuntimeExecutionContext.class);
         Map<String, Object> input = parameter.getInput();
         String requested = text(input, "stage_code").strip();
-        String currentStage = context.workflowGuard().state().getCurrentStage();
-        // final_report 是终版报告的约定别名；仅当它与当前阶段不同时才做归一化。
-        String stageCode =
-                !requested.equals(currentStage) && FINAL_REPORT_ALIAS.equals(requested)
-                        ? currentStage
-                        : requested;
-        if (!stageCode.equals(currentStage)) {
-            return Mono.just(
-                    response(
-                            parameter,
-                            "{\"accepted\":false,\"error\":{\"code\":\"stage_output_mismatch\","
-                                    + "\"current_stage\":\""
-                                    + escape(currentStage == null ? "" : currentStage)
-                                    + "\"}}"));
-        }
+        String stageCode = context.workflowGuard().state().getCurrentStage();
         AgentState state = parameter.getRuntimeContext().getAgentState();
-        context.workflowGuard().recordStageOutput(stageCode);
-        // 先确定主键再落库，以便随响应回传供审计追溯。
+        String id = parameter.getToolUseBlock().getId();
+        if (!matchesCurrentStage(context.workflowGuard(), requested)) {
+            var error = mismatch(context.workflowGuard(), requested, state);
+            return Mono.just(context.gateResult(id, getName(), Map.of(
+                    "accepted", false, "error", error, "current_stage", stageCode,
+                    "action_required", error.get("action_required"))));
+        }
+        // 显式文件校验必须先于门禁状态变更，拒绝时保留原有的待纠正检查点。
+        String ref = extractArtifactFileRef(input);
+        ResolvedArtifact artifact;
+        try {
+            artifact = ref.isEmpty() ? autoBind(context, state, input)
+                    : StageArtifactResolver.resolveAndRead(context.taskWorkDir(), context.sandboxWorkspaceRoot(),
+                            ref, context.objectMapper());
+        } catch (StageArtifactException failure) {
+            String action = "请将完整 JSON 写入当前任务 work/，通过正式校验后用正确的 artifact_file_ref 重试。";
+            var error = Map.of("code", "invalid_stage_artifact_file", "message", failure.getMessage(),
+                    "current_stage", stageCode, "action_required", action);
+            return Mono.just(context.gateResult(id, getName(), Map.of("accepted", false, "error", error,
+                    "current_stage", stageCode, "action_required", action)));
+        }
+        Map<String, Object> receipt = new LinkedHashMap<>();
+        Map<String, Object> persisted = new LinkedHashMap<>(input);
+        if (artifact != null) {
+            // 不改写 SDK 原始工具调用，历史中仅保留轻量参数和可核验的回执。
+            persisted.put("data", StageArtifactResolver.hydrateData(input.get("data"), artifact,
+                    context.objectMapper()));
+            persisted.put("content_markdown", StageArtifactResolver.hydrateMarkdown(
+                    text(input, "content_markdown"), artifact));
+            receipt.put(FILE_REF, artifact.relativeRef());
+            receipt.put("artifact_sha256", artifact.sha256());
+            receipt.put("artifact_bytes", artifact.bytes());
+            receipt.put("reused_from_file", true);
+            if (ref.isEmpty()) {
+                receipt.put("auto_bound_artifact", true);
+            }
+        }
+        WorkflowGuard guard = context.workflowGuard();
+        var pending = guard.pendingGateRejection();
+        boolean alreadyPublished = guard.state().getCompletedStageOutputs().contains(stageCode);
         String stageResultId = com.hzbank.risk.newsagent.util.IdGenerator.stageResultId();
+        try {
+            guard.recordStageOutput(stageCode);
+            guard.refreshGateRejection(state);
+            persistResult(context, state, persisted, stageCode, stageResultId);
+        } catch (RuntimeException exception) {
+            // 落库失败不能留下准出证据，也不能移除更早已发布的产物。
+            if (!alreadyPublished) {
+                guard.state().getCompletedStageOutputs().remove(stageCode);
+            }
+            guard.state().setPendingGateRejection(pending);
+            throw exception;
+        }
+        receipt.put("accepted", true);
+        receipt.put("stage_code", stageCode);
+        receipt.put("stage_result_id", stageResultId);
+        return Mono.just(context.gateResult(id, getName(), receipt));
+    }
+
+    /** 【响应式发布工具回调】产物与更新后的门禁检查点同时落库。 */
+    private void persistResult(RuntimeExecutionContext context, AgentState state, Map<String, Object> input,
+            String stageCode, String stageResultId) {
         context.journalService()
                 .persistStageResult(
                         stageResultId,
@@ -150,14 +245,6 @@ public final class PublishStageResultTool extends ToolBase {
                         input.getOrDefault("data", Map.of()),
                         context.stateCodec().encode(state, context.checkpointEnvelope()),
                         context.objectMapper().valueToTree(context.workflowGuard().state()));
-        return Mono.just(
-                response(
-                        parameter,
-                        "{\"accepted\":true,\"stage_code\":\""
-                                + escape(stageCode)
-                                + "\",\"stage_result_id\":\""
-                                + stageResultId
-                                + "\"}"));
     }
 
     /** 【响应式异步权限校验 | 返回 Mono】阶段产物属于平台内部流水记录，默认放行。 */
@@ -167,18 +254,8 @@ public final class PublishStageResultTool extends ToolBase {
         return Mono.just(PermissionDecision.allow("Stage results are internal journal records."));
     }
 
-    /** 处理 response 对应的业务逻辑。 */
-    private ToolResultBlock response(ToolCallParam parameter, String value) {
-        return ToolResultBlock.builder()
-                .id(parameter.getToolUseBlock().getId())
-                .name(getName())
-                .output(TextBlock.builder().text(value).build())
-                .state(ToolResultState.SUCCESS)
-                .build();
-    }
-
     /** 处理 text 对应的业务逻辑。 */
-    private String text(Map<String, Object> values, String key) {
+    private static String text(Map<String, Object> values, String key) {
         Object value = values.get(key);
         return value == null ? "" : String.valueOf(value);
     }
@@ -187,10 +264,5 @@ public final class PublishStageResultTool extends ToolBase {
     private String optionalText(Map<String, Object> values, String key, String fallback) {
         String value = text(values, key);
         return value.isBlank() ? fallback : value;
-    }
-
-    /** 处理 escape 对应的业务逻辑。 */
-    private String escape(String value) {
-        return value.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 }

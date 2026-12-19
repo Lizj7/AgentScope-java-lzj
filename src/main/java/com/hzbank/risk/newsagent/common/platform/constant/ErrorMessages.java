@@ -9,6 +9,11 @@ public final class ErrorMessages {
     /** 创建模型响应不正确。 */
     public static final String INVALID_SKILL_CREATOR_RESPONSE = "SKILL 创建模型响应不正确：";
 
+    /** 模型推理前的安全预算诊断。 */
+    public static final String CONTEXT_BUDGET_EXCEEDED =
+            "当前阶段上下文超限，安全压缩后预计输入 %d token，可用输入预算 %d token，预留输出 %d token。"
+                    + "已停止请求，请核对模型窗口及预留配置，或缩小当前阶段输入。";
+
     /** 工作流转换结果序列化失败。 */
     public static final String WORKFLOW_TRANSITION_SERIALIZATION_FAILED = "序列化工作流转换结果失败";
 

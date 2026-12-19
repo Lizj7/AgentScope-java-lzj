@@ -145,7 +145,7 @@ public class SubagentTaskDispatcher {
                         Map.of("code", "invalid_workflow", "errors", exception.getErrors()));
             }
         }
-        WorkflowState workflowState = (spec == null) ? null : new WorkflowState();
+        WorkflowState workflowState = (spec == null) ? null : WorkflowState.initial(spec.initial());
 
         // 3. 在事务内落库为 queued 并绑定 jng_chat_message_task
         final WorkflowManifestValidator.WorkflowSpec finalSpec = spec;
@@ -502,6 +502,7 @@ public class SubagentTaskDispatcher {
         }
     }
 
+    /** 规范化任务目录的单个路径段。 */
     private String sanitizeSegment(String value) {
         if (value == null || value.isBlank()) {
             return "default";
@@ -524,6 +525,7 @@ public class SubagentTaskDispatcher {
             String nodeNo,
             int priority,
             List<String> referenceArtifactIds) {
+        /** 复制引用产物列表，避免派发过程中受到外部修改。 */
         public DispatchCommand {
             referenceArtifactIds =
                     referenceArtifactIds == null ? List.of() : new ArrayList<>(referenceArtifactIds);
@@ -543,6 +545,7 @@ public class SubagentTaskDispatcher {
     /** 取消子任务结果回执。 */
     public record CancelResult(String taskId, String status, boolean cancelled, String message) {}
 
+    /** 人工检查点恢复后重新排队的优先级。 */
     public static int humanResumePriority() {
         return HUMAN_RESUME_PRIORITY;
     }

@@ -2,6 +2,7 @@ package com.hzbank.risk.newsagent.runtime;
 
 import com.hzbank.risk.newsagent.common.platform.constant.ErrorMessages;
 
+import com.hzbank.risk.newsagent.service.sandbox.opensandbox.SandboxWorkspacePathResolver;
 import io.agentscope.core.message.TextBlock;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.message.ToolResultState;
@@ -17,7 +18,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
-/** Loads only SKILL content pinned to the current runtime session. */
+/** 仅加载当前会话绑定的不可变 SKILL 快照。 */
 public final class LoadPinnedSkillTool extends ToolBase {
 
     public static final String TOOL_NAME = "load_skill_through_path";
@@ -26,8 +27,15 @@ public final class LoadPinnedSkillTool extends ToolBase {
 
     private final SessionPinnedSkillRepository skillRepository;
 
-    /** 创建业务对象并返回处理结果。 */
+    private final String sandboxWorkspaceRoot;
+
+    /** 非沙箱调用保持原文。 */
     public LoadPinnedSkillTool(SessionPinnedSkillRepository skillRepository) {
+        this(skillRepository, null);
+    }
+
+    /** 仅为沙箱会话渲染模型可见的工作根。 */
+    public LoadPinnedSkillTool(SessionPinnedSkillRepository skillRepository, String sandboxWorkspaceRoot) {
         super(
                 ToolBase.builder()
                         .name(TOOL_NAME)
@@ -63,6 +71,7 @@ public final class LoadPinnedSkillTool extends ToolBase {
                         .readOnly(true)
                         .concurrencySafe(true));
         this.skillRepository = skillRepository;
+        this.sandboxWorkspaceRoot = sandboxWorkspaceRoot;
     }
 
     /** 【响应式异步工具调用 | 返回 Mono】按会话快照加载已绑定的 SKILL 正文或资源文件。 */
@@ -102,6 +111,9 @@ public final class LoadPinnedSkillTool extends ToolBase {
                                     + skill.getName()
                                     + "': "
                                     + safePath));
+        }
+        if (sandboxWorkspaceRoot != null && SKILL_DOCUMENT.equals(safePath)) {
+            content = SandboxWorkspacePathResolver.renderSkillMarkdown(content, sandboxWorkspaceRoot);
         }
         String output =
                 "Loaded immutable session SKILL: "

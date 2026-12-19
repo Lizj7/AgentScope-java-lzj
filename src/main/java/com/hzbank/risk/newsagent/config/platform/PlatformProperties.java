@@ -37,7 +37,30 @@ public class PlatformProperties {
     private int dataCleanupRetentionDays = 15;
 
     /** 受控工作流权限上下文中默认自动放行的 MCP 工具名列表（替代运行时硬编码）。 */
-    private java.util.List<String> runtimeAutoAllowTools = new java.util.ArrayList<>(java.util.List.of("news_save_data"));
+    private java.util.List<String> runtimeAutoAllowTools =
+            new java.util.ArrayList<>(java.util.List.of("news_save_data"));
+
+    /** 受控工作流在阶段切换后仅向模型提供上游摘要和当前阶段历史。 */
+    private boolean stageContextEnabled = true;
+
+    /** 所有上游阶段内联 data 的共享字符预算，完整产物可通过 ReadStageResult 分页读取。 */
+    private int stageContextDataChars = 6000;
+
+    /** 受控任务的阶段内预算检查独立于跨阶段摘要开关。 */
+    private boolean stageBudgetEnabled = true;
+
+    /** 按实际网关模型名配置。未知窗口仅按软目标压缩，不拒绝请求。 */
+    private java.util.Map<String, ModelBudget> stageModelBudgets = new java.util.LinkedHashMap<>();
+
+    /** 预留模型输出空间，窗口和预留值必须来自对应的网关配置。 */
+    public record ModelBudget(int windowTokens, int reserveTokens) {
+        /** 拒绝不完整或没有输入空间的配置。 */
+        public ModelBudget {
+            if (reserveTokens <= 0 || reserveTokens >= windowTokens) {
+                throw new IllegalArgumentException("Expected 0 < reserve-tokens < window-tokens");
+            }
+        }
+    }
 
     /** 是否启用大工具结果自动落盘至任务工作区 work/tool_results/ 与渐进分页/台账核对能力。 */
     private boolean toolOffloadEnabled = true;
