@@ -30,9 +30,6 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class OpenSandboxClient implements SandboxClient<OpenSandboxClientOptions> {
 
-    /** 配置项未指定工作区根路径时使用的默认值。 */
-    private static final String DEFAULT_WORKSPACE_ROOT = "/workspace";
-
     /** 运行时配置项引用；用于向恢复后的沙箱句柄提供凭据和生命周期回调。 */
     @Getter(AccessLevel.NONE)
     private final OpenSandboxClientOptions runtimeOptions;
@@ -79,10 +76,8 @@ public class OpenSandboxClient implements SandboxClient<OpenSandboxClientOptions
         state.setSessionId(sessionId);
         state.setWorkspaceSpec(workspaceSpec != null ? workspaceSpec : new WorkspaceSpec());
         OpenSandboxClientOptions effectiveOptions = options != null ? options : runtimeOptions;
-        state.setWorkspaceRoot(
-                effectiveOptions != null && effectiveOptions.getWorkspaceRoot() != null
-                        ? effectiveOptions.getWorkspaceRoot()
-                        : DEFAULT_WORKSPACE_ROOT);
+        state.setWorkspaceRoot(SandboxWorkspacePathResolver.normalizeWorkspaceRoot(
+                effectiveOptions == null ? null : effectiveOptions.getWorkspaceRoot()));
         // 由本适配层创建的沙箱，关闭时需要一并销毁。
         state.setSandboxOwned(true);
         // 此时工作区尚未真正建立，待 start() 走完 4 分支启动逻辑后再置位。
@@ -90,6 +85,8 @@ public class OpenSandboxClient implements SandboxClient<OpenSandboxClientOptions
 
         if (effectiveOptions != null) {
             // 快照配置项，供沙箱被回收后重建时重放。
+            state.setRequiredWorkspaceFiles(new ArrayList<>(effectiveOptions.getRequiredWorkspaceFiles()));
+            state.setVerifyMountedWorkspace(effectiveOptions.isVerifyMountedWorkspace());
             state.setImage(effectiveOptions.getImage());
             state.setDomain(effectiveOptions.getDomain());
             state.setProtocol(effectiveOptions.getProtocol());

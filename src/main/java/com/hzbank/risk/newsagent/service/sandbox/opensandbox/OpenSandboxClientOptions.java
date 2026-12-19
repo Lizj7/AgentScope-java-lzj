@@ -18,6 +18,12 @@ import lombok.Setter;
 @EqualsAndHashCode(callSuper = false)
 public class OpenSandboxClientOptions extends SandboxClientOptions {
 
+    /** 相对工作根的只读探针路径，重建容器时按此清单检查。 */
+    private List<String> requiredWorkspaceFiles = new ArrayList<>();
+
+    /** 旧检查点缺省关闭挂载验证。 */
+    private boolean verifyMountedWorkspace;
+
     /** 沙箱容器镜像。未设置时使用服务端默认镜像。 */
     private String image;
 
@@ -36,7 +42,7 @@ public class OpenSandboxClientOptions extends SandboxClientOptions {
      * 基类的 {@code getWorkspaceRoot()} 是无字段支撑的固定默认值实现，这里用子类字段遮蔽它：
      * Lombok 在子类生成的 getter 会按 Java 方法解析规则覆盖基类实现，使配置真正生效。
      */
-    private String workspaceRoot = "/workspace";
+    private String workspaceRoot = SandboxWorkspacePathResolver.normalizeWorkspaceRoot(null);
 
     /** 注入沙箱容器的环境变量。 */
     private Map<String, String> environment = new LinkedHashMap<>();

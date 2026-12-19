@@ -16,6 +16,12 @@ import lombok.EqualsAndHashCode;
 @EqualsAndHashCode(callSuper = true)
 public class OpenSandboxState extends SandboxState {
 
+    /** 相对工作根的只读探针路径，重建容器时按此清单检查。 */
+    private List<String> requiredWorkspaceFiles = new ArrayList<>();
+
+    /** 旧检查点缺省关闭挂载验证。 */
+    private boolean verifyMountedWorkspace;
+
     /** 沙箱 id；尚未创建时为 null。 */
     private String sandboxId;
 

@@ -146,7 +146,7 @@ class AgentScopeRuntimeSandboxSpecTest {
 
         SandboxProperties props = new SandboxProperties();
         props.setEnabled(true);
-        props.setWorkspaceRoot("/workspace");
+        props.setWorkspaceRoot(workspacesRoot.resolve("debug-run-1").toString());
         props.setVolumes(List.of(sitConvVol, missingOperVol));
 
         AgentScopeRuntime runtime = createRuntime(props, workspacesRoot);
@@ -191,7 +191,9 @@ class AgentScopeRuntimeSandboxSpecTest {
                         List.of());
 
         String prompt = runtime.buildSystemPrompt(definition, null, "sess-1", "run-1", false, true);
-        assertTrue(prompt.contains("Place ALL intermediate scripts, temporary data, and working files under /workspace/work/"));
-        assertTrue(prompt.contains("Do NOT write extra files into /workspace/output/ unless the active SKILL or the user explicitly instructs"));
+        assertTrue(prompt.contains("Place ALL intermediate scripts, temporary data, "
+                + "and working files under /workspace/work/"));
+        assertTrue(prompt.contains("Do NOT write extra files into /workspace/output/ "
+                + "unless the active SKILL or the user explicitly instructs"));
     }
 }

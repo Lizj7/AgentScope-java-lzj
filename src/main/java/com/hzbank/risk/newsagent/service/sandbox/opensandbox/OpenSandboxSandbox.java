@@ -3,6 +3,7 @@ package com.hzbank.risk.newsagent.service.sandbox.opensandbox;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -206,7 +207,7 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
                     "Sandbox not started, cannot renew: " + sandboxState.getSandboxId());
         }
         SandboxRenewResponse response = current.renew(extension);
-        log.info("[sandbox-renewal] Renewed sandbox response:{} ",response);
+        log.info("[sandbox-renewal] Renewed sandbox response:{} ", response);
         sandboxState.setExpiresAt(response.getExpiresAt());
         sandboxState.setLastRenewalAt(Instant.now());
         sandboxState.setRenewalFailures(0);
@@ -341,7 +342,8 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         sandboxState.setExpiresAt(created.getInfo().getExpiresAt());
         sandboxState.setLastRenewalAt(Instant.now());
         log.info(
-                "[sandbox-opensandbox] Creating sandbox: id={}, image={}, workspaceRoot={}, volumes={}, extensions={}, expiresAt={}",
+                "[sandbox-opensandbox] Creating sandbox: id={}, image={}, workspaceRoot={}, "
+                        + "volumes={}, extensions={}, expiresAt={}",
                 created.getId(),
                 sandboxState.getImage(),
                 sandboxState.getWorkspaceRoot(),
@@ -368,7 +370,7 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
                     }
                     if (hasVolumes && "poolRef".equalsIgnoreCase(key.trim())) {
                         log.warn(
-                                "[sandbox-opensandbox] Ignore extension poolRef={} because volumes mount is incompatible with pool mode",
+                                "[sandbox-opensandbox] Ignore poolRef={} because mounts conflict with pooling",
                                 value.trim());
                         return;
                     }
@@ -489,11 +491,16 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
     /** 执行命令，但保留非零退出码而不抛异常，供内部调用方自行判断。 */
     private ExecResult execRaw(String command, int timeoutSeconds) throws Exception {
         requireHandle();
+        String mapped = SandboxWorkspacePathResolver.remapLegacyWorkspaceInCommand(
+                command, sandboxState.getWorkspaceRoot());
+        if (!mapped.equals(command)) {
+            log.warn("沙箱命令中的旧工作根已映射到 {}", sandboxState.getWorkspaceRoot());
+        }
         Execution execution =
                 handle.commands()
                         .run(
                                 RunCommandRequest.builder()
-                                        .command(command)
+                                        .command(mapped)
                                         .workingDirectory(sandboxState.getWorkspaceRoot())
                                         .timeout(Duration.ofSeconds(timeoutSeconds))
                                         .build());
@@ -591,7 +598,33 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
     /** 初始化工作区目录（幂等，已存在时不报错）。 */
     @Override
     protected void doSetupWorkspace() throws Exception {
-        execOrThrow("mkdir -p " + shellQuote(sandboxState.getWorkspaceRoot()), 30);
+        String root = SandboxWorkspacePathResolver.normalizeWorkspaceRoot(sandboxState.getWorkspaceRoot());
+        execOrThrow("mkdir -p " + shellQuote(root), 30);
+        if (sandboxState.isVerifyMountedWorkspace()) {
+            verifyMountedWorkspace(Path.of(root));
+        }
+    }
+
+    /** 一次往返检查所有挂载文件，逐项收集失败路径，避免首个失败遮蔽其他缺项。 */
+    private void verifyMountedWorkspace(Path root) throws Exception {
+        String work = shellQuote(root.resolve("work").toString());
+        StringBuilder probe = new StringBuilder("failed=0\nmkdir -p ").append(work)
+                .append(" && test -d ").append(work).append(" && test -w ").append(work)
+                .append(" || { printf '%s\\n' ").append(work).append("; failed=1; }\n");
+        for (String relative : sandboxState.getRequiredWorkspaceFiles()) {
+            if (relative == null || relative.isBlank() || relative.startsWith("/")
+                    || relative.contains("..") || relative.contains("\0")) {
+                throw new IllegalArgumentException("非法沙箱挂载探针相对路径：" + relative);
+            }
+            String file = shellQuote(root.resolve(relative).toString());
+            probe.append("test -r ").append(file).append(" && test -f ").append(file)
+                    .append(" || { printf '%s\\n' ").append(file).append("; failed=1; }\n");
+        }
+        ExecResult result = execRaw(probe.append("exit \"$failed\"").toString(), 30);
+        if (!result.ok()) {
+            throw new IllegalStateException("沙箱挂载检查失败，工作目录不可写或以下文件缺失、不可读：\n"
+                    + result.stdout() + result.stderr());
+        }
     }
 
     /** 销毁工作区；挂载外部 NAS/宿主机目录时严禁 rm -rf 以保护任务归档产物与台账。 */
@@ -636,7 +669,7 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         handle.files()
                 .writeFile(
                         WriteEntry.builder()
-                                .path(path)
+                                .path(remapTransferPath(path))
                                 // 同上：data 直接接收 byte[]，无需 base64 编码。
                                 .data(content)
                                 .build());
@@ -646,7 +679,16 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
     @Override
     public byte[] downloadFile(String path) throws Exception {
         requireHandle();
-        return handle.files().readByteArray(path);
+        return handle.files().readByteArray(remapTransferPath(path));
+    }
+
+    /** 保留迁移告警，避免记录文件内容和命令参数。 */
+    private String remapTransferPath(String path) {
+        String mapped = SandboxWorkspacePathResolver.remapLegacyWorkspacePath(path, sandboxState.getWorkspaceRoot());
+        if (mapped != null && !mapped.equals(path)) {
+            log.warn("沙箱文件传输的旧工作根已映射到 {}", sandboxState.getWorkspaceRoot());
+        }
+        return mapped;
     }
 
     // ------------------------------------------------------------------

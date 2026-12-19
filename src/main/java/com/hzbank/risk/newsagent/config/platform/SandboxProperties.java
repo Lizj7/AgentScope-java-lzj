@@ -23,6 +23,12 @@ public class SandboxProperties {
     @Getter
     private boolean enabled;
 
+    /** 启动时校验绑定资产完整性和容器挂载可见性。 */
+    private boolean strictAssetCheck = true;
+
+    /** 强制保护只读 SKILL 并在阶段发布前核验正式脚本回执。 */
+    private boolean enforceOfficialValidationScript = true;
+
     private String domain;
 
     private String protocol;
@@ -46,6 +52,7 @@ public class SandboxProperties {
 
     private Renewal renewal;
 
+    /** 沙箱续期时机与失败重试限制。 */
     @Data
     public static class Renewal {
         /** 是否启用沙箱自动续期，默认 true。 */
