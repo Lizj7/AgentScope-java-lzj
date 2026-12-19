@@ -6,10 +6,12 @@ import com.hzbank.risk.newsagent.aop.annotation.McpToolInvoke;
 import com.hzbank.risk.newsagent.dto.tripartite.bdsearch.BdSearchMcpRequest;
 import com.hzbank.risk.newsagent.dto.tripartite.bdsearch.BdSearchMessage;
 import com.hzbank.risk.newsagent.dto.tripartite.bdsearch.BdSearchParams;
+import com.hzbank.risk.newsagent.dto.tripartite.bdsearch.BdSearchReference;
 import com.hzbank.risk.newsagent.dto.tripartite.bdsearch.BdSearchRequestBody;
 import com.hzbank.risk.newsagent.dto.tripartite.bdsearch.BdSearchReturnObject;
 import com.hzbank.risk.newsagent.enums.SystemErrorCodeEnum;
 import com.hzbank.risk.newsagent.service.common.persistent.BdSearchService;
+import com.hzbank.risk.newsagent.service.platform.ExternalWebSearchService;
 import com.hzbank.risk.newsagent.util.CustomException;
 import com.hzbank.risk.newsagent.util.ResultObject;
 import io.swagger.v3.oas.annotations.Operation;
@@ -24,7 +26,9 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -55,6 +59,11 @@ public class BdSearchController {
     private static final String ROLE_USER = "user";
 
     private final BdSearchService bdSearchService;
+
+    private final ExternalWebSearchService externalWebSearchService;
+
+    @Value("${platform.local-mcp-fallback:false}")
+    private boolean localMcpFallback;
 
     @Value("${baidu-search.actual-app-name}")
     private String actualAppName;
@@ -98,6 +107,10 @@ public class BdSearchController {
             throw new CustomException(SystemErrorCodeEnum.PARAMS_VALIAD_ERROR);
         }
 
+        if (localMcpFallback) {
+            return ResultObject.success(searchViaLocalFallback(contents));
+        }
+
         // 组装下游完整报文
         List<BdSearchMessage> messages = contents.stream()
                 .map(c -> BdSearchMessage.builder().role(ROLE_USER).content(c).build())
@@ -123,6 +136,74 @@ public class BdSearchController {
         log.info("[bdSearch] search 返回结果 出参={}", result);
 
         return ResultObject.success(result);
+    }
+
+    /**
+     * 本地开发兜底：复用 {@link ExternalWebSearchService} 执行公开检索并映射为百度千帆返回结构。
+     *
+     * @param contents 非空检索词列表
+     * @return 兼容 {@link BdSearchReturnObject} 的检索结果
+     */
+    private BdSearchReturnObject searchViaLocalFallback(List<String> contents) {
+        String query = String.join(" ", contents);
+        Map<String, Object> fallback = externalWebSearchService.searchWeb(query, null, 8);
+        List<BdSearchReference> refs = toBdSearchReferences(fallback.get("references"));
+        boolean degraded = Boolean.TRUE.equals(fallback.get("degraded"));
+        String message = degraded && fallback.get("message") != null
+                ? String.valueOf(fallback.get("message"))
+                : null;
+        log.info(
+                "[bdSearch] local-mcp-fallback 返回 provider={}, degraded={}, refs={}",
+                fallback.get("provider"),
+                degraded,
+                refs.size());
+        return BdSearchReturnObject.builder()
+                .references(refs)
+                .requestId("local-fallback-" + UUID.randomUUID().toString().replace("-", ""))
+                .message(message)
+                .build();
+    }
+
+    /**
+     * 将 {@link ExternalWebSearchService} 返回的引用列表转换为 {@link BdSearchReference} 列表。
+     *
+     * @param rawReferences 原始引用对象
+     * @return 转换后的引用列表
+     */
+    private List<BdSearchReference> toBdSearchReferences(Object rawReferences) {
+        if (!(rawReferences instanceof List<?> items) || items.isEmpty()) {
+            return List.of();
+        }
+        List<BdSearchReference> refs = new ArrayList<>(items.size());
+        int index = 1;
+        for (Object item : items) {
+            if (!(item instanceof Map<?, ?> map)) {
+                continue;
+            }
+            String website = textOrNull(map.get("website"));
+            refs.add(
+                    BdSearchReference.builder()
+                            .rId(String.valueOf(index++))
+                            .title(textOrNull(map.get("title")))
+                            .content(textOrNull(map.get("content")))
+                            .url(textOrNull(map.get("url")))
+                            .date(textOrNull(map.get("date")))
+                            .website(website)
+                            .webAnchor(website)
+                            .type("web")
+                            .build());
+        }
+        return refs;
+    }
+
+    /**
+     * 将对象安全转换为字符串，null 返回 null。
+     *
+     * @param value 待转换对象
+     * @return 字符串值或 null
+     */
+    private String textOrNull(Object value) {
+        return value == null ? null : String.valueOf(value);
     }
 
 }

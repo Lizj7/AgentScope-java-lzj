@@ -80,6 +80,9 @@ public class ExternalWebSearchService {
     @Value("${baidu-search.scene:}")
     private String bdScene;
 
+    @Value("${platform.local-mcp-fallback:false}")
+    private boolean localMcpFallback;
+
     private final HttpClient httpClient =
             HttpClient.newBuilder()
                     .connectTimeout(REQUEST_TIMEOUT)
@@ -159,6 +162,10 @@ public class ExternalWebSearchService {
      * 由上层降级至公开 RSS；调用异常同样吞掉返回空列表，保证主链路不被打断。
      */
     private List<Map<String, Object>> searchViaBaiduQianfan(String query, String recency, int maxItems) {
+        if (localMcpFallback) {
+            log.info("[ext-web-search] local-mcp-fallback 已启用，跳过行内百度千帆网关，直接降级至公开 RSS");
+            return List.of();
+        }
         if (!isBaiduConfigured()) {
             log.info("[ext-web-search] 百度千帆准入凭证未配置，跳过行内网关检索，降级至公开 RSS");
             return List.of();
