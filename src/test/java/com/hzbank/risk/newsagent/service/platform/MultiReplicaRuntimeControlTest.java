@@ -378,6 +378,7 @@ class MultiReplicaRuntimeControlTest {
                         new ObjectMapper(),
                         null,
                         null,
+                        null,
                         taskRepo,
                         noopTransactions());
 

@@ -84,7 +84,7 @@ watch(navMode, () => {
   padding: 0;
   .hz-main-content {
     width: 100%;
-    padding: 16px;
+    // padding: 16px;
     &.noshadow {
       box-shadow: none;
     }

@@ -117,9 +117,9 @@ public class DocCenterServiceImpl implements DocCenterService {
         // 根据真实文件名的扩展名推导 type 参数（fileId 可能是 agentAppNo_uuid，无扩展名）
         String fileType = resolveMediaType(extractFileId(target));
 
-        // 允许的文档类型由 DocCenterMediaTypeEnum 维护（pdf→p, md→w），不再依赖字典表
+        // 允许的文档类型由 DocCenterMediaTypeEnum 维护（pdf→f, md→x, xlsx→s），不再依赖字典表
         if (!DocCenterMediaTypeEnum.isSupported(fileType)) {
-            log.error("文件预览不支持的文件类型。仅支持: pdf, md, 当前: {}", fileType);
+            log.error("文件预览不支持的文件类型。仅支持: pdf, md, xlsx, 当前: {}", fileType);
             throw new CustomException("文件预览不支持的文件类型");
         }
         String mediaType = DocCenterMediaTypeEnum.fromExt(fileType).getMediaType();

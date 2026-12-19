@@ -166,8 +166,8 @@ export function useConversationTaskBoard({ conversation, messageList, onAfterCan
       if (boardRes.status === 'fulfilled' && boardRes.value) {
         taskBoard.value = boardRes.value
       }
-      if (filesRes.status === 'fulfilled' && Array.isArray(filesRes.value)) {
-        workspaceFiles.value = filesRes.value
+      if (filesRes.status === 'fulfilled' && Array.isArray(filesRes.value?.result)) {
+        workspaceFiles.value = filesRes.value?.result
       }
     } catch (e) {
       // 看板轮询偶发失败静默忽略

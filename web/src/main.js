@@ -22,6 +22,7 @@ import "./plugin/flexible/flexible";
 import vueHighlightJS from "./plugin/highlight/highlight";
 
 import directive from "./directive";
+import { setApp } from "@/appInstance";
 
 /**
  * 基础组件
@@ -69,6 +70,7 @@ initHedwig();
 
 const pinia = createPinia();
 const app = createApp(App);
+setApp(app);
 
 console.log("执行到此");
 app.use(pinia);

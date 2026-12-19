@@ -6,7 +6,6 @@ import {
   get,
   download,
   download1,
-  fetchBlob,
   requestEvents
 } from "../../plugin/request";
 
@@ -175,12 +174,11 @@ export function listConversationWorkspaceFiles(conversationId) {
   });
 }
 
-/** 获取工作区文件 Blob 用于前端工作台内联预览（PDF/Markdown/文本/图片）。 */
-export function fetchWorkspaceFileBlob(conversationId, target) {
-  return fetchBlob({
-    method: 'get',
-    url: `/api/v1/conversations/${conversationId}/workspace/file`,
-    params: { target, inline: true },
+/** 获取工作区文件预览地址（后端返回可直接打开的 URL）。 */
+export function fetchWorkspaceFilePreviewUrl({ conversationId, target, sessionId }) {
+  return postJson({
+    url: `/utility/pc/filePreview`,
+    data: { conversationId, target, sessionId },
   });
 }
 
@@ -189,7 +187,7 @@ export function downloadWorkspaceFile(conversationId, target) {
   return download1({
     method: 'get',
     url: `/api/v1/conversations/${conversationId}/workspace/file`,
-    params: { target, inline: false },
+    params: { target },
   });
 }
 
@@ -212,5 +210,13 @@ export function renameConversation(conversationId, title) {
   return postJson({
     url: `/api/v1/conversations/${conversationId}/rename`,
     data: { title },
+  });
+}
+
+/** 发送 PDF 报告邮件（支持多个收件操作员与附件文件）。 */
+export function sendPdfReportMail(data) {
+  return postJson({
+    url: `/utility/mail/sendPdfReportMail`,
+    data,
   });
 }

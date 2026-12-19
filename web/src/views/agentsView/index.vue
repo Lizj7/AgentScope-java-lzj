@@ -20,8 +20,8 @@ const panelSelect = ref('')
 const filterOptions = ref([])
 // 选中分组后筛选列表
 function onPanelSelectChange(value) {
-  agentsViewListApi({roleNo: value}).then((res) => { 
-    items.value = res
+  agentsViewListApi({roleNo: value}).then((res) => {
+    items.value = res.result || []
   })
 }
 function latestPublishedVersion(skill) {
@@ -81,9 +81,10 @@ function reset() {
 }
 function edit(item) {
   editingId.value = item.id
-  const orchestrator = item.bindings.find((binding) => binding.bindingRole === 'orchestrator')
+  const bindings = item.bindings || []
+  const orchestrator = bindings.find((binding) => binding.bindingRole === 'orchestrator')
   const capabilityIds = {}
-  for (const binding of item.bindings.filter((value) => value.bindingRole === 'capability')) {
+  for (const binding of bindings.filter((value) => value.bindingRole === 'capability')) {
     capabilityIds[binding.skillId] = binding.skillVersionId
   }
   Object.assign(form, {
@@ -95,7 +96,7 @@ function edit(item) {
     maxIterations: item.maxIterations,
     orchestratorId: orchestrator?.skillVersionId ?? '',
     capabilityIds,
-    mcpIds: item.mcpBindings.filter((binding) => binding.enabled).map((binding) => binding.mcpServerId),
+    mcpIds: (item.mcpBindings || []).filter((binding) => binding.enabled).map((binding) => binding.mcpServerId),
     roleNo:form.roleNo
   })
   error.value = ''
@@ -144,7 +145,7 @@ async function save() {
     busy.value = false
   }
 }
-onMounted(() => void load().catch((reason) => {
+onMounted(() => load().catch((reason) => {
  error.value = reason.message; 
 }))
 </script>
@@ -208,7 +209,7 @@ onMounted(() => void load().catch((reason) => {
         </div>
         <div v-if="!items.length" class="empty">尚未创建智能体。</div>
         <button v-for="item in items" :key="item.id" type="button" class="row row-button" :class="{ selected: editingId === item.id }" @click="edit(item)">
-          <div><strong>{{ item.name }}</strong><p>{{ item.description || item.systemPrompt }}</p><div class="chips"><span v-for="binding in item.bindings" :key="binding.id" :class="`skill-role ${binding.bindingRole}`">{{ binding.skillDisplayName }} · v{{ binding.versionNo }}</span></div></div>
+          <div><strong>{{ item.name }}</strong><p>{{ item.description || item.systemPrompt }}</p><div class="chips"><span v-for="binding in (item.bindings || [])" :key="binding.id" :class="`skill-role ${binding.bindingRole}`">{{ binding.skillDisplayName }} · v{{ binding.versionNo }}</span></div></div>
           <StatusBadge :status="item.status" />
         </button>
       </section>

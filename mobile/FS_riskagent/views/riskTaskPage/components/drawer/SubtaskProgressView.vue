@@ -102,15 +102,6 @@
             </article>
           </div>
         </div>
-
-        <!-- 模型思考过程（默认折叠隐藏，点击标题栏触发打开） -->
-        <ThoughtProcess
-          :key="`${activeTask.id}-${thoughtResetKey}`"
-          :task="activeTask"
-          :messageId="activeTask.id"
-          :expanded="false"
-          :autoExpandRunning="false"
-        />
       </div>
 
       <!-- 3. 底部辅助操作区：排查名单入口 / 失败重试 -->
@@ -166,7 +157,6 @@ import { computed, ref, watch } from 'vue';
 import FSHeaderTagBar from '@/pages/FS_riskagent/component/FSHeaderTagBar/index.vue';
 import MarkdownContent from '@/pages/FS_riskagent/component/Common/MarkdownContent.vue';
 import CheckList from '../checkResult/checkList.vue';
-import ThoughtProcess from '../thought/ThoughtProcess.vue';
 import { workflowErrorText } from '@/pages/FS_riskagent/utils/display';
 import {
   buildTaskStages,
@@ -192,8 +182,6 @@ const visible = computed({
 });
 
 const screeningVisible = ref(false);
-// 每次重新进入进度页或切换子任务时重置思考过程为默认隐藏态
-const thoughtResetKey = ref(0);
 
 const { statusText, isAnalysisCompleted } = useTaskDisplay();
 const { clockElapsed } = useMobileElapsedTimer(() => props.activeTask);
@@ -250,7 +238,6 @@ watch(
   () => [props.show, props.activeTask?.id],
   () => {
     screeningVisible.value = false;
-    thoughtResetKey.value += 1;
   }
 );
 </script>

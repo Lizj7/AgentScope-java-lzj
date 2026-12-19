@@ -12,10 +12,16 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.DataFormatter;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -137,7 +143,10 @@ public class SupervisorWorkspaceService {
         result.put("supervisor_files", supervisorFiles);
         result.put("archived_artifacts", artifacts);
         result.put("task_output_files", taskOutputFiles);
-        result.put("note", "supervisor/ 下文件可读写编辑；archived_artifacts 与 tasks/*/output/ 仅只读，支持 .md/.txt/.json/.csv 及 .pdf 文本提取。");
+        result.put(
+                "note",
+                "supervisor/ 下文件可读写编辑；archived_artifacts 与 tasks/*/output/ 仅只读，"
+                        + "支持 .md/.txt/.json/.csv、.pdf 及 .xlsx 文本提取。");
         return result;
     }
 
@@ -203,6 +212,29 @@ public class SupervisorWorkspaceService {
         }
         try {
             return Files.readAllBytes(resolved.path());
+        } catch (IOException e) {
+            throw new IllegalStateException("读取文件失败: " + resolved.path(), e);
+        }
+    }
+
+    /**
+     * 按受控路径解析并读取工作区文件字节（供前端下载接口使用），额外返回文件名。
+     * <p>
+     * 执行与 {@link #readFileBytes} 相同的归属校验与路径越狱拦截；
+     * 文件不存在时抛 {@link IllegalArgumentException}，路径越界时抛 {@link SecurityException}（由全局异常处理器统一兜底）。
+     *
+     * @param operNo         操作员号（归属校验）
+     * @param conversationId 会话ID
+     * @param target         可读路径（artifact:/supervisor//tasks/sessionId/output/file）
+     * @return 文件名 + 文件字节内容
+     */
+    public WorkspaceFileDownload downloadFile(String operNo, String conversationId, String target) {
+        ResolvedReadTarget resolved = resolveReadablePath(operNo, conversationId, target.trim());
+        if (!Files.isRegularFile(resolved.path())) {
+            throw new IllegalArgumentException("目标文件不存在: " + target);
+        }
+        try {
+            return new WorkspaceFileDownload(resolved.fileName(), Files.readAllBytes(resolved.path()));
         } catch (IOException e) {
             throw new IllegalStateException("读取文件失败: " + resolved.path(), e);
         }
@@ -575,7 +607,7 @@ public class SupervisorWorkspaceService {
         return target;
     }
 
-    /** 读取纯文本或自动通过 PDFBox 提取 PDF 文本内容。 */
+    /** 读取纯文本，或自动通过 PDFBox / POI 提取 PDF、XLSX 文本内容。 */
     private String extractReadableText(Path path) {
         String lower = path.getFileName().toString().toLowerCase(Locale.ROOT);
         if (lower.endsWith(".pdf")) {
@@ -587,10 +619,49 @@ public class SupervisorWorkspaceService {
                 throw new IllegalStateException("提取 PDF 文本失败: " + e.getMessage(), e);
             }
         }
+        if (lower.endsWith(".xlsx")) {
+            return extractXlsxText(path);
+        }
         try {
             return Files.readString(path, StandardCharsets.UTF_8);
         } catch (IOException e) {
             throw new IllegalStateException("读取文本文件失败: " + e.getMessage(), e);
+        }
+    }
+
+    /** 通过 Apache POI 提取 Excel (.xlsx) 各工作表的制表符分隔文本。 */
+    private String extractXlsxText(Path path) {
+        DataFormatter formatter = new DataFormatter();
+        StringBuilder sb = new StringBuilder();
+        try (InputStream in = Files.newInputStream(path);
+                XSSFWorkbook workbook = new XSSFWorkbook(in)) {
+            for (int s = 0; s < workbook.getNumberOfSheets(); s++) {
+                Sheet sheet = workbook.getSheetAt(s);
+                if (s > 0) {
+                    sb.append('\n');
+                }
+                sb.append("## Sheet: ").append(sheet.getSheetName()).append('\n');
+                for (Row row : sheet) {
+                    if (row == null) {
+                        continue;
+                    }
+                    int lastCell = row.getLastCellNum();
+                    if (lastCell <= 0) {
+                        continue;
+                    }
+                    for (int c = 0; c < lastCell; c++) {
+                        if (c > 0) {
+                            sb.append('\t');
+                        }
+                        Cell cell = row.getCell(c);
+                        sb.append(cell == null ? "" : formatter.formatCellValue(cell));
+                    }
+                    sb.append('\n');
+                }
+            }
+            return sb.toString();
+        } catch (IOException e) {
+            throw new IllegalStateException("提取 XLSX 文本失败: " + e.getMessage(), e);
         }
     }
 
@@ -679,6 +750,9 @@ public class SupervisorWorkspaceService {
         if (lower.endsWith(".pdf")) {
             return "REPORT_PDF";
         }
+        if (lower.endsWith(".xlsx")) {
+            return "REPORT_XLSX";
+        }
         if (lower.endsWith("_分析过程.md") || lower.endsWith("_分析过程.txt")) {
             return "ANALYSIS";
         }
@@ -694,9 +768,10 @@ public class SupervisorWorkspaceService {
         }
         return switch (category) {
             case "REPORT_PDF" -> 1;
-            case "REPORT_MD" -> 2;
-            case "SUPERVISOR_DOC" -> 3;
-            case "OUTPUT_FILE" -> 4;
+            case "REPORT_XLSX" -> 2;
+            case "REPORT_MD" -> 3;
+            case "SUPERVISOR_DOC" -> 4;
+            case "OUTPUT_FILE" -> 5;
             case "ANALYSIS" -> 9;
             default -> 20;
         };
@@ -732,4 +807,7 @@ public class SupervisorWorkspaceService {
             String updatedAt) {}
 
     public record ResolvedFileStream(Path physicalPath, String fileName, String mediaType) {}
+
+    /** 工作区文件下载结果记录：文件名 + 字节内容。 */
+    public record WorkspaceFileDownload(String fileName, byte[] bytes) {}
 }

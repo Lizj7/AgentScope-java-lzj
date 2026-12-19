@@ -40,8 +40,8 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 运行产物归档服务：会话终态（succeeded/failed/stopped）落库后，按四级 NAS 目录约定
- * 输出压缩短标题命名的分析过程 Markdown（`.md`）与终态 PDF 报告（含分析总结 + 排查客户名单），
- * 并受控归档至 {@code archives/artifacts/} 且登记到 {@code jng_file_asset}。
+ * 输出压缩短标题命名的分析过程 Markdown（`.md`）、终态 PDF 报告（含分析总结 + 排查客户名单）
+ * 及终态排查名单 Excel（`.xlsx`），并受控归档至 {@code archives/artifacts/} 且登记到 {@code jng_file_asset}。
  *
  * <p>NAS 目录布局对齐主子 Agent 架构规范：
  * <pre>
@@ -59,6 +59,13 @@ public class RunArchiveService {
     /** 单文本归档文件上限字节，超出截断尾部并加 [TRUNCATED] 标记。默认 50MB。 */
     private static final long MAX_FILE_BYTES = 52_428_800L;
 
+    /** 排查名单 Excel 资源/产物类型标识（满足 jng_file_asset.resource_type varchar(20)）。 */
+    private static final String RESOURCE_TYPE_REPORT_XLSX = "REPORT_XLSX";
+
+    /** 排查名单 Excel MIME 类型。 */
+    private static final String EXCEL_MEDIA_TYPE =
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
     private final JngAgentSessionMapper sessionMapper;
     private final JngAgentStageResultMapper stageResultMapper;
     private final JngAgentRunEventMapper runEventMapper;
@@ -70,6 +77,7 @@ public class RunArchiveService {
     private final ObjectMapper objectMapper;
     private final TitleGenerateService titleGenerateService;
     private final PatrolReportPdfService patrolReportPdfService;
+    private final PatrolListExcelService patrolListExcelService;
     private final SupervisorTaskRepository supervisorTaskRepository;
     private final TransactionTemplate transactions;
 
@@ -163,12 +171,11 @@ public class RunArchiveService {
             }
             log.info("[NAS-ARCHIVE] session {} process archived to {} (ws={})", sessionId, archiveMdPath, wsMdPath);
 
-            // 4. 生成并归档排查报告 PDF（含分析总结 + 排查客户名单）
-            archiveReportPdfIfApplicable(
+            // 4. 生成并归档排查报告 PDF 与排查名单 Excel（含分析总结 + 排查客户名单）
+            archivePatrolOutputsIfApplicable(
                     sessionId,
                     operNo,
                     resolvedConversationId,
-                    artifactId,
                     compactBaseName,
                     sessionSummary,
                     stages);
@@ -281,20 +288,23 @@ public class RunArchiveService {
     }
 
     /**
-     * 生成并归档终态 PDF 报告：
+     * 生成并归档终态排查报告 PDF 与排查名单 Excel：
      * <ul>
      *   <li>优先读取本会话落库的 {@code bsg_news_patrol_report} 与 {@code bsg_news_patrol_customers}；</li>
-     *   <li>若无落库报表但存在阶段分析产物（如多阶段分析任务或落库失败兜底），则用终态阶段正文与摘要兜底生成 PDF。</li>
+     *   <li>若无落库报表但存在阶段分析产物（如多阶段分析任务或落库失败兜底），则用终态阶段正文与摘要兜底生成 PDF，
+     *       并输出包含表头的空排查名单 Excel；</li>
+     *   <li>PDF 与 Excel 分别独立捕获异常，确保任一产物异常不影响另一产物归档。</li>
      * </ul>
      */
-    private void archiveReportPdfIfApplicable(
+    private void archivePatrolOutputsIfApplicable(
             String sessionId,
             String operNo,
             String conversationId,
-            String artifactId,
             String compactBaseName,
             AgentSessionSummaryProjection sessionSummary,
             List<JngAgentStageResultEntity> stages) {
+        BsgNewsPatrolReportEntity report;
+        List<BsgNewsPatrolCustomersEntity> customers = List.of();
         try {
             List<BsgNewsPatrolReportEntity> reports =
                     patrolReportMapper.selectList(
@@ -302,13 +312,11 @@ public class RunArchiveService {
                                     .eq(BsgNewsPatrolReportEntity::getSessionId, sessionId)
                                     .orderByDesc(BsgNewsPatrolReportEntity::getId)
                                     .last("LIMIT 1"));
-            BsgNewsPatrolReportEntity report = reports.isEmpty() ? null : reports.get(0);
+            report = reports.isEmpty() ? null : reports.get(0);
             if (report == null && (stages == null || stages.isEmpty())) {
-                // 普通单轮无阶段产物的通用问答不强行产出“排查报告 PDF”
+                // 普通单轮无阶段产物的通用问答不强行产出“排查报告 PDF”与“排查名单 Excel”
                 return;
             }
-
-            List<BsgNewsPatrolCustomersEntity> customers = List.of();
             if (report != null && report.getUid() != null && !report.getUid().isBlank()) {
                 customers =
                         patrolCustomersMapper.selectList(
@@ -318,7 +326,40 @@ public class RunArchiveService {
                                         .orderByDesc(BsgNewsPatrolCustomersEntity::getUsedAmt)
                                         .orderByAsc(BsgNewsPatrolCustomersEntity::getId));
             }
+        } catch (Exception e) {
+            log.error("[NAS-ARCHIVE] load patrol report/customers failed for session {}", sessionId, e);
+            return;
+        }
 
+        archiveReportPdf(
+                sessionId,
+                operNo,
+                conversationId,
+                compactBaseName,
+                sessionSummary,
+                stages,
+                report,
+                customers);
+        archivePatrolListExcel(
+                sessionId,
+                operNo,
+                conversationId,
+                compactBaseName,
+                sessionSummary,
+                customers);
+    }
+
+    /** 生成并归档终态排查报告 PDF。 */
+    private void archiveReportPdf(
+            String sessionId,
+            String operNo,
+            String conversationId,
+            String compactBaseName,
+            AgentSessionSummaryProjection sessionSummary,
+            List<JngAgentStageResultEntity> stages,
+            BsgNewsPatrolReportEntity report,
+            List<BsgNewsPatrolCustomersEntity> customers) {
+        try {
             byte[] pdfBytes;
             if (report != null) {
                 pdfBytes = patrolReportPdfService.renderFromEntities(report, customers, compactBaseName + "排查报告");
@@ -344,7 +385,8 @@ public class RunArchiveService {
             String pdfFileName = compactBaseName + "_排查报告.pdf";
             String pdfArtifactId = IdGenerator.artifactId();
             Path wsPdfPath = resolveWorkspaceOutputPath(sessionId, operNo, conversationId, pdfFileName);
-            Path archivePdfPath = resolveArchiveArtifactPath(sessionId, operNo, conversationId, pdfArtifactId, pdfFileName);
+            Path archivePdfPath =
+                    resolveArchiveArtifactPath(sessionId, operNo, conversationId, pdfArtifactId, pdfFileName);
             nasTextWriter.writeAtomicBytes(wsPdfPath, pdfBytes);
             nasTextWriter.writeAtomicBytes(archivePdfPath, pdfBytes);
             persistFileAsset(
@@ -378,6 +420,65 @@ public class RunArchiveService {
         } catch (Exception e) {
             log.error("[NAS-ARCHIVE] PDF report generation failed for session {}", sessionId, e);
         }
+    }
+
+    /** 生成并归档终态排查名单 Excel（列名与顺序严格对齐排查报告 PDF）。 */
+    private void archivePatrolListExcel(
+            String sessionId,
+            String operNo,
+            String conversationId,
+            String compactBaseName,
+            AgentSessionSummaryProjection sessionSummary,
+            List<BsgNewsPatrolCustomersEntity> customers) {
+        if (patrolListExcelService == null) {
+            return;
+        }
+        try {
+            byte[] xlsxBytes = patrolListExcelService.renderPatrolListExcel(customers);
+            String xlsxFileName = compactBaseName + "_排查名单.xlsx";
+            String xlsxArtifactId = IdGenerator.artifactId();
+            Path wsXlsxPath = resolveWorkspaceOutputPath(sessionId, operNo, conversationId, xlsxFileName);
+            Path archiveXlsxPath =
+                    resolveArchiveArtifactPath(sessionId, operNo, conversationId, xlsxArtifactId, xlsxFileName);
+            nasTextWriter.writeAtomicBytes(wsXlsxPath, xlsxBytes);
+            nasTextWriter.writeAtomicBytes(archiveXlsxPath, xlsxBytes);
+            persistFileAsset(
+                    sessionId,
+                    conversationId,
+                    RESOURCE_TYPE_REPORT_XLSX,
+                    xlsxFileName,
+                    EXCEL_MEDIA_TYPE,
+                    xlsxBytes.length,
+                    archiveXlsxPath.toString());
+            registerTaskArtifact(
+                    xlsxArtifactId,
+                    operNo,
+                    conversationId,
+                    sessionId,
+                    sessionSummary == null ? null : sessionSummary.getCurrentStage(),
+                    RESOURCE_TYPE_REPORT_XLSX,
+                    xlsxFileName,
+                    EXCEL_MEDIA_TYPE,
+                    archiveXlsxPath,
+                    xlsxBytes,
+                    buildPatrolListSummary(customers));
+            log.info(
+                    "[NAS-ARCHIVE] session {} Excel patrol list archived to {} ({} bytes, customers={})",
+                    sessionId,
+                    archiveXlsxPath,
+                    xlsxBytes.length,
+                    customers == null ? 0 : customers.size());
+        } catch (Exception e) {
+            log.error("[NAS-ARCHIVE] Excel patrol list generation failed for session {}", sessionId, e);
+        }
+    }
+
+    /** 生成排查名单 Excel 归档产物摘要文本。 */
+    private String buildPatrolListSummary(List<BsgNewsPatrolCustomersEntity> customers) {
+        if (customers == null || customers.isEmpty()) {
+            return "本次排查未命中行内有效用信客户（0 户）";
+        }
+        return "排查名单共 " + customers.size() + " 户客户";
     }
 
     /** 基于会话标题压缩生成适合文件名与工作区展示的紧凑短标题（≤ 16 字，无非法字符）。 */

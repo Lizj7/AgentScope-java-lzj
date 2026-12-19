@@ -372,8 +372,8 @@ heagle:
 
 
 nas:
-  read: /home/kf4887/sandbox-test/archives  #skill内文件存到该目录下
-  readWirte: /home/kf4887/sandbox-test/workspaces
+  read: /home/app/nas-data/archives  #skill内文件存到该目录下
+  readWirte: /home/app/nas-data/workspaces
 
 # 百度千帆AI智能搜索 - 准入约定字段（与申请准入时填写值保持一致）
 baidu-search:
@@ -441,7 +441,7 @@ platform:
     volumes:
       - name: task-workspace
         claim-name: "pvc-agentrisksandbox-nas"
-        sub-path: "workspaces/sandbox-test"
+        sub-path: "workspaces/{taskSubPath}"
         mount-path: /home/app/nas-data/workspace
         read-only: false
     # 沙箱 TTL 续期相关配置

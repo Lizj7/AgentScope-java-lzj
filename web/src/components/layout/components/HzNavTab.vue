@@ -386,7 +386,9 @@ const changeRoute = (to) => {
       }
     });
     if (index > -1) {
-      if (navList1[index].fullPath === to.fullPath) {
+      // 非 HwzIframePage 路由：name 匹配即更新 tab 信息（含 fullPath/query），
+      // 确保页面内 router.replace 改变 query 后 tab 同步更新，切回时参数不丢失
+      if (!["HwzIframePage"].includes(to.name) || navList1[index].fullPath === to.fullPath) {
         navList1[index] = to;
         appStore.tagNavChange(navList1);
       }

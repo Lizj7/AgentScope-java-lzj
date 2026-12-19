@@ -81,11 +81,12 @@ const changePage = (index) => {
     let { path } = JSON.parse(index);
     if (
       process.env.NODE_ENV === "development" &&
+      path &&
       path.startsWith("/riskAgentWeb")
     ) {
       path = process.env.VUE_APP_HWZ_ORIGIN + path;
     }
-    const src = path + `?app=${appName.value}&&token=${token.value}`;
+    const src = path + (path.includes("?") ? "&" : "?") + `app=${appName.value}&&token=${token.value}`;
     router.push({
       name: "HwzIframePage",
       query: {
@@ -112,7 +113,9 @@ const handleSelect = (key, keyPath) => {
   height: 100%;
   .el-menu-ul {
     text-align: left;
-    height: calc(100% - 48px - 400px);
+    flex: 1 1 auto;
+    height: auto;
+    min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
   }

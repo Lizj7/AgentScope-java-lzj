@@ -30,3 +30,6 @@ src/main/resources/bootstrap-st.yml
 src/main/resources/bootstrap-lp.yml
 embed/
 scripts/sql/intranet-risk-agent/
+docs/error_log/
+docs/*.csv
+docs/sql/

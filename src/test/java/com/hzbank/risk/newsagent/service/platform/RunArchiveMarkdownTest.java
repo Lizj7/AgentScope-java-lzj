@@ -1,16 +1,48 @@
 package com.hzbank.risk.newsagent.service.platform;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hzbank.risk.newsagent.entity.platform.BsgNewsPatrolCustomersEntity;
+import com.hzbank.risk.newsagent.entity.platform.BsgNewsPatrolReportEntity;
 import com.hzbank.risk.newsagent.entity.platform.JngAgentRunEventEntity;
+import com.hzbank.risk.newsagent.entity.platform.JngAgentSessionEntity;
 import com.hzbank.risk.newsagent.entity.platform.JngAgentStageResultEntity;
+import com.hzbank.risk.newsagent.entity.platform.JngFileAssetEntity;
+import com.hzbank.risk.newsagent.entity.platform.JngTaskArtifactEntity;
+import com.hzbank.risk.newsagent.mapper.platform.BsgNewsPatrolCustomersMapper;
+import com.hzbank.risk.newsagent.mapper.platform.BsgNewsPatrolReportMapper;
+import com.hzbank.risk.newsagent.mapper.platform.JngAgentRunEventMapper;
+import com.hzbank.risk.newsagent.mapper.platform.JngAgentSessionMapper;
+import com.hzbank.risk.newsagent.mapper.platform.JngAgentStageResultMapper;
+import com.hzbank.risk.newsagent.mapper.platform.JngFileAssetMapper;
 import com.hzbank.risk.newsagent.mapper.platform.projection.AgentSessionSummaryProjection;
+import com.hzbank.risk.newsagent.repository.platform.SupervisorTaskRepository;
+import com.hzbank.risk.newsagent.storage.NasTextWriter;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
+import org.springframework.test.util.ReflectionTestUtils;
 
+import java.io.ByteArrayInputStream;
+import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * 验证 {@link RunArchiveService#renderProcessArchive} 输出结构化 Markdown，
@@ -22,7 +54,8 @@ class RunArchiveMarkdownTest {
     void rendersProcessArchiveAsStructuredMarkdown() {
         RunArchiveService service =
                 new RunArchiveService(
-                        null, null, null, null, null, null, null, null, new ObjectMapper(), null, null, null, null);
+                        null, null, null, null, null, null, null, null, new ObjectMapper(), null, null, null, null,
+                        null);
 
         AgentSessionSummaryProjection summary = new AgentSessionSummaryProjection();
         summary.setAgentId("agent-1");
@@ -68,9 +101,140 @@ class RunArchiveMarkdownTest {
     void classifiesMarkdownAndLegacyTxtProcessArchivesAsAnalysis() {
         SupervisorWorkspaceService workspaceService = new SupervisorWorkspaceService(null, null, null);
         assertEquals("REPORT_PDF", workspaceService.classifyOutputCategory("恒大事件_排查报告.pdf"));
+        assertEquals("REPORT_XLSX", workspaceService.classifyOutputCategory("恒大事件_排查名单.xlsx"));
         assertEquals("ANALYSIS", workspaceService.classifyOutputCategory("恒大事件_分析过程.md"));
         assertEquals("ANALYSIS", workspaceService.classifyOutputCategory("恒大事件_分析过程.txt"));
         assertEquals("REPORT_MD", workspaceService.classifyOutputCategory("综合对比报告.md"));
         assertEquals("OUTPUT_FILE", workspaceService.classifyOutputCategory("data.csv"));
+    }
+
+    @Test
+    void archiveSyncWritesAndRegistersMarkdownPdfAndExcelAndWorkspaceReadsExcel(@TempDir Path tempDir)
+            throws Exception {
+        Path workspaceRoot = tempDir.resolve("workspaces");
+        Path archiveRoot = tempDir.resolve("archives");
+
+        JngAgentSessionMapper sessionMapper = mock(JngAgentSessionMapper.class);
+        JngAgentStageResultMapper stageResultMapper = mock(JngAgentStageResultMapper.class);
+        JngAgentRunEventMapper runEventMapper = mock(JngAgentRunEventMapper.class);
+        JngFileAssetMapper fileAssetMapper = mock(JngFileAssetMapper.class);
+        BsgNewsPatrolReportMapper patrolReportMapper = mock(BsgNewsPatrolReportMapper.class);
+        BsgNewsPatrolCustomersMapper patrolCustomersMapper = mock(BsgNewsPatrolCustomersMapper.class);
+        TitleGenerateService titleGenerateService = mock(TitleGenerateService.class);
+        SupervisorTaskRepository supervisorTaskRepository = mock(SupervisorTaskRepository.class);
+
+        AgentSessionSummaryProjection summary = new AgentSessionSummaryProjection();
+        summary.setAgentId("agent-1");
+        summary.setTitle("恒大暴雷排查");
+        summary.setStatus("succeeded");
+        summary.setCurrentStage("final_report_and_save");
+        summary.setOutputText("已完成排查。");
+        when(sessionMapper.findSummaryById("sess-1", null)).thenReturn(List.of(summary));
+
+        JngAgentStageResultEntity stage = new JngAgentStageResultEntity();
+        stage.setStageCode("final_report_and_save");
+        stage.setStageName("终态报告");
+        stage.setStatus("succeeded");
+        stage.setSequenceNo(1);
+        stage.setSummary("命中 1 户客户");
+        stage.setContentMarkdown("报告正文内容");
+        when(stageResultMapper.selectList(any())).thenReturn(List.of(stage));
+        when(runEventMapper.loadLatestRunEventsBySessionId("sess-1")).thenReturn(List.of());
+        when(titleGenerateService.generateCompactFileName("恒大暴雷排查")).thenReturn("恒大暴雷排查");
+
+        BsgNewsPatrolReportEntity report = new BsgNewsPatrolReportEntity();
+        report.setUid("uid-001");
+        report.setSessionId("sess-1");
+        report.setReportTitle("恒大暴雷风险排查报告");
+        report.setReportSummary("命中 1 户");
+        report.setReportMarkdown("详细分析总结");
+        report.setWarningDate(LocalDate.of(2026, 12, 19));
+        when(patrolReportMapper.selectList(any())).thenReturn(List.of(report));
+
+        BsgNewsPatrolCustomersEntity customer = new BsgNewsPatrolCustomersEntity();
+        customer.setCustomerCode("00889900");
+        customer.setCustomerName("浙江某建材有限公司");
+        customer.setConductionType("直接");
+        customer.setBizLine("公司金融");
+        customer.setNodeName("杭州分行");
+        customer.setTeamName("地产团队");
+        customer.setBusiType("流贷");
+        customer.setUsedAmt(new BigDecimal("500.25"));
+        customer.setGuarMode("保证");
+        when(patrolCustomersMapper.selectList(any())).thenReturn(List.of(customer));
+        when(supervisorTaskRepository.hasArchivedArtifact("sess-1", "ANALYSIS")).thenReturn(false);
+
+        NasTextWriter nasTextWriter = new NasTextWriter();
+        RunArchiveService service =
+                new RunArchiveService(
+                        sessionMapper,
+                        stageResultMapper,
+                        runEventMapper,
+                        fileAssetMapper,
+                        null,
+                        patrolReportMapper,
+                        patrolCustomersMapper,
+                        nasTextWriter,
+                        new ObjectMapper(),
+                        titleGenerateService,
+                        new PatrolReportPdfService(),
+                        new PatrolListExcelService(),
+                        supervisorTaskRepository,
+                        null);
+        ReflectionTestUtils.setField(service, "workspaceRoot", workspaceRoot.toString());
+        ReflectionTestUtils.setField(service, "archiveRoot", archiveRoot.toString());
+
+        service.archiveSync("sess-1", "op01", "conv-1");
+
+        Path outputDir = workspaceRoot.resolve("op01/conv-1/tasks/sess-1/output");
+        Path mdPath = outputDir.resolve("恒大暴雷排查_分析过程.md");
+        Path pdfPath = outputDir.resolve("恒大暴雷排查_排查报告.pdf");
+        Path xlsxPath = outputDir.resolve("恒大暴雷排查_排查名单.xlsx");
+        assertTrue(Files.isRegularFile(mdPath));
+        assertTrue(Files.isRegularFile(pdfPath));
+        assertTrue(Files.isRegularFile(xlsxPath));
+
+        ArgumentCaptor<JngFileAssetEntity> assetCaptor = ArgumentCaptor.forClass(JngFileAssetEntity.class);
+        verify(fileAssetMapper, times(3)).insert(assetCaptor.capture());
+        List<String> assetTypes = assetCaptor.getAllValues().stream().map(JngFileAssetEntity::getResourceType).toList();
+        assertEquals(List.of("ANALYSIS", "REPORT_PDF", "REPORT_XLSX"), assetTypes);
+
+        ArgumentCaptor<JngTaskArtifactEntity> artifactCaptor = ArgumentCaptor.forClass(JngTaskArtifactEntity.class);
+        verify(supervisorTaskRepository, times(3)).insertArtifact(artifactCaptor.capture());
+        List<String> artifactTypes =
+                artifactCaptor.getAllValues().stream().map(JngTaskArtifactEntity::getArtifactType).toList();
+        assertEquals(List.of("ANALYSIS", "REPORT_PDF", "REPORT_XLSX"), artifactTypes);
+        JngTaskArtifactEntity xlsxArtifact = artifactCaptor.getAllValues().get(2);
+        assertEquals("恒大暴雷排查_排查名单.xlsx", xlsxArtifact.getFileName());
+        assertEquals("排查名单共 1 户客户", xlsxArtifact.getSummaryText());
+        assertTrue(Files.isRegularFile(archiveRoot.resolve(xlsxArtifact.getArchiveRelPath())));
+
+        byte[] xlsxBytes = Files.readAllBytes(xlsxPath);
+        try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(xlsxBytes))) {
+            Sheet sheet = workbook.getSheet("排查名单");
+            assertNotNull(sheet);
+            Row header = sheet.getRow(0);
+            assertEquals("客户号", header.getCell(2).getStringCellValue());
+            Row row1 = sheet.getRow(1);
+            assertEquals("00889900", row1.getCell(2).getStringCellValue());
+            assertEquals("浙江某建材有限公司", row1.getCell(1).getStringCellValue());
+        }
+
+        // 验证 SupervisorWorkspaceService 可直接提取 .xlsx 文本内容
+        when(supervisorTaskRepository.findOwnedSession("sess-1", "conv-1", "op01"))
+                .thenReturn(Optional.of(new JngAgentSessionEntity()));
+        SupervisorWorkspaceService workspaceService =
+                new SupervisorWorkspaceService(supervisorTaskRepository, fileAssetMapper, nasTextWriter);
+        ReflectionTestUtils.setField(workspaceService, "workspaceRoot", workspaceRoot.toString());
+        ReflectionTestUtils.setField(workspaceService, "archiveRoot", archiveRoot.toString());
+
+        Map<String, Object> readResult =
+                workspaceService.readWorkspaceFile(
+                        "op01", "conv-1", "tasks/sess-1/output/恒大暴雷排查_排查名单.xlsx", 1, 50);
+        String content = String.valueOf(readResult.get("content"));
+        assertTrue(content.contains("## Sheet: 排查名单"));
+        assertTrue(content.contains("浙江某建材有限公司"));
+        assertTrue(content.contains("00889900"));
+        assertTrue(content.contains("500.25"));
     }
 }

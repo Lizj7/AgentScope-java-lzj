@@ -317,6 +317,10 @@ const { openPreview } = useWorkspaceFilePreview(conversationId, task);
     background: #e9f9ef;
     color: #1a8a4b;
   }
+  &.is-excel {
+    background: #e8f7ee;
+    color: #1a8a4b;
+  }
   &.is-data {
     background: #fff4e5;
     color: #c26a00;

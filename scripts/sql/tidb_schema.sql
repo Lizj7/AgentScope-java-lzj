@@ -644,3 +644,19 @@ CREATE TABLE IF NOT EXISTS `bsg_news_patrol_customers` (
   KEY `idx_warning_date` (`warning_date`),
   KEY `idx_customer_code` (`customer_code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='舆情排查名单-客户信息表';
+
+-- 文档中台预览流水表（2026-12-16 新增）
+CREATE TABLE `jng_file_preview_record` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '序号',
+  `conversation_id` varchar(64) DEFAULT NULL COMMENT '会话ID(jng_chat_conversation)',
+  `session_id` varchar(64) DEFAULT NULL COMMENT '任务ID(jng_agent_session)',
+  `target` varchar(500) DEFAULT NULL COMMENT '文件在nas上存储的相对路径',
+  `file_name` varchar(255) DEFAULT NULL COMMENT '文件名(含扩展名)',
+  `file_id` varchar(64) DEFAULT NULL COMMENT '文件唯一编号(RIAG_+UUID)',
+  `oper_no` varchar(20) DEFAULT NULL COMMENT '操作员编号',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (`id`) /*T![clustered_index] CLUSTERED */,
+  KEY `idx_jng_fp_rec_conv_sess_file` (`conversation_id`,`session_id`,`file_name`),
+  KEY `idx_jng_fp_rec_file_id` (`file_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin AUTO_INCREMENT=30001 COMMENT='文档中台预览流水表';

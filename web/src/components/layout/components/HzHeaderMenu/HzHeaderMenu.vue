@@ -206,6 +206,7 @@ const framesName = [
   "UserManage",
   "ParamsManage",
   "PublicDictionaries",
+  "Mail"
 ];
 
 const navList = computed(() => {
@@ -273,6 +274,14 @@ const setIndex = (menu, framesNameInfo) => {
       title: name,
       id: routerName,
       path,
+    });
+  }
+  // 完整 HTTP URL 外链也包装为 JSON，保持与菜单点击逻辑一致
+  if (menu.path && menu.path.startsWith('http')) {
+    return JSON.stringify({
+      title: menu.name,
+      id: menu.routerName || String(menu.id),
+      path: menu.path,
     });
   }
   return menu.path;

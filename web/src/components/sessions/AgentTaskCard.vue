@@ -1,287 +1,609 @@
 <script setup>
-import { computed, ref, watch, onBeforeUnmount } from 'vue'
-import {
-  sessionsRetryApi,
-  sessionsRespondApi
-} from "@/apis/sessionsView";
+import { computed } from 'vue'
 import ErrorNotice from '../common/ErrorNotice.vue'
+import MarkdownContent from '../common/MarkdownContent.vue'
 import HumanReviewPanel from './HumanReviewPanel.vue'
-import { latestStageResults, stageLabel, workflowErrorText } from '@/utils/display'
-import { Loading } from '@element-plus/icons-vue'
+import { stageLabel, workflowErrorText } from '@/utils/display'
+import { ArrowDown, Loading } from '@element-plus/icons-vue'
+import { useAgentTaskCard } from '@/composables/sessions/useAgentTaskCard'
 
-const props = defineProps({
-  task: {
-    type: Object,
-    required: true
-  },
-  active: {
-    type: Boolean,
-    default: false
-  },
-  queuePosition: {
-    type: Number,
-    default: 0
-  },
-  agentName: {
-    type: String,
-    default: ''
-  },
-  toolNameMap: {
-    type: Object,
-    default: () => ({})
-  },
-  stageNameMap: {
-    type: Object,
-    default: () => ({})
-  }
-})
-
-const emit = defineEmits(['refresh', 'select', 'cancel'])
-const busy = ref(false)
-const cancelling = ref(false)
-const error = ref('')
-const reviewError = ref('')
-const MAX_RETRY = 2
-const retryCountMap = new Map()
-
-const statusLabelMap = {
-  queued: '排队中',
+const STAGE_STATUS_LABELS = {
+  succeeded: '已完成',
   running: '分析中',
   waiting_human: '待确认',
-  succeeded: '已完成',
-  failed: '执行失败',
-  stopped: '已停止',
+  failed: '失败',
+  stopped: '已暂停',
   cancelled: '已取消'
 }
 
-const statusText = computed(() => {
-  const st = props.task?.status || 'running'
-  if (st === 'queued' && props.queuePosition > 0) {
-    return `排队第 ${props.queuePosition} 位`
-  }
-  return statusLabelMap[st] || st
+const props = defineProps({
+  task: { type: Object, required: true },
+  active: { type: Boolean, default: false },
+  workbenchCollapsed: { type: Boolean, default: false },
+  queuePosition: { type: Number, default: 0 },
+  agentName: { type: String, default: '' },
+  toolNameMap: { type: Object, default: () => ({}) },
+  stageNameMap: { type: Object, default: () => ({}) }
 })
 
-const canCancel = computed(() =>
-  ['queued', 'running', 'waiting_human'].includes(props.task?.status)
-)
+const emit = defineEmits(['refresh', 'select', 'cancel'])
 
-const stages = computed(() => latestStageResults(props.task?.stageResults ?? []))
+const {
+  busy,
+  cancelling,
+  error,
+  reviewError,
+  statusText,
+  canCancel,
+  stageSteps,
+  elapsedDisplay,
+  activeRunningTool,
+  recentToolActions,
+  hasTracePanel,
+  traceSummaryText,
+  traceExpanded,
+  traceScrollRef,
+  toggleTrace,
+  onTraceScroll,
+  handleReset,
+  respond,
+  handleCancel
+} = useAgentTaskCard(props, emit)
 
-const currentStageText = computed(() => {
-  if (!props.task?.currentStage) {
-    return ''
+const isShownInWorkbench = computed(() => props.active && !props.workbenchCollapsed)
+
+const inspectBtnLabel = computed(() => {
+  if (isShownInWorkbench.value) {
+    return '已在右侧展示'
   }
-  return (
-    props.task.stageResults?.find(item => item.stageCode === props.task.currentStage)?.stageName ||
-    props.stageNameMap[props.task.currentStage] ||
-    stageLabel(props.task.currentStage)
-  )
-})
-
-const latestToolHint = computed(() => {
-  const events = props.task?.events ?? []
-  for (let i = events.length - 1; i >= 0; i--) {
-    const e = events[i]
-    if (['TOOL_CALL_START', 'TOOL_RESULT_END'].includes(e.eventType) && e.payloadJson?.tool_name) {
-      const name = props.toolNameMap[e.payloadJson.tool_name] || e.payloadJson.tool_name
-      return e.eventType === 'TOOL_CALL_START' ? `正在调用 ${name}` : `已完成 ${name}`
-    }
+  if (['running', 'queued', 'waiting_human'].includes(props.task?.status)) {
+    return '查看进度 →'
   }
-  return ''
-})
-
-const currentCount = computed(() => {
-  const id = props.task?.id
-  return id ? (retryCountMap.get(id) || 0) : 0
-})
-
-const isLimitReached = computed(() => currentCount.value >= MAX_RETRY)
-
-async function retry() {
-  const id = props.task?.id
-  if (!id || isLimitReached.value) {
-    return
-  }
-  busy.value = true
-  error.value = ''
-  retryCountMap.set(id, currentCount.value + 1)
-  try {
-    await sessionsRetryApi(id)
-    emit('refresh')
-  } catch (reason) {
-    error.value = reason.message
-  } finally {
-    busy.value = false
-  }
-}
-
-const handleReset = async () => {
-  const id = props.task?.id
-  if (!id) {
-    return
-  }
-  retryCountMap.set(id, 0)
-  busy.value = true
-  error.value = ''
-  try {
-    await sessionsRetryApi(id)
-    emit('refresh')
-  } catch (reason) {
-    error.value = reason.message
-  } finally {
-    busy.value = false
-  }
-}
-
-async function respond(response) {
-  busy.value = true
-  reviewError.value = ''
-  try {
-    await sessionsRespondApi({
-      sessionId: props.task.id,
-      interactionId: props.task.pendingInteraction.id,
-      response
-    })
-    emit('refresh')
-  } catch (reason) {
-    reviewError.value = `审核提交失败：${reason.message}。已填写内容已保留。`
-  } finally {
-    busy.value = false
-  }
-}
-
-function handleCancel() {
-  if (cancelling.value || !canCancel.value) {
-    return
-  }
-  cancelling.value = true
-  emit('cancel', props.task)
-  window.setTimeout(() => {
-    cancelling.value = false
-  }, 1500)
-}
-
-watch(
-  () => props.task?.status,
-  (newStatus, oldStatus) => {
-    if (newStatus === 'failed' && oldStatus === 'running' && !isLimitReached.value) {
-      retry()
-    }
-  }
-)
-
-onBeforeUnmount(() => {
-  if (props.task?.id) {
-    retryCountMap.delete(props.task.id)
-  }
+  return '查看成果 →'
 })
 </script>
 
 <template>
-  <section
-    class="chat-task-compact"
-    :class="[`status-${task.status}`, { 'is-active-card': active }]"
-    aria-label="智能体分析任务"
-    @click="emit('select')"
-  >
-    <div class="compact-top-row">
-      <div class="compact-meta">
-        <span class="task-state-pill" :class="`is-${task.status}`">
+  <div class="chat-task-unit">
+    <!-- 上段：无框极简「执行过程」折叠条（DeepSeek 风格左竖引导线 + 中文阶段摘要） -->
+    <div v-if="hasTracePanel" class="task-trace-accordion">
+      <button
+        type="button"
+        class="trace-toggle-bar"
+        :class="{ 'is-running': task.status === 'running' }"
+        :aria-expanded="traceExpanded"
+        :title="traceSummaryText"
+        @click="toggleTrace"
+      >
+        <span class="trace-toggle-left">
           <el-icon v-if="task.status === 'running'" class="is-loading" :size="12">
             <Loading />
           </el-icon>
-          {{ statusText }}
+          <span
+            v-else-if="task.status === 'succeeded'"
+            class="trace-status-check"
+            aria-hidden="true"
+          >
+            ✓
+          </span>
+          <span
+            v-else
+            class="trace-status-dot"
+            :class="`dot-${task.status}`"
+            aria-hidden="true"
+          />
+          <span class="trace-summary-text">{{ traceSummaryText }}</span>
+          <span v-if="elapsedDisplay" class="trace-elapsed">· {{ elapsedDisplay }}</span>
         </span>
-        <strong class="compact-title" :title="task.title || task.id">
-          {{ task.title || '子智能体分析任务' }}
-        </strong>
-        <span v-if="agentName" class="compact-agent-tag">{{ agentName }}</span>
-      </div>
-      <div class="compact-actions" @click.stop>
-        <button
-          type="button"
-          class="task-card-btn inspect-btn"
-          :class="{ active }"
-          @click="emit('select')"
-        >
-          {{ active ? '已在右侧展示' : '查看成果 →' }}
-        </button>
-        <button
-          v-if="canCancel"
-          type="button"
-          class="task-card-btn cancel-btn"
-          :disabled="cancelling"
-          @click="handleCancel"
-        >
-          {{ task.status === 'queued' ? '取消排队' : '停止' }}
-        </button>
-      </div>
-    </div>
-
-    <div class="compact-sub-row">
-      <template v-if="task.status === 'queued'">
-        <span class="compact-hint is-warn">
-          并发槽位已满，已持久化排队{{ queuePosition > 0 ? `（第 ${queuePosition} 位）` : '' }}，空出后自动启动
+        <span class="trace-toggle-right">
+          <span>{{ traceExpanded ? '收起过程' : '展开过程' }}</span>
+          <el-icon class="trace-arrow" :class="{ 'is-expanded': traceExpanded }" :size="12">
+            <ArrowDown />
+          </el-icon>
         </span>
-      </template>
-      <template v-else-if="task.status === 'cancelled'">
-        <span class="compact-hint">排队任务已取消</span>
-      </template>
-      <template v-else>
-        <span v-if="currentStageText" class="compact-stage-text">
-          当前阶段：{{ currentStageText }}
-        </span>
-        <span v-if="stages.length" class="compact-stage-count">
-          已产出 {{ stages.length }} 个阶段
-        </span>
-        <span v-if="task.status === 'running' && latestToolHint" class="compact-tool-hint">
-          · {{ latestToolHint }}
-        </span>
-        <span v-else-if="task.status === 'succeeded'" class="compact-done-hint">
-          · 阶段摘要与工作区产物已在右侧就绪
-        </span>
-      </template>
-    </div>
-
-    <ErrorNotice
-      v-if="error || task.lastRunError"
-      :message="error || (task.lastRunError ? workflowErrorText(task.lastRunError) : '')"
-      @click.stop
-    />
-
-    <div v-if="task.status === 'failed'" class="compact-retry-row" @click.stop>
-      <button type="button" :disabled="busy" class="retryBtn" @click="handleReset">
-        <img src="@/assets/images/modules/agent/reTry.svg" alt="" />
-        重试分析任务
       </button>
+
+      <div
+        v-if="traceExpanded"
+        ref="traceScrollRef"
+        class="trace-timeline-body"
+        @scroll="onTraceScroll"
+      >
+        <div
+          v-if="!stageSteps.length && task.status === 'running'"
+          class="trace-empty-hint"
+        >
+          <el-icon class="is-loading" :size="12"><Loading /></el-icon>
+          <span>
+            {{
+              activeRunningTool
+                ? `正在调用 ${activeRunningTool}，准备首阶段分析…`
+                : '正在初始化子智能体并准备首阶段分析…'
+            }}
+          </span>
+        </div>
+
+        <div
+          v-for="stage in stageSteps"
+          :key="stage.code"
+          class="trace-stage-item"
+          :class="`stage-${stage.status}`"
+        >
+          <div class="trace-stage-head">
+            <span class="trace-stage-title-group">
+              <span
+                v-if="stage.status === 'succeeded'"
+                class="trace-stage-check"
+                aria-hidden="true"
+              >
+                ✓
+              </span>
+              <el-icon
+                v-else-if="stage.status === 'running'"
+                class="is-loading trace-stage-spin"
+                :size="11"
+              >
+                <Loading />
+              </el-icon>
+              <span
+                v-else
+                class="trace-stage-dot"
+                :class="`dot-${stage.status}`"
+                aria-hidden="true"
+              />
+              <span class="trace-stage-name">{{ stage.name }}</span>
+              <span class="trace-stage-badge" :class="`is-${stage.status}`">
+                {{ STAGE_STATUS_LABELS[stage.status] || stage.status }}
+              </span>
+            </span>
+            <time v-if="stage.time" class="trace-stage-time">{{ stage.time }}</time>
+          </div>
+
+          <div v-if="stage.summary" class="trace-stage-summary">
+            <MarkdownContent class="trace-stage-md" :content="stage.summary" />
+          </div>
+          <p v-else-if="stage.status === 'running'" class="trace-stage-pending">
+            {{
+              activeRunningTool
+                ? `正在调用 ${activeRunningTool}…`
+                : '正在执行本阶段分析…'
+            }}
+          </p>
+          <p v-else-if="stage.status === 'waiting_human'" class="trace-stage-pending">
+            等待人工确认排查范围后继续执行
+          </p>
+        </div>
+
+        <div
+          v-if="recentToolActions.length && (task.status === 'running' || !stageSteps.length)"
+          class="trace-tool-flow"
+          aria-label="近期工具动作"
+        >
+          <span class="trace-tool-label">近期动作</span>
+          <span
+            v-for="tool in recentToolActions"
+            :key="tool.id"
+            class="trace-tool-chip"
+            :class="{ 'is-running': tool.running }"
+          >
+            <el-icon v-if="tool.running" class="is-loading" :size="10">
+              <Loading />
+            </el-icon>
+            <span v-else class="trace-tool-done" aria-hidden="true">✓</span>
+            <span>{{ tool.name }}</span>
+          </span>
+        </div>
+      </div>
     </div>
 
-    <section v-if="task.pendingInteraction" class="chat-review-stage" @click.stop>
-      <header>
-        {{ stageLabel(task.currentStage) }}
-        <span class="task-state-pill is-waiting_human">待人工确认</span>
-      </header>
-      <HumanReviewPanel
-        :key="task.pendingInteraction.id"
-        compact
-        :interaction="task.pendingInteraction"
-        :busy="busy"
-        :validation-error="reviewError"
-        @submit="respond"
+    <!-- 下段：极简单层任务状态与入口卡片 -->
+    <section
+      class="chat-task-compact"
+      :class="[`status-${task.status}`, { 'is-active-card': isShownInWorkbench }]"
+      aria-label="智能体分析任务"
+      @click="emit('select')"
+    >
+      <div v-if="task.status === 'running'" class="card-running-progress" aria-hidden="true" />
+      <div class="compact-top-row">
+        <div class="compact-meta">
+          <span class="task-state-pill" :class="`is-${task.status}`">
+            <el-icon v-if="task.status === 'running'" class="is-loading" :size="12">
+              <Loading />
+            </el-icon>
+            {{ statusText }}
+          </span>
+          <strong class="compact-title" :title="task.title || task.id">
+            {{ task.title || '子智能体分析任务' }}
+          </strong>
+          <span v-if="agentName" class="compact-agent-tag">{{ agentName }}</span>
+          <span v-if="elapsedDisplay" class="compact-elapsed">耗时 {{ elapsedDisplay }}</span>
+        </div>
+        <div class="compact-actions" @click.stop>
+          <button
+            type="button"
+            class="task-card-btn inspect-btn"
+            :class="{ active: isShownInWorkbench }"
+            @click="emit('select')"
+          >
+            {{ inspectBtnLabel }}
+          </button>
+          <button
+            v-if="canCancel"
+            type="button"
+            class="task-card-btn cancel-btn"
+            :disabled="cancelling"
+            @click="handleCancel"
+          >
+            {{ task.status === 'queued' ? '取消排队' : '停止' }}
+          </button>
+        </div>
+      </div>
+
+      <div
+        v-if="stageSteps.length && !['queued', 'cancelled'].includes(task.status)"
+        class="compact-stage-strip"
+        aria-label="阶段进度"
+      >
+        <template v-for="(step, idx) in stageSteps" :key="step.code">
+          <span v-if="idx > 0" class="compact-step-sep" aria-hidden="true">›</span>
+          <span class="compact-step-pill" :class="`step-${step.status}`" :title="step.name">
+            <span v-if="step.status === 'succeeded'" class="compact-step-check" aria-hidden="true">
+              ✓
+            </span>
+            <span v-else class="compact-step-dot" :class="`dot-${step.status}`" aria-hidden="true" />
+            <span class="compact-step-name">{{ step.name }}</span>
+          </span>
+        </template>
+      </div>
+
+      <div
+        v-if="['queued', 'cancelled', 'succeeded'].includes(task.status)"
+        class="compact-sub-row"
+      >
+        <template v-if="task.status === 'queued'">
+          <span class="compact-hint is-warn">
+            并发槽位已满，已持久化排队{{ queuePosition > 0 ? `（第 ${queuePosition} 位）` : '' }}，空出后自动启动
+          </span>
+        </template>
+        <template v-else-if="task.status === 'cancelled'">
+          <span class="compact-hint">排队任务已取消</span>
+        </template>
+        <template v-else-if="task.status === 'succeeded'">
+          <span class="compact-done-hint">
+            阶段摘要、完整推理与工作区产物已在右侧工作台就绪
+          </span>
+        </template>
+      </div>
+
+      <ErrorNotice
+        v-if="error || task.lastRunError"
+        :message="error || (task.lastRunError ? workflowErrorText(task.lastRunError) : '')"
+        @click.stop
       />
+
+      <div v-if="task.status === 'failed'" class="compact-retry-row" @click.stop>
+        <button type="button" :disabled="busy" class="retryBtn" @click="handleReset">
+          <img src="@/assets/images/modules/agent/reTry.svg" alt="" />
+          重试分析任务
+        </button>
+      </div>
+
+      <section v-if="task.pendingInteraction" class="chat-review-stage" @click.stop>
+        <header>
+          {{ stageLabel(task.currentStage) }}
+          <span class="task-state-pill is-waiting_human">待人工确认</span>
+        </header>
+        <HumanReviewPanel
+          :key="task.pendingInteraction.id"
+          compact
+          :interaction="task.pendingInteraction"
+          :busy="busy"
+          :validation-error="reviewError"
+          @submit="respond"
+        />
+      </section>
     </section>
-  </section>
+  </div>
 </template>
 
 <style scoped lang="scss">
+.chat-task-unit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* 上段：DeepSeek 风格无框轻量折叠过程区 */
+.task-trace-accordion {
+  display: flex;
+  flex-direction: column;
+}
+
+.trace-toggle-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #64758b;
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+
+  &.is-running {
+    color: #2460c4;
+  }
+
+  &:hover {
+    background: #f2f6fc;
+    color: #254061;
+  }
+}
+
+.trace-toggle-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.trace-status-check {
+  color: #1ea85a;
+  font-weight: 700;
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+.trace-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #9aa8bd;
+
+  &.dot-waiting_human { background: #ef6c00; }
+  &.dot-failed { background: #df3232; }
+}
+
+.trace-summary-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.trace-elapsed {
+  color: #93a3b8;
+  font-size: 11.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.trace-toggle-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: #7e90a8;
+  white-space: nowrap;
+}
+
+.trace-arrow {
+  transition: transform 0.18s ease;
+
+  &.is-expanded {
+    transform: rotate(180deg);
+  }
+}
+
+.trace-timeline-body {
+  max-height: 240px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  margin: 2px 0 4px 8px;
+  padding: 2px 6px 4px 12px;
+  border-left: 2px solid #dfe8f5;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  scrollbar-width: thin;
+  scrollbar-color: #dce5ef transparent;
+}
+
+.trace-empty-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #7c8da6;
+  padding: 2px 0;
+}
+
+.trace-stage-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.trace-stage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.trace-stage-title-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.trace-stage-check {
+  color: #1ea85a;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.trace-stage-spin {
+  color: #2678f3;
+  flex-shrink: 0;
+}
+
+.trace-stage-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #9aa8bd;
+
+  &.dot-waiting_human { background: #ef6c00; }
+  &.dot-failed { background: #df3232; }
+}
+
+.trace-stage-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #364962;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trace-stage-badge {
+  font-size: 11px;
+  color: #8a9bb3;
+  flex-shrink: 0;
+
+  &.is-succeeded { color: #1b8c4e; }
+  &.is-running { color: #1d6fe2; }
+  &.is-waiting_human { color: #cf5614; }
+  &.is-failed { color: #cf2a2a; }
+}
+
+.trace-stage-time {
+  font-size: 11px;
+  color: #9baac0;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.trace-stage-summary {
+  padding-left: 14px;
+  font-size: 12px;
+  color: #5c6e85;
+  line-height: 1.65;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.trace-stage-md {
+  :deep(.markdown-content) {
+    background: transparent !important;
+    padding: 0 !important;
+    max-width: 100%;
+    font-size: 12px;
+    color: #5c6e85;
+    line-height: 1.65;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    p { margin: 2px 0; }
+    ul, ol { margin: 2px 0; padding-left: 16px; }
+    strong { color: #3d516a; font-weight: 600; }
+    pre {
+      margin: 4px 0;
+      padding: 5px 8px;
+      max-width: 100%;
+      box-sizing: border-box;
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+      background: #f4f7fb;
+      border-radius: 5px;
+    }
+    code {
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+    }
+  }
+}
+
+.trace-stage-pending {
+  margin: 0;
+  padding-left: 14px;
+  font-size: 12px;
+  color: #8696ac;
+  line-height: 1.5;
+}
+
+.trace-tool-flow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px dashed #e6eef8;
+}
+
+.trace-tool-label {
+  font-size: 11px;
+  color: #93a3b8;
+  margin-right: 2px;
+}
+
+.trace-tool-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #f3f6fb;
+  color: #5a6d85;
+  font-size: 11px;
+  line-height: 1.45;
+
+  &.is-running {
+    background: #eaf3ff;
+    color: #1c62d4;
+    font-weight: 500;
+  }
+}
+
+.trace-tool-done {
+  color: #1ea85a;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+/* 下段：极简单层任务卡片 */
 .chat-task-compact {
+  position: relative;
+  overflow: hidden;
   border: 1px solid #e5ecf6;
   border-radius: 10px;
   background: #ffffff;
   padding: 11px 14px;
   cursor: pointer;
   transition: border-color 0.18s, box-shadow 0.18s, background-color 0.18s;
+
+  &.status-running {
+    border-color: #b7d2fc;
+    background: linear-gradient(180deg, #f6faff 0%, #ffffff 42%);
+    box-shadow: 0 2px 10px rgba(43, 107, 230, 0.08);
+  }
 
   &:hover {
     border-color: #b7d2fc;
@@ -292,6 +614,37 @@ onBeforeUnmount(() => {
     border-color: #3b7eff;
     box-shadow: 0 2px 10px rgba(59, 126, 255, 0.12);
     background: #fbfdff;
+  }
+}
+
+.card-running-progress {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2.5px;
+  background: #e6f0ff;
+  overflow: hidden;
+
+  &::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: -38%;
+    width: 38%;
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, rgba(43, 123, 243, 0.15), #2b7bf3, #52a4ff, rgba(43, 123, 243, 0.15));
+    animation: cardProgressSlide 1.8s ease-in-out infinite;
+  }
+}
+
+@keyframes cardProgressSlide {
+  0% {
+    left: -38%;
+  }
+  100% {
+    left: 100%;
   }
 }
 
@@ -326,6 +679,12 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   background: #f2f5fa;
   color: #5a6d85;
+}
+
+.compact-elapsed {
+  font-size: 11.5px;
+  color: #7c8da6;
+  white-space: nowrap;
 }
 
 .task-state-pill {
@@ -407,6 +766,102 @@ onBeforeUnmount(() => {
   }
 }
 
+.compact-stage-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.compact-step-sep {
+  font-size: 12px;
+  color: #b7c4d6;
+  user-select: none;
+}
+
+.compact-step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 150px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  background: #f4f7fb;
+  color: #5a6d85;
+  border: 1px solid #e6edf7;
+
+  &.step-succeeded {
+    background: #eefaf3;
+    border-color: #c9ebd7;
+    color: #1a864a;
+  }
+
+  &.step-running {
+    background: #e9f3ff;
+    border-color: #b7d4ff;
+    color: #1964d6;
+    font-weight: 600;
+  }
+
+  &.step-waiting_human {
+    background: #fff3e6;
+    border-color: #ffd5a8;
+    color: #cf5614;
+  }
+
+  &.step-failed {
+    background: #fff1f1;
+    border-color: #f6c8c8;
+    color: #cf2a2a;
+  }
+}
+
+.compact-step-check {
+  font-size: 10.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.compact-step-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #9aa8bd;
+
+  &.dot-running {
+    background: #2678f3;
+    box-shadow: 0 0 0 2.5px rgba(38, 120, 243, 0.22);
+    animation: cardStepPulse 1.4s ease-in-out infinite;
+  }
+
+  &.dot-waiting_human {
+    background: #ef6c00;
+  }
+
+  &.dot-failed {
+    background: #df3232;
+  }
+}
+
+@keyframes cardStepPulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
+
+.compact-step-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .compact-sub-row {
   display: flex;
   align-items: center;
@@ -416,19 +871,6 @@ onBeforeUnmount(() => {
   font-size: 12px;
   color: #6b7c93;
   line-height: 1.5;
-}
-
-.compact-stage-text {
-  color: #38506b;
-  font-weight: 500;
-}
-
-.compact-stage-count {
-  color: #7c8ea6;
-}
-
-.compact-tool-hint {
-  color: #256bd6;
 }
 
 .compact-done-hint {

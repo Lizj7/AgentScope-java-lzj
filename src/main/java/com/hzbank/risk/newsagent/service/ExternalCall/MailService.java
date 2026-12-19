@@ -48,4 +48,30 @@ public interface MailService {
      */
     void sendPdfReportMail(String sendOper, List<String> receiverOperList,
                            String conversationId, String sessionId, String fileName);
+
+    /**
+     * 发送报告邮件（支持多附件同封发送）。
+     * <p>
+     * 对每个待发送文件解析工作区受控路径（优先使用 {@link ReportMailFile#target()}，
+     * 否则按 {@code sessionId} 与 {@code fileName} 拼接），执行归属校验、路径越狱拦截并按解析路径去重后，
+     * 作为多个附件一次性发送单封邮件。
+     *
+     * @param sendOper         发件人操作员号（仅用于邮件发件人，不做工作区归属校验）
+     * @param receiverOperList 收件人操作员号列表
+     * @param conversationId   会话ID
+     * @param sessionId        默认任务ID（当条目未指定 sessionId 且未指定 target 时使用）
+     * @param files            待发送文件列表
+     * @throws com.hzbank.risk.newsagent.util.CustomException 参数无效、文件不存在或邮件发送失败时抛出
+     */
+    void sendPdfReportMail(String sendOper, List<String> receiverOperList,
+                           String conversationId, String sessionId, List<ReportMailFile> files);
+
+    /**
+     * 报告邮件附件描述对象。
+     *
+     * @param sessionId 文件所属任务会话ID（{@code supervisor} 表示主智能体目录）
+     * @param fileName  文件名（含扩展名）
+     * @param target    工作区受控可读路径（可选，优先于 sessionId/fileName 拼接）
+     */
+    record ReportMailFile(String sessionId, String fileName, String target) {}
 }

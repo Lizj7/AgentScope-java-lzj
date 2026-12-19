@@ -97,11 +97,12 @@ const props = defineProps({
 
 const isCollapse = ref(props.isClose);
 const framesName = [
-    "MenuManage",
-    "RoleManage",
-    "UserManage",
-    "ParamsManage",
-    "PublicDictionaries",
+  "MenuManage",
+  "RoleManage",
+  "UserManage",
+  "ParamsManage",
+  "PublicDictionaries",
+  "Mail"
 ];
 
 watch(
@@ -129,17 +130,19 @@ const findItemByIndex = (arr, targetNavTag) => {
     return null;
 };
 
-// 过滤
+// 过滤：本地路由（path 以 / 开头且非完整 HTTP URL）直接返回 path，外链页面包装为 JSON
 const setIndex = (menu, framesNameInfo) => {
-    if (framesNameInfo.includes(menu.routerName)) {
-        const { path, name, routerName } = menu;
-        return JSON.stringify({
-            title: name,
-            id: routerName,
-            path,
-        });
+    const { path, name, routerName, id } = menu;
+    // 本地路由：path 以 / 开头且不是 http 外链，且 routerName 不在 framesName 中
+    if (path && path.startsWith("/") && !path.startsWith("http") && !framesNameInfo.includes(routerName)) {
+        return path;
     }
-    return menu.path;
+    // 外链页面（含 framesName 中的和完整 HTTP URL 的）：统一包装为 JSON
+    return JSON.stringify({
+        title: name,
+        id: routerName || String(id),
+        path,
+    });
 };
 </script>
 <style lang="scss" scoped></style>

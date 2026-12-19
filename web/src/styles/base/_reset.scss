@@ -38,8 +38,13 @@ a:hover {
   text-decoration: none;
 }
 
-button:focus {
+button:focus,
+button:focus-visible {
   outline: none;
+}
+
+button::-moz-focus-inner {
+  border: 0;
 }
 
 div:focus {

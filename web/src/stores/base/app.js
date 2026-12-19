@@ -34,7 +34,7 @@ const useAppStore = defineStore("app", {
     fullscreen: "n", //是否全屏
     noshadow: false, //hz-main-content是否需要阴影 默认需要
     tagNavList: [], // tagnav标签
-    cacheList: ["WelcomeIndex"], // keep-alive的组件name
+    cacheList: ["WelcomeIndex", "AgentTask"], // keep-alive的组件name
     exclude: [], // 清除缓存
     menuShowType: "0", //菜单展示样式，0-内部下拉  1-右侧展开  2-右侧面板展开
     themeMode: "light", // light-亮色 dark-深色 auto-自动
@@ -208,6 +208,10 @@ const useAppStore = defineStore("app", {
           })
           .catch((e) => {
             console.error("获取菜单失败:", e);
+            if (e?.response?.status === 400) {
+              router.replace('/login');
+              return;
+            }
             reject(e);
           });
       });
@@ -239,7 +243,7 @@ const useAppStore = defineStore("app", {
           {
             path: "/hzbank",
             name: "Hzbank",
-            component: () => import("@/components/layout/layout.vue"),
+            component: () => import("@/components/layout/LayoutContainer.vue"),
             meta: {
               title: "杭州银行",
             },

@@ -99,6 +99,7 @@ const framesName = [
   "UserManage",
   "ParamsManage",
   "PublicDictionaries",
+  "Mail"
 ];
 
 watch(
@@ -126,7 +127,7 @@ const findItemByIndex = (arr, targetNavTag) => {
   return null;
 };
 
-// 过滤
+// 过滤：本地路由（path 以 / 开头且非完整 HTTP URL）直接返回 path，外链页面包装为 JSON
 const setIndex = (menu, framesNameInfo) => {
   if (framesNameInfo.includes(menu.routerName)) {
     const { path, name, routerName } = menu;
@@ -134,6 +135,14 @@ const setIndex = (menu, framesNameInfo) => {
       title: name,
       id: routerName,
       path,
+    });
+  }
+  // 完整 HTTP URL 外链也包装为 JSON，避免 changePage 中 JSON.parse 报错
+  if (menu.path && menu.path.startsWith('http')) {
+    return JSON.stringify({
+      title: menu.name,
+      id: menu.routerName || String(menu.id),
+      path: menu.path,
     });
   }
   return menu.path;

@@ -10,12 +10,14 @@
         <HzLeftMenu1
           v-if="menuShowType == '2'"
           :is-close="isClose"
+          :has-chat-sidebar="isAgentTaskPage"
           @expand-menu="closeMenu"
         >
-          <ChatHistorySidebar
-            v-if="isAgentTaskPage" 
-            :is-close="isClose"
-          />
+          <div v-if="isAgentTaskPage" class="leftChatSidebar">
+            <ChatHistorySidebar
+              :is-close="isClose"
+            />
+          </div>
           <div class="leftMenuHeader">
             <ul class="hz-header-info">
               <li class="message-item">
@@ -83,11 +85,15 @@
             </ul>
           </div>
         </HzLeftMenu1>
-        <HzLeftMenu v-else :is-close="isClose" @expand-menu="closeMenu">
-          <div class="leftChatSidebar">
+        <HzLeftMenu
+          v-else
+          :is-close="isClose"
+          :has-chat-sidebar="isAgentTaskPage"
+          @expand-menu="closeMenu"
+        >
+          <div v-if="isAgentTaskPage" class="leftChatSidebar">
             <ChatHistorySidebar
-             v-if="isAgentTaskPage" 
-             :is-close="isClose"
+              :is-close="isClose"
             />
           </div>
           <div class="leftMenuHeader">
@@ -411,6 +417,7 @@ onMounted(() => {
 //   line-height: 32rem;
 // }
 .leftMenuHeader {
+  flex-shrink: 0;
   height: 88px;
   .hz-header-info {
     line-height: 20px;
@@ -511,8 +518,10 @@ onMounted(() => {
     }
   }
 }
-.leftChatSidebar{
-  height:  305px;
+.leftChatSidebar {
+  flex: 1 1 0;
+  min-height: 220px;
+  overflow: hidden;
 }
 .expand-show {
   position: absolute;

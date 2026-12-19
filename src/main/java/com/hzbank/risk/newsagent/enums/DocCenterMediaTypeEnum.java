@@ -7,7 +7,8 @@ import lombok.Getter;
 public enum DocCenterMediaTypeEnum {
 
     PDF("pdf", "f"),
-    MD("md", "x");
+    MD("md", "x"),
+    XLSX("xlsx", "s");
 
     /** 文件扩展名（小写）。 */
     private final String ext;

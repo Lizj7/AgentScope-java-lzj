@@ -140,6 +140,7 @@ export function useConversationChat({
     pendingSend.value = null
     error.value = ''
     isNewChat.value = false
+    agentStore.setChatHistoryId('')
     await router.replace({ path: '/agentTask' })
   }
 
@@ -332,7 +333,8 @@ export function useConversationChat({
       } catch (err) {
         error.value = err?.message || '切换会话失败'
       }
-    }
+    },
+    { immediate: true }
   )
 
   watch(conversations, (list) => {

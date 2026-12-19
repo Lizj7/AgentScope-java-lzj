@@ -25,7 +25,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted, defineProps, toRefs } from "vue";
+import { ref, onMounted, toRefs } from "vue";
 import echarts from "echarts";
 
 const props = defineProps({

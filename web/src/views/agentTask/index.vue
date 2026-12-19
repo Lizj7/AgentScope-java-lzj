@@ -7,11 +7,16 @@
       emptyConversation ? 'container-height1' : 'container-height2'
     ]"
   >
-      <div :class="[
-          isMainLoad ? 'agent-task-layout1' : 'agent-task-layout',
-          { 'has-task': activeTask },
-          { 'isPanelCollapse': panelCollapsed}
-      ]">
+      <div
+          ref="layoutRef"
+          :class="[
+            isMainLoad ? 'agent-task-layout1' : 'agent-task-layout',
+            { 'has-task': activeTask },
+            { 'isPanelCollapse': panelCollapsed },
+            { 'is-resizing': isResizing }
+          ]"
+          :style="splitLayoutStyle"
+      >
         <section v-if="!isMainLoad" class="panel chat-main" :class="{ 'is-empty': emptyConversation }">
           <div class="chat-heading">
             <div class="chat-heading-left">
@@ -125,6 +130,7 @@
                         :key="subTask.id"
                         :task="subTask"
                         :active="activeTask?.id === subTask.id"
+                        :workbench-collapsed="panelCollapsed"
                         :queue-position="taskMetaMap[subTask.id]?.queuePosition || 0"
                         :agent-name="taskMetaMap[subTask.id]?.agentName || agents.find(a => a.id === subTask.agentId)?.name || ''"
                         :tool-name-map="toolNameMap"
@@ -324,6 +330,19 @@
               </div>
             </div>
         </section>
+        <div
+          v-if="activeTask"
+          class="split-resizer"
+          :class="{ 'is-active': isResizing, 'is-hidden': panelCollapsed }"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="拖动调整对话区与工作台宽度"
+          title="拖动调整左右宽度，双击恢复默认比例"
+          @mousedown="startResize"
+          @dblclick="resetSplitRatio"
+        >
+          <span class="split-resizer-handle" />
+        </div>
         <div v-if="activeTask" class="task-progress-cell">
           <TaskProgressPanel
             :id="conversationId"
@@ -344,841 +363,223 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, onScopeDispose, ref, watch } from 'vue'
-import { useRoute, useRouter } from "vue-router";
-import { storeToRefs } from 'pinia';
-import useAgentStore from "@/stores/base/agent";
-import ErrorNotice from "@/components/common/ErrorNotice.vue";
-import MarkdownContent from "@/components/common/MarkdownContent.vue";
-import AgentTaskCard from "@/components/sessions/AgentTaskCard.vue";
-import TaskProgressPanel from "@/components/sessions/TaskProgressPanel.vue";
-import { Loading } from '@element-plus/icons-vue';
-import { ElMessage } from 'element-plus';
-import {
-  agentList,
-  agentModel,
-  agentConversation,
-  agentCreate,
-  agentSend,
-  agentConversationById,
-  agentWhiteList,
-  agentStop,
-  uploadImage,
-  previewFile,
-  imageParserRcognize,
-  listConversationTasks,
-  cancelConversationTask,
-  listConversationWorkspaceFiles
-} from "@/apis/agent";
-import { getSelectLists } from "@/apis/common";
-import { v4 as uuidv4 } from 'uuid';
-const route = useRoute();
-const router = useRouter();
+import { onMounted, onActivated, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import { storeToRefs } from 'pinia'
+import useAgentStore from '@/stores/base/agent'
+import ErrorNotice from '@/components/common/ErrorNotice.vue'
+import MarkdownContent from '@/components/common/MarkdownContent.vue'
+import AgentTaskCard from '@/components/sessions/AgentTaskCard.vue'
+import TaskProgressPanel from '@/components/sessions/TaskProgressPanel.vue'
+import { Loading } from '@element-plus/icons-vue'
+import { useConversationDictAndTopics } from '@/composables/agentTask/metadata/useConversationDictAndTopics'
+import { useAgentMention } from '@/composables/agentTask/input/useAgentMention'
+import { useImageAttachment } from '@/composables/agentTask/input/useImageAttachment'
+import { useMessageDisplay } from '@/composables/agentTask/conversation/useMessageDisplay'
+import { useConversationTaskBoard } from '@/composables/agentTask/conversation/useConversationTaskBoard'
+import { useConversationPolling } from '@/composables/agentTask/conversation/useConversationPolling'
+import { useSplitPaneResize } from '@/composables/agentTask/layout/useSplitPaneResize'
+import { useConversationChat } from '@/composables/agentTask/conversation/useConversationChat'
+
+defineOptions({ name: "AgentTask" })
+const agentStore = useAgentStore()
+const { isMainLoad } = storeToRefs(agentStore)
+
 const conversation = ref(null)
-const agents = ref([])
-const models = ref([])
-const modelName = ref('')
 const input = ref('')
-const selectedAgent = ref(null)
 const busy = ref(false)
 const loading = ref(false)
 const error = ref('')
-const picker = ref(false)
-const query = ref('')
-const mentionStart = ref(-1)
-const mentionEnd = ref(-1)
 const editor = ref(null)
 const messageList = ref(null)
-const pendingSend = ref(null)
-const historyQuery = ref('')
-const selectedTaskId = ref('')
-const highlightedMessageId = ref('')
-let highlightTimer = null
-const selectedAgentId = ref(null);
-const taskBoard = ref(null);
-const workspaceFiles = ref([]);
-const activeToolLabel = ref('');
-const toolNameMap = ref({});
-const stageNameMap = ref({});
-const panelCollapsed = ref(false);
-const imageInputRef = ref(null);
-const attachedImages = ref([]);
-const fileImagePath = ref('')
-const previewUrlMap = ref({});
-// 热点数据
-const hotTopics = ref([
-  { title: '恒大暴雷事件影响',desc:'' },
-  { title: '霍尔木兹海峡封闭',desc:'' },
-  { title: '标题名称示例',desc:'' },
-  { title: '舆情热点事件分析报告名称示例占位...',desc:'' },
-  { title: '舆情事件分析名称占位',desc:'' }
-]);
-const agentStore = useAgentStore(); 
-const { isNewChat, chatHistoryId, conversations, isMainLoad } = storeToRefs(agentStore);
-const emptyConversation = computed(() => !conversation.value?.messages?.length)
-const messageTasks = (message) => {
-  if (!message) {
-    return []
-  }
-  if (Array.isArray(message.tasks) && message.tasks.length > 0) {
-    return message.tasks
-  }
-  return message.task ? [message.task] : []
-}
-const taskMetaMap = computed(() => {
-  const map = {}
-  for (const item of taskBoard.value?.tasks ?? []) {
-    map[item.sessionId] = {
-      queuePosition: item.queuePosition || 0,
-      agentName: item.agentName || '',
-      artifacts: item.artifacts || []
-    }
-  }
-  return map
-})
-const tasks = computed(() => {
-  const seen = new Map()
-  for (const message of conversation.value?.messages ?? []) {
-    for (const t of messageTasks(message)) {
-      if (t?.id) {
-        seen.set(t.id, t)
-      }
-    }
-  }
-  for (const item of taskBoard.value?.tasks ?? []) {
-    if (item?.sessionId && !seen.has(item.sessionId) && item.detail) {
-      seen.set(item.sessionId, item.detail)
-    }
-  }
-  return [...seen.values()]
-})
-const boardCounts = computed(() => {
-  const counts = { running: 0, queued: 0, waitingHuman: 0, succeeded: 0, failed: 0 }
-  for (const t of tasks.value) {
-    if (t.status === 'running') {
-counts.running++
-} else if (t.status === 'queued') {
-counts.queued++
-} else if (t.status === 'waiting_human') {
-counts.waitingHuman++
-} else if (t.status === 'succeeded') {
-counts.succeeded++
-} else if (t.status === 'failed') {
-counts.failed++
-}
-  }
-  return counts
-})
-const activeTask = computed(() => {
-  if (selectedTaskId.value) {
-    const selected = tasks.value.find(task => task.id === selectedTaskId.value);
-    if (selected) {
-      return selected;
-    }
-  }
-  return tasks.value.length > 0 ? tasks.value[tasks.value.length - 1] : undefined;
-})
-const conversationId = computed(() => conversation.value?.id)
 
-function selectTask(task) {
-  selectedTaskId.value = task.id
-  panelCollapsed.value = false
-}
+// 用于桥接轮询与流式发送/看板的回调函数引用（保持各 composable 彻底解耦）
+let applyFn = null
+let refreshFn = null
+let sendFn = null
+let streamAbortFn = null
 
-/**
- * 查找指定子任务对应的中间对话栏提问消息（优先匹配同 requestId 的 user 消息，其次向前找紧邻的 user 消息，兜底返回挂载该任务的 assistant 消息）。
- */
-function findPromptMessageForTask(taskId) {
-  const messages = conversation.value?.messages ?? []
-  if (!taskId || !messages.length) {
-    return null
-  }
-  const ownerIndex = messages.findIndex(msg => messageTasks(msg).some(t => t?.id === taskId))
-  if (ownerIndex < 0) {
-    return null
-  }
-  const ownerMsg = messages[ownerIndex]
-  if (ownerMsg.role === 'user') {
-    return ownerMsg
-  }
-  if (ownerMsg.requestId) {
-    const byReq = messages.find(
-      msg => msg.role === 'user' && msg.requestId === ownerMsg.requestId
-    )
-    if (byReq) {
-      return byReq
-    }
-  }
-  for (let i = ownerIndex - 1; i >= 0; i--) {
-    if (messages[i]?.role === 'user') {
-      return messages[i]
-    }
-  }
-  return ownerMsg
-}
+// 1. 基础元数据：字典、热点话题、模型与智能体列表
+const {
+  agents,
+  models,
+  modelName,
+  toolNameMap,
+  stageNameMap,
+  hotTopics,
+  loadDicts,
+  loadHotTopics,
+  loadModelsAndAgents
+} = useConversationDictAndTopics({ error })
 
-/** 点击右侧任务工作台顶部的任务标签：切换右侧任务并平滑定位到中间对话栏对应的提问卡片。 */
-async function selectTaskFromWorkbench(task) {
-  if (!task?.id) {
-    return
-  }
-  selectTask(task)
-  const targetMsg = findPromptMessageForTask(task.id)
-  if (!targetMsg?.id) {
-    return
-  }
-  await nextTick()
-  const container = messageList.value
-  const escapedId =
-    typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-      ? CSS.escape(String(targetMsg.id))
-      : String(targetMsg.id).replace(/"/g, '\\"')
-  const targetEl = container?.querySelector(`[data-message-id="${escapedId}"]`)
-  if (targetEl) {
-    targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    highlightedMessageId.value = ''
-    await nextTick()
-    highlightedMessageId.value = targetMsg.id
-    window.clearTimeout(highlightTimer)
-    highlightTimer = window.setTimeout(() => {
-      if (highlightedMessageId.value === targetMsg.id) {
-        highlightedMessageId.value = ''
-      }
-    }, 2200)
-  }
-}
-function useStarter(text) {
-  input.value = text.title+text.desc
-  editor.value?.focus()
-}
-const candidates = computed(() =>
-  agents.value.filter((item) =>
-    item.name.toLowerCase().includes(query.value.toLowerCase())
-  )
-);
-const generating = computed(() => conversation.value?.status === "running");
-const canSend = computed(
-  () =>
-    // !busy.value &&
-    !loading.value &&
-    // !generating.value &&
-    // input.value.trim() &&
-    modelName.value
-);
-let timer
-let archiveFollowUpTimer
-let controller
-let streamController
-let generation = 0
-function stopPolling() {
-  generation += 1
-  window.clearTimeout(timer)
-  window.clearTimeout(archiveFollowUpTimer)
-  controller?.abort()
-  streamController?.abort()
-}
-function upsert(value) {
-  if (!value?.id || value.archived || agentStore.historyTab === 'archived') {
-    return;
-  }
-  const merged = [
-    value,
-    ...conversations.value.filter((item) => item.id !== value.id),
-  ];
-  merged.sort((a, b) => {
-    const ta = new Date((a.updatedAtStr || a.updatedAt || '').replace(' ', 'T')).getTime() || 0;
-    const tb = new Date((b.updatedAtStr || b.updatedAt || '').replace(' ', 'T')).getTime() || 0;
-    return tb - ta;
-  });
-  conversations.value = merged;
-}
-function apply(value,type) {
-  conversation.value = value
-  window.sessionStorage.setItem('agentscope:lastConversation', value.id)
-  if(type == 'open'){
-    agentStore.setMainLoad(false)
-    return
-  }
-  upsert(value)
-}
-async function scrollToEnd() {
-  await nextTick();
-  messageList.value?.scrollTo?.({
-    top: messageList.value.scrollHeight,
-    behavior: "smooth",
-  });
-}
-function needsPolling(value) {
-  if (value?.status === 'running') {
-    return true
-  }
-  return (value?.messages ?? []).some(msg =>
-    messageTasks(msg).some(t => ['running', 'queued'].includes(t?.status))
-  )
-}
-async function refreshTaskBoard(id = conversation.value?.id) {
-  if (!id) {
-    taskBoard.value = null
-    workspaceFiles.value = []
-    return
-  }
-  try {
-    const [boardRes, filesRes] = await Promise.allSettled([
-      listConversationTasks(id),
-      listConversationWorkspaceFiles(id)
-    ])
-    if (conversation.value?.id !== id) {
-      return
-    }
-    if (boardRes.status === 'fulfilled' && boardRes.value) {
-      taskBoard.value = boardRes.value
-    }
-    if (filesRes.status === 'fulfilled' && Array.isArray(filesRes.value)) {
-      workspaceFiles.value = filesRes.value
-    }
-  } catch (e) {
-    console.debug('刷新任务看板失败:', e)
-  }
-}
-async function handleCancelTask(task) {
-  const id = conversation.value?.id
-  if (!id || !task?.id) {
-    return
-  }
-  try {
-    const updatedBoard = await cancelConversationTask(id, task.id)
-    taskBoard.value = updatedBoard
-    ElMessage.success(task.status === 'queued' ? '已取消排队任务' : '已停止运行中的子任务')
-    await refresh()
-  } catch (reason) {
-    ElMessage.error(reason?.message || '取消任务失败')
-  }
-}
-const shouldPoll = computed(() => {
-  return conversation.value && needsPolling(conversation.value)
-});
-// 兜底补拉：任务刚从运行/排队态进入终态时，延迟再拉一次工作区产物，防止归档与终态落库的边界窗口漏掉 PDF 等衍生产物
-watch(shouldPoll, (next, prev) => {
-  window.clearTimeout(archiveFollowUpTimer)
-  if (prev && !next && conversation.value?.id) {
-    const id = conversation.value.id
-    const current = generation
-    archiveFollowUpTimer = window.setTimeout(async () => {
-      if (current !== generation || conversation.value?.id !== id) {
-        return
-      }
-      try {
-        const files = await listConversationWorkspaceFiles(id)
-        if (current === generation && conversation.value?.id === id && Array.isArray(files)) {
-          workspaceFiles.value = files
-        }
-      } catch (e) {
-        console.debug('终态补拉工作区产物失败:', e)
-      }
-    }, 1500)
-  }
+// 2. 消息流派生展示判定
+const {
+  emptyConversation,
+  messageTasks,
+  displayContent,
+  retryTarget
+} = useMessageDisplay({ conversation })
+
+// 3. 多子任务看板、右侧工作台与消息反向定位
+const {
+  workspaceFiles,
+  panelCollapsed,
+  highlightedMessageId,
+  taskMetaMap,
+  tasks,
+  boardCounts,
+  activeTask,
+  selectTask,
+  selectTaskFromWorkbench,
+  refreshTaskBoard,
+  handleCancelTask,
+  resetTaskBoard
+} = useConversationTaskBoard({
+  conversation,
+  messageList,
+  onAfterCancel: () => (refreshFn ? refreshFn() : undefined)
 })
-function schedule(type) {
-  window.clearTimeout(timer)
-  if (shouldPoll.value) {
-    const current = generation
-    timer = window.setTimeout(() => void refresh(current), 1500)
-  }
-}
-async function refresh(current = generation) {
-  const id = conversation.value?.id
-  if (!id) {
-    return
-  }
-  controller?.abort()
-  const requestController = new AbortController()
-  controller = requestController
-  try {
-    const value = await agentConversationById({id, signal:requestController.signal})
-    if (current !== generation || conversation.value?.id !== id) {
-      return
-    }
-    apply(value)
-    void refreshTaskBoard(id)
-    schedule()
-    } catch (reason) {
-      if (requestController.signal.aborted || current !== generation) {
-        return
-      }
-      error.value = reason.message
-      timer = window.setTimeout(() => void refresh(current), 3000)
-    }
-}
 
-async function open(id) {
-  stopPolling()
-  const current = generation
-  loading.value = true
-  busy.value = false
-  error.value = ''
-  input.value = ''
-  attachedImages.value = []
-  selectedAgent.value = null
-  selectedAgentId.value = null;
-  pendingSend.value = null
-  conversation.value = null
-  selectedTaskId.value = ''
-  taskBoard.value = null
-  workspaceFiles.value = []
-  activeToolLabel.value = ''
-  try {
-    const value = await agentConversationById({id})
-    if (current !== generation) {
-      return
-    }
-    apply(value,'open')
-    void refreshTaskBoard(id)
-    if (models.value.includes(value.modelName)) {
-      modelName.value = value.modelName
-    }
-    await router.replace({ path: '/agentTask', query: { conversation: id } })
-    schedule()
-    void scrollToEnd()
-  } catch (reason) {
-    if (current === generation) {
-      error.value = reason.message
-    } 
-    } finally {
-      if (current === generation) {
-        loading.value = false
-      } 
-  }
-}
-async function newConversation() {
-  stopPolling()
-  busy.value = false
-  conversation.value = null
-  selectedTaskId.value = ''
-  taskBoard.value = null
-  workspaceFiles.value = []
-  activeToolLabel.value = ''
-  input.value = ''
-  attachedImages.value = []
-  selectedAgent.value = null
-  selectedAgentId.value = null;
-  picker.value = false
-  pendingSend.value = null
-  error.value = ''
-  isNewChat.value = false; 
-  await router.replace({ path: '/agentTask' })
-}
-function resizeTextarea() {
-  const textarea = editor.value
-  if (!textarea) {
-    return
-  }
-  textarea.style.height = 'auto'
-  const minHeight = 36
-  const maxHeight = 180
-  const newHeight = textarea.scrollHeight
-
-  if (newHeight <= minHeight) {
-    textarea.style.height = `${minHeight}px`
-    textarea.style.overflowY = 'hidden'
-  } else if (newHeight >= maxHeight) {
-    textarea.style.height = `${maxHeight}px`
-    textarea.style.overflowY = 'auto'
-  } else {
-    textarea.style.height = `${newHeight}px`
-    textarea.style.overflowY = 'hidden'
-  }
-}
-watch(input, () => {
-  nextTick(resizeTextarea)
+// 3.5 对话区与工作台拖动分栏调宽
+const {
+  layoutRef,
+  isResizing,
+  splitLayoutStyle,
+  startResize,
+  resetSplitRatio
+} = useSplitPaneResize({
+  activeTask,
+  panelCollapsed
 })
-function onInput(event) {
-  resizeTextarea()
-  const caret = event.target.selectionStart
-  const prefix = input.value.slice(0, caret)
-  const match = prefix.match(/(?:^|\s)@([^@\s]*)$/)
-  picker.value = Boolean(match) && !selectedAgent.value
-  query.value = match?.[1] ?? ''
-  mentionStart.value = match ? prefix.lastIndexOf('@') : -1
-  mentionEnd.value = caret
-}
-function showPicker() {
-  picker.value = !picker.value
-  query.value = ''
-  mentionStart.value = -1
-}
-function chooseAgent(agent) {
-  selectedAgent.value = agent
-  if (mentionStart.value >= 0) {
-    input.value = input.value.slice(0, mentionStart.value) + input.value.slice(mentionEnd.value)
-  }
-  picker.value = false
-  mentionStart.value = -1
-  editor.value?.focus()
-}
-const handleAgentChange = (selectedId) => {
-  const agent = candidates.value.find(item => item.id === selectedId);
-  selectedAgent.value = agent
-  if (mentionStart.value >= 0) {
-    input.value = input.value.slice(0, mentionStart.value) + input.value.slice(mentionEnd.value)
-  }
-  picker.value = false
-  mentionStart.value = -1
-  editor.value?.focus()
-};
-const clearSelection = () => {
-  selectedAgent.value = null;
-  selectedAgentId.value = null;
-};
-const displayContent = (message) => {
-  if (message.role !== 'assistant') {
-    return null
-  }
-  if (!message.taskSessionId) {
-    return message.content || null
-  }
-  const { task: t } = message
-  if (t?.status === 'succeeded' && t.outputText && !t.currentStage) {
-    return t.outputText
-  }
-  if (!t || (t?.status === 'succeeded' && !t.agentId)) {
-    return message.content
-  }
-  return null
-}
-function retryTarget(message) {
-  return conversation.value?.messages.find(item => item.requestId === message.requestId && item.role === 'user') || message
-}
-function onKeydown(event) {
-  if (event.key === 'Escape') {
-    picker.value = false
-  }
-  if (event.key === 'Enter' && !event.isComposing && (event.ctrlKey || event.metaKey) && canSend.value) {
-    event.preventDefault()
-    void send()
-  }
-}
-async function send(retryMessage) {
-  if(loading.value){
-    return 
-  }
-  // Claw 模式：后台子任务轮询期间允许继续与主智能体对话；仅主智能体自身正在流式回复时点击按钮才触发停止
-  if (busy.value || generating.value) {
-    await stopChat();
-    return;
-  }
-  if (!retryMessage && !canSend.value) {
-    return
-  }
-  if (!retryMessage && !input.value.trim() && attachedImages.value.length === 0) {
-    return
-  }
-  busy.value = true
-  activeToolLabel.value = ''
-  error.value = ''
-  stopPolling()
-  const current = generation
-  try {
-    if (!conversation.value) {
-      const created = await agentCreate({modelName: modelName.value})
-      if (current !== generation) {
-        return
-      }
-      apply(created)
-      await router.replace({ path: '/agentTask', query: { conversation: created.id } })
-    }
-    const body = retryMessage ? {
-      requestId: retryMessage.requestId, content: retryMessage.content,
-      agentId: retryMessage.agentId, modelName: retryMessage.modelName,
-    }:{ 
-      content: attachedImages.value.length > 0 ? "新会话" : input.value, 
-      agentId: selectedAgent.value?.id ?? null, 
-      modelName: modelName.value, 
-      webSearchEnabled: false,
-      ...(attachedImages.value.length > 0 && { filePath: fileImagePath.value }),
-    }
-    if (!retryMessage) {
-      const previous = pendingSend.value
-      body.requestId = previous && previous.content === body.content && previous.agentId === body.agentId && previous.modelName === body.modelName
-        ? previous.requestId : uuidv4()
-      pendingSend.value = { ...body }
-    }
-    const id = conversation.value.id
-    streamController = new AbortController()
-    const value = await agentSend(id, body, event => {
-      if (current !== generation || conversation.value?.id !== id) {
-        return
-      }
-      if (event.type === 'accepted') {
-        apply(event.data)
-        if (!retryMessage) {
-          input.value = ''
-          attachedImages.value = []
-          selectedAgent.value = null
-          selectedAgentId.value = null;
-          picker.value = false
-        }
-      }
-      if (event.type === 'tool_status' && event.data?.request_id === body.requestId) {
-        activeToolLabel.value = event.data.status === 'running' ? (event.data.label || '正在调用工具') : ''
-      }
-      if (event.type === 'task_dispatched' && event.data?.request_id === body.requestId) {
-        const d = event.data
-        const messages = conversation.value?.messages ?? []
-        let reply = messages.find(message => message.role === 'assistant' && message.requestId === body.requestId)
-        if (reply) {
-          if (!Array.isArray(reply.tasks)) {
-            reply.tasks = []
-          }
-          if (!reply.tasks.some(t => t.id === d.task_id)) {
-            reply.tasks.push({
-              id: d.task_id,
-              agentId: d.agent_id,
-              title: d.title || '子智能体任务',
-              status: d.status || 'running',
-              currentStage: null,
-              stageResults: [],
-              events: []
-            })
-          }
-        }
-        void refreshTaskBoard(id)
-        void scrollToEnd()
-      }
-      if (event.type === 'delta' && event.data.request_id === body.requestId) {
-        const messages = conversation.value.messages
-        let reply = messages.find(message => message.role === 'assistant' && message.requestId === body.requestId)
-        if (!reply) {
-          reply = { id: `stream-${body.requestId}`, role: 'assistant', content: '', requestId: body.requestId,
-            agentId: null, taskSessionId: null, tasks: [], modelName: body.modelName, status: 'pending' }
-          messages.push(reply)
-          
-          reply = messages.length > 0 ? messages[messages.length - 1] : undefined;
-        }
-        reply.content += event.data.text
-        void scrollToEnd()
-      }
-    }, streamController.signal)
-    if (current !== generation || conversation.value?.id !== id) {
-      return
-    }
 
-    activeToolLabel.value = ''
-    apply(value)
-    void refreshTaskBoard(id)
-      if (!retryMessage) {
-        input.value = ''
-        attachedImages.value = []
-        selectedAgent.value = null
-        picker.value = false
-        pendingSend.value = null
-        selectedAgentId.value = null;
-      }
-      schedule()
-      void scrollToEnd()
-  } catch (reason) {
-      if (current === generation) {
-        error.value = reason.message
-        await refresh(current)
-      }
-  } finally {
-        if (current === generation) {
-          busy.value = false
-          activeToolLabel.value = ''
-        } 
-  }
-}
-function getAgentWhiteList(){
-  agentWhiteList().then(res=>{
-    if(res.result.data.length){
-      const result = (res.result.data || [])
-        .find(item => item.hotMsgTypeCode === 'securities')
-        ?.list?.slice(0, 6) || [];
-          
-        hotTopics.value = result;
-    }
-  })
-  .catch(err => { 
-    console.error('Failed to fetch:', err); 
-  });
-}
-const processListToMap = (list) => {
-  if (!Array.isArray(list)) {
-    return {};
-  } 
-  
-  return list.reduce((acc, { sortName, sortNo }) => {
-    if (sortName && sortNo) {
-    acc[sortName] = sortNo;
-  }
-    return acc;
-  }, {});
-};
-function getSelectList(){
-  let params = {
-    topSorts: 'RISK_AGENT_TOOL_NAME,RISK_AGENT_STAGE_NAME' 
-  }
-  getSelectLists(params).then(res=>{
-    toolNameMap.value = processListToMap(res.RISK_AGENT_TOOL_NAME);
-    stageNameMap.value = processListToMap(res.RISK_AGENT_STAGE_NAME);
-  })
-}
-async function stopChat(){
-  const conversationId = conversation.value?.id;
-  if (!conversationId) {
-    console.warn('[StopChat] No active conversation ID found. Skipping API call.');
-    return;
-  }
-  try{
-    await agentStop(conversationId);
-  }catch (error) {
-    console.error('Failed to stop chat:', error);
-  }
-}
-const handleImageUpload = () => {
-  if (busy.value || loading.value || generating.value) {
-    return;
-  }
-  imageInputRef.value?.click();
-};
-//
-async function loadPreviewUrl(filePath) {
-  if (!filePath || previewUrlMap.value[filePath]) {
-    return;
-  }
-  try {
-    const res = await previewFile({ path: filePath });
-    const previewData = res?.result || res;
-    const dataUrl = previewData?.dataUrl || '';
-    if (dataUrl) {
-      previewUrlMap.value = { ...previewUrlMap.value, [filePath]: dataUrl };
-    }
-  } catch (err) {
-    console.error('预览图片失败:', err);
-  }
-}
-const onImageFileChange = async (event) => {
-  const file = event.target.files?.[0];
-  event.target.value = '';
-  if (!file) {
-    return;
-  }
-  if (!file.type.startsWith('image/')) {
-    error.value = '请选择图片文件';
-    return;
-  }
-  // 
-  if (attachedImages.value.length >= 1) {
-    error.value = '最多只能上传一张图片';
-    return;
-  }
-  try {
-    const formData = new FormData();
-    formData.append('file', file);
-    // 
-    const uploadRes = await uploadImage(formData);
-    const filePath = uploadRes?.result || uploadRes?.data?.result;
-    if (!filePath) {
-      fileImagePath.value = '';
-      throw new Error('图片上传失败，未返回图片地址');
-    }
-    // 
-    fileImagePath.value = filePath;
-    const previewRes = await previewFile({ path: filePath });
-    const previewData = previewRes?.result || previewRes;
-    const dataUrl = previewData?.dataUrl;
-    if (!dataUrl) {
-      throw new Error('图片预览失败，未返回图片数据');
-    }
-    attachedImages.value = [dataUrl];
-  } catch (err) {
-    error.value = err.message || '图片上传失败';
-  }
-};
-const removeAttachedImage = (index) => {
-  attachedImages.value.splice(index, 1);
-};
-watch(
-  () => conversation.value?.messages?.length,
-  () => {
-    conversation.value?.messages?.forEach(message => {
-      if (message.role === 'user' && message.filePath && !previewUrlMap.value[message.filePath]) {
-        void loadPreviewUrl(message.filePath);
-      }
-    });
-  }
-);
-watch(
-  () => route.query.conversation,
-  async (id) => {
-    if (route.path !== '/agentTask') {
-      return; 
-    }
-    try {
-      if (typeof id === "string" && id !== conversation.value?.id) {
-        await open(id);
-      } else if (!id && conversation.value) {
-        await newConversation();
-      }
-    } catch (error) {
-      console.error('加载错误:', error);
-    } finally {
-      
-    }
-  }
-);
-watch(
-  conversations,
-  (list) => {
-    if (!conversation.value?.id || !Array.isArray(list)) {
-      return;
-    }
-    const matched = list.find(item => item.id === conversation.value.id);
-    if (matched && matched.title && matched.title !== conversation.value.title) {
-      conversation.value = { ...conversation.value, title: matched.title };
-    }
-  }
-);
-watch(
-  chatHistoryId, 
-  (newId, oldId) => {
-    if(newId){
-      open(newId);
+// 4. 后台轮询与终态补拉产物
+const {
+  getGeneration,
+  schedule,
+  refresh,
+  stopPolling
+} = useConversationPolling({
+  conversation,
+  workspaceFiles,
+  error,
+  onApply: (val) => {
+    if (applyFn) {
+      applyFn(val)
     }
   },
-  { immediate: false } 
-);
-watch(
-  isNewChat, 
-  (newId, oldId) => {
-    newConversation();
+  onRefreshTaskBoard: refreshTaskBoard,
+  onStopExtra: () => {
+    if (streamAbortFn) {
+      streamAbortFn()
+    }
+  }
+})
+refreshFn = refresh
+
+// 5. 输入区 @智能体 提及与输入框自适应
+const {
+  selectedAgent,
+  selectedAgentId,
+  candidates,
+  useStarter,
+  onInput,
+  handleAgentChange,
+  clearSelection,
+  resetMentionState,
+  onKeydown
+} = useAgentMention({
+  agents,
+  input,
+  editor,
+  canSend: {
+    get value() {
+      return !loading.value && Boolean(modelName.value)
+    }
   },
-  { immediate: false } 
-);
+  onSend: () => {
+    if (sendFn) {
+      sendFn()
+    }
+  }
+})
+
+// 6. 图片附件上传与历史图片懒加载预览
+const {
+  imageInputRef,
+  attachedImages,
+  fileImagePath,
+  previewUrlMap,
+  handleImageUpload,
+  onImageFileChange,
+  removeAttachedImage,
+  clearAttachedImages
+} = useImageAttachment({
+  conversation,
+  busy,
+  loading,
+  generating: {
+    get value() {
+      return conversation.value?.status === 'running'
+    }
+  },
+  error
+})
+
+// 7. 会话打开/新建、SSE 流式发送与停止控制
+const {
+  conversationId,
+  activeToolLabel,
+  generating,
+  canSend,
+  apply,
+  newConversation,
+  send
+} = useConversationChat({
+  agentStore,
+  conversation,
+  messageList,
+  input,
+  models,
+  modelName,
+  selectedAgent,
+  attachedImages,
+  fileImagePath,
+  error,
+  busy,
+  loading,
+  getGeneration,
+  stopPolling,
+  schedule,
+  refresh,
+  refreshTaskBoard,
+  resetTaskBoard,
+  resetMentionState,
+  clearAttachedImages,
+  registerStreamAbort: (fn) => {
+    streamAbortFn = fn
+  }
+})
+applyFn = apply
+sendFn = send
+
 onMounted(async () => {
   loading.value = true
-  const current = generation
-  getSelectList();
-  getAgentWhiteList();
-  const loaded = await Promise.allSettled([agentModel(), agentList()]);
-  if (current !== generation) {
-    return
-  }
-  if (loaded[0].status === 'fulfilled') {
-    models.value = loaded[0].value.models
-    modelName.value = loaded[0].value.defaultModel
-  } else {
-    error.value = loaded[0].reason.message
-  }
-  if (loaded[1].status === 'fulfilled') {
-    agents.value = loaded[1].value.result
-  }
+  const current = getGeneration()
+  loadDicts()
+  loadHotTopics()
+  await loadModelsAndAgents(() => current !== getGeneration())
+  if (current === getGeneration()) {
     loading.value = false
-  })
-  onScopeDispose(() => {
-    stopPolling()
-    window.clearTimeout(highlightTimer)
-  })
+  }
+})
 
+// keep-alive 重新激活时，如果 URL 无 conversation 参数但有缓存的对话，则重置为首页
+const route = useRoute()
+onActivated(() => {
+  if (route.path === '/agentTask' && !route.query.conversation && conversation.value) {
+    newConversation()
+  }
+})
 </script>
 
 <style lang="scss" scoped>
@@ -1186,16 +587,14 @@ onMounted(async () => {
   position: relative;
   display: flex;
   flex-direction: column;
-  min-height: 100%;
+  height: calc(100vh - 40px);
   box-sizing: border-box;
   background-color: #f7f9fc;
   padding: 14px 20px;
 }
 
 .container-height1 {}
-.container-height2{
-  height: calc(100vh - 54px);
-}
+.container-height2{}
   .agent-task-img { 
     display: grid; 
     place-items: center; 
@@ -2870,7 +2269,7 @@ onMounted(async () => {
     position: relative;
     flex-shrink: 0;
     gap: 0;
-    width: calc(100% - 64px);
+    width: calc(100% - 40px);
     max-width: 1055px;
     margin: 0 auto 14px;
     padding: 12px 14px 10px;
@@ -2878,7 +2277,7 @@ onMounted(async () => {
     border: 1px solid #e4ebf5;
     border-radius: 14px;
     box-shadow: 0 3px 12px rgba(87, 124, 170, 0.06);
-    min-width: 520px;
+    min-width: 0;
     transition: border-color 0.18s ease, box-shadow 0.18s ease;
   }
 
@@ -2917,7 +2316,8 @@ onMounted(async () => {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    flex-wrap: wrap;
+    gap: 8px 10px;
     margin-top: 8px;
   }
   .chat-agent-picker-wrapper{
@@ -3307,17 +2707,80 @@ onMounted(async () => {
   }
 
   .agent-task-layout.has-task { 
-    grid-template-columns: minmax(0, 1.05fr) minmax(420px, 0.95fr);
-    gap: 16px;
+    grid-template-columns: minmax(0, 52.5fr) 14px minmax(0, 47.5fr);
+    gap: 0px;
   }
   .agent-task-layout.isPanelCollapse{
     gap: 0px;
-    grid-template-columns: minmax(0, 1fr) 0px; 
+    grid-template-columns: minmax(0, 1fr) 0px 0px; 
 
     .task-progress-cell {
       opacity: 0;
       transform: translateX(30px);
     }
+  }
+  .agent-task-layout.is-resizing {
+    transition: none !important;
+    user-select: none;
+
+    .task-progress-cell {
+      transition: none !important;
+    }
+
+    iframe {
+      pointer-events: none;
+    }
+  }
+  .split-resizer {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 100%;
+    cursor: col-resize;
+    user-select: none;
+    z-index: 4;
+    transition: opacity 0.2s ease;
+
+    &::before {
+      content: '';
+      position: absolute;
+      top: 12px;
+      bottom: 12px;
+      left: 50%;
+      width: 1px;
+      transform: translateX(-50%);
+      background: transparent;
+      transition: background-color 0.16s ease;
+    }
+
+    &:hover::before,
+    &.is-active::before {
+      background: rgba(59, 126, 255, 0.28);
+    }
+
+    &:hover .split-resizer-handle,
+    &.is-active .split-resizer-handle {
+      width: 4px;
+      height: 52px;
+      background: #3b7eff;
+      box-shadow: 0 0 0 2px rgba(59, 126, 255, 0.16);
+    }
+
+    &.is-hidden {
+      width: 0;
+      opacity: 0;
+      pointer-events: none;
+      overflow: hidden;
+    }
+  }
+  .split-resizer-handle {
+    width: 3px;
+    height: 36px;
+    border-radius: 999px;
+    background: #d4e0ef;
+    transition: all 0.16s ease;
   }
   .header-title-group {
     display: flex;

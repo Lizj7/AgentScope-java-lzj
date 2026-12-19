@@ -17,8 +17,12 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 /**
  * 邮件发送服务实现。
@@ -52,6 +56,7 @@ public class MailServiceImpl implements MailService {
     @Value("${mail.reportContent:请查收{title}报告。}")
     private String reportContentTemplate;
 
+    /** {@inheritDoc} */
     @Override
     public void sendMail(String appNo, String sender, String receivers,
                          String mailSubject, String messageContent,
@@ -93,14 +98,30 @@ public class MailServiceImpl implements MailService {
         log.info("[Mail] 邮件发送成功 appNo={} sender={} receivers={}", appNo, sender, receivers);
     }
 
+    /** {@inheritDoc} */
     @Override
     public void sendPdfReportMail(String sendOper, List<String> receiverOperList,
                                   String conversationId, String sessionId, String fileName) {
-        if (CollUtil.isEmpty(receiverOperList)) {
+        if (StrUtil.isBlank(fileName)) {
             throw new CustomException(SystemErrorCodeEnum.PARAMS_VALIAD_ERROR);
         }
-        log.info("[Mail] 发送PDF报告邮件 sendOper={} receivers={} conversationId={} sessionId={} fileName={}",
-                sendOper, receiverOperList, conversationId, sessionId, fileName);
+        sendPdfReportMail(
+                sendOper,
+                receiverOperList,
+                conversationId,
+                sessionId,
+                List.of(new ReportMailFile(sessionId, fileName, null)));
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public void sendPdfReportMail(String sendOper, List<String> receiverOperList,
+                                  String conversationId, String sessionId, List<ReportMailFile> files) {
+        if (CollUtil.isEmpty(receiverOperList) || CollUtil.isEmpty(files) || StrUtil.isBlank(conversationId)) {
+            throw new CustomException(SystemErrorCodeEnum.PARAMS_VALIAD_ERROR);
+        }
+        log.info("[Mail] 发送报告邮件 sendOper={} receivers={} conversationId={} sessionId={} fileCount={}",
+                sendOper, receiverOperList, conversationId, sessionId, files.size());
 
         // 1. 从 jng_chat_conversation 查会话发起人 oper_no，作为工作区归属校验依据
         String ownerOperNo = chatConversationMapper.findOperNoById(conversationId);
@@ -109,42 +130,95 @@ public class MailServiceImpl implements MailService {
             throw new CustomException(SystemErrorCodeEnum.PARAMS_VALIAD_ERROR);
         }
 
-        // 2. 拼子任务 output 目录下的可读路径
-        String target = "tasks/" + sessionId + "/output/" + fileName;
-
-        // 3. 通过工作区服务读取文件字节（含归属校验与路径越狱拦截，归属人取会话发起人）
-        byte[] fileBytes;
-        try {
-            fileBytes = supervisorWorkspaceService.readFileBytes(ownerOperNo, conversationId, target);
-        } catch (IllegalArgumentException | SecurityException e) {
-            log.error("[Mail] 读取PDF报告文件失败 ownerOperNo={} conversationId={} target={}: {}",
-                    ownerOperNo, conversationId, target, e.getMessage());
-            throw new CustomException(SystemErrorCodeEnum.FILE_DOWNLOAD_ERROR, fileName);
-        } catch (Exception e) {
-            log.error("[Mail] 读取PDF报告文件异常 ownerOperNo={} conversationId={} target={}",
-                    ownerOperNo, conversationId, target, e);
-            throw new CustomException(SystemErrorCodeEnum.FILE_DOWNLOAD_ERROR, fileName);
+        // 2. 逐个解析并读取文件（按解析后的 target 去重，保持传入顺序）
+        List<FileAttachment> attachments = new ArrayList<>();
+        Set<String> seenTargets = new LinkedHashSet<>();
+        for (ReportMailFile file : files) {
+            if (file == null) {
+                continue;
+            }
+            String target = resolveReportTarget(file, sessionId);
+            if (!seenTargets.add(target)) {
+                continue;
+            }
+            attachments.add(loadAttachment(ownerOperNo, conversationId, target, file.fileName()));
+        }
+        if (attachments.isEmpty()) {
+            throw new CustomException(SystemErrorCodeEnum.PARAMS_VALIAD_ERROR);
         }
 
-        // 4. 构建附件
-        FileAttachment attachment = FileAttachment.builder()
-                .fileName(fileName)
-                .fileBytes(fileBytes)
-                .build();
+        // 3. 邮件主题/正文标题优先取首个 PDF 文件名，无 PDF 时取首个附件文件名
+        String title = this.stripAfterUnderscore(resolveTitleFileName(attachments));
 
-        String title = this.stripAfterUnderscore(fileName);
-
-        // 5. 组装邮件主题（模板中 {title} 替换）
+        // 4. 组装邮件主题（模板中 {title} 替换）
         String mailSubject = reportSubjectTemplate.replace("{title}", title);
 
-        // 6. 组装邮件正文（模板中 {title} 替换）
+        // 5. 组装邮件正文（模板中 {title} 替换）
         String mailContent = reportContentTemplate.replace("{title}", title);
 
-        // 7. 收件人列表转为逗号分隔字符串
+        // 6. 收件人列表转为逗号分隔字符串
         String receivers = String.join(",", receiverOperList);
 
-        // 8. 调用 sendMail 发送（发件人仍用外部传入的 sendOper）
-        this.sendMail(appNo, sendOper, receivers, mailSubject, mailContent, Collections.singletonList(attachment));
+        // 7. 一次性调用 sendMail 发送包含全部附件的单封邮件（发件人仍用外部传入的 sendOper）
+        this.sendMail(appNo, sendOper, receivers, mailSubject, mailContent, attachments);
+    }
+
+    /**
+     * 解析报告邮件附件在工作区中的受控读取路径。
+     * <p>
+     * 优先使用显式传入的 {@code target}；未传时按 {@code sessionId} 与 {@code fileName} 拼接。
+     */
+    private String resolveReportTarget(ReportMailFile file, String defaultSessionId) {
+        if (StrUtil.isNotBlank(file.target())) {
+            return file.target().trim();
+        }
+        String effectiveSessionId = StrUtil.blankToDefault(file.sessionId(), defaultSessionId);
+        if (StrUtil.isBlank(effectiveSessionId) || StrUtil.isBlank(file.fileName())) {
+            throw new CustomException(SystemErrorCodeEnum.PARAMS_VALIAD_ERROR);
+        }
+        String cleanFileName = file.fileName().trim();
+        if ("supervisor".equals(effectiveSessionId)) {
+            return "supervisor/" + cleanFileName;
+        }
+        return "tasks/" + effectiveSessionId + "/output/" + cleanFileName;
+    }
+
+    /**
+     * 通过工作区服务执行归属校验、路径越狱拦截并读取单个邮件附件。
+     */
+    private FileAttachment loadAttachment(String ownerOperNo, String conversationId,
+                                          String target, String requestedFileName) {
+        String displayName = StrUtil.blankToDefault(requestedFileName, target);
+        try {
+            SupervisorWorkspaceService.WorkspaceFileDownload download =
+                    supervisorWorkspaceService.downloadFile(ownerOperNo, conversationId, target);
+            String attachmentName = StrUtil.blankToDefault(requestedFileName, download.fileName());
+            return FileAttachment.builder()
+                    .fileName(attachmentName)
+                    .fileBytes(download.bytes())
+                    .build();
+        } catch (IllegalArgumentException | SecurityException e) {
+            log.error("[Mail] 读取报告附件失败 ownerOperNo={} conversationId={} target={}: {}",
+                    ownerOperNo, conversationId, target, e.getMessage());
+            throw new CustomException(SystemErrorCodeEnum.FILE_DOWNLOAD_ERROR, displayName);
+        } catch (Exception e) {
+            log.error("[Mail] 读取报告附件异常 ownerOperNo={} conversationId={} target={}",
+                    ownerOperNo, conversationId, target, e);
+            throw new CustomException(SystemErrorCodeEnum.FILE_DOWNLOAD_ERROR, displayName);
+        }
+    }
+
+    /**
+     * 选取用于生成邮件主题和正文标题的文件名：优先首个 PDF 文件，否则回退首个附件。
+     */
+    private static String resolveTitleFileName(List<FileAttachment> attachments) {
+        for (FileAttachment attachment : attachments) {
+            String name = attachment.getFileName();
+            if (name != null && name.toLowerCase(Locale.ROOT).endsWith(".pdf")) {
+                return name;
+            }
+        }
+        return attachments.get(0).getFileName();
     }
 
     /**

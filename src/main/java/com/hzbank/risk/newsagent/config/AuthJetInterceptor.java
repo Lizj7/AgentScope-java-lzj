@@ -32,7 +32,8 @@ public class AuthJetInterceptor implements AsyncHandlerInterceptor {
     );
 
     private static final List<String> WHITE_LIST = CollUtil.newArrayList(
-            "outerface", "sso", "/mcp/", "/whiteList/mcp/", "/internal/v1/data/"
+            "outerface", "sso", "/mcp/", "/whiteList/mcp/", "/internal/v1/data/", "/actuator",
+            "/whiteList/api/docCenter/v1/", "/whiteList/utility/docCenter/download"
     );
 
     private static final String ERROR = "/error";

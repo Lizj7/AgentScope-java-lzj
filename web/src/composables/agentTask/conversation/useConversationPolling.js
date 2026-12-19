@@ -114,9 +114,9 @@ export function useConversationPolling({
           if (
             current === generation &&
             conversation.value?.id === id &&
-            Array.isArray(files)
+            Array.isArray(files.result)
           ) {
-            workspaceFiles.value = files
+            workspaceFiles.value = files.result
           }
         } catch (e) {
           // 兜底补拉失败静默忽略

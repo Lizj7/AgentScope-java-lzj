@@ -1,476 +1,69 @@
 <script setup>
-import { computed, nextTick, ref, watch, onMounted, onUnmounted } from 'vue'
-import MarkdownContent from '../common/MarkdownContent.vue'
-import { latestStageResults, stageLabel } from '@/utils/display'
-import {
-  listUidsByConversation,
-  msgPushUsers,
-  searchOperList,
-  fetchWorkspaceFileBlob,
-  downloadWorkspaceFile
-} from "@/apis/agent";
-import { Loading } from '@element-plus/icons-vue';
-import { ElMessage } from 'element-plus';
+import { ref } from 'vue'
+import MarkdownContent from '@/components/common/MarkdownContent.vue'
+import { Loading } from '@element-plus/icons-vue'
+import TaskMailDialog from './TaskMailDialog.vue'
+import { useTaskStagesAndCot } from '@/composables/sessions/useTaskStagesAndCot'
+import { useWorkspaceFilePreview } from '@/composables/sessions/useWorkspaceFilePreview'
+import { useTaskElapsedTimer } from '@/composables/sessions/useTaskElapsedTimer'
 
 const props = defineProps({
-  task: {
-    type: Object,
-    required: true
-  },
-  allTasks: {
-    type: Array,
-    default: () => []
-  },
-  taskMetaMap: {
-    type: Object,
-    default: () => ({})
-  },
-  workspaceFiles: {
-    type: Array,
-    default: () => []
-  },
-  toolNameMap: {
-    type: Object,
-    default: () => ({})
-  },
-  stageNameMap: {
-    type: Object,
-    default: () => ({})
-  },
-  id: {
-    type: String
-  },
-  collapsed: {
-    type: Boolean,
-    default: false
-  }
+  task: { type: Object, required: true },
+  allTasks: { type: Array, default: () => [] },
+  taskMetaMap: { type: Object, default: () => ({}) },
+  workspaceFiles: { type: Array, default: () => [] },
+  toolNameMap: { type: Object, default: () => ({}) },
+  stageNameMap: { type: Object, default: () => ({}) },
+  id: { type: String },
+  collapsed: { type: Boolean, default: false }
 })
 const emit = defineEmits(['toggle-collapse', 'select-task', 'cancel-task'])
 
-const conversationList = ref([])
-const pushDialogVisible = ref(false)
-const formSearch = ref({ operNo: '' })
-const searchOption = ref([])
-const selectedTags = ref([])
-const pushTableRef = ref(null)
+// 1. 执行阶段、CoT 思考块与实时工具提示
+const {
+  labels,
+  stagesExpanded,
+  cotExpanded,
+  stagesScrollRef,
+  cotScrollRef,
+  onStagesScroll,
+  onCotScroll,
+  currentQueuePos,
+  canCancelActive,
+  stages,
+  cotTextBlocks,
+  activeRunningTool,
+  cotLiveStatusText
+} = useTaskStagesAndCot(props)
 
-// 板块折叠控制
-const stagesExpanded = ref(true)
-const cotExpanded = ref(true)
-const workspaceExpanded = ref(true)
-const cotScrollRef = ref(null)
+// 2. 工作区产物作用域筛选、大屏 Blob 预览弹窗与下载
+const {
+  workspaceExpanded,
+  fileScope,
+  currentTaskFiles,
+  supervisorFiles,
+  visibleFiles,
+  showScopeSwitch,
+  previewDialogVisible,
+  previewFile,
+  previewLoading,
+  previewError,
+  previewUrl,
+  formatFileSize,
+  fileBadge,
+  openFilePreviewModal,
+  handlePreviewDialogClosed,
+  handleDownloadFile,
+  openInNewTab
+} = useWorkspaceFilePreview(props)
 
-// 工作区文件筛选 & 弹窗预览状态（按需加载，点击后大屏弹框展示）
-const fileScope = ref('current') // 'current' | 'supervisor' | 'all'
-const previewDialogVisible = ref(false)
-const previewFile = ref(null)
-const previewLoading = ref(false)
-const previewError = ref('')
-const previewKind = ref('') // 'pdf' | 'markdown' | 'text' | 'image' | 'binary'
-const previewText = ref('')
-const previewBlobUrl = ref('')
+// 3. 发送 PDF 报告邮件弹窗（拆分为独立组件 TaskMailDialog）
+const mailDialogRef = ref(null)
 
-const doneStatuses = ['succeeded', 'failed', 'stopped', 'cancelled', 'interrupted']
-const elapsedDisplay = ref('')
-const startTime = ref(null)
-
-const labels = {
-  queued: '排队中',
-  succeeded: '已完成',
-  running: '分析中',
-  waiting_human: '待确认',
-  failed: '执行失败',
-  pending: '等待执行',
-  interrupted: '已中断',
-  stopped: '已暂停',
-  cancelled: '已取消',
-  completed: '已完成',
-  success: '已完成'
-}
-
-const formatElapsed = (ms) => {
-  const totalSec = Math.floor(Math.max(0, ms) / 1000)
-  const h = Math.floor(totalSec / 3600)
-  const m = Math.floor((totalSec % 3600) / 60)
-  const s = totalSec % 60
-  const pad = (n) => String(n).padStart(2, '0')
-  return h > 0 ? `${pad(h)}h${pad(m)}m${pad(s)}s` : `${pad(m)}m${pad(s)}s`
-}
-
-const formatFileSize = (bytes) => {
-  if (!bytes || bytes <= 0) {
-    return ''
-  }
-  if (bytes < 1024) {
-    return `${bytes} B`
-  }
-  if (bytes < 1024 * 1024) {
-    return `${(bytes / 1024).toFixed(1)} KB`
-  }
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
-}
-
-const calcElapsed = () => (startTime.value ? formatElapsed(Date.now() - startTime.value) : '')
-
-const currentQueuePos = computed(() => props.taskMetaMap?.[props.task?.id]?.queuePosition || 0)
-const canCancelActive = computed(() =>
-  ['queued', 'running', 'waiting_human'].includes(props.task?.status)
-)
-
-const stages = computed(() => {
-  const results = latestStageResults(props.task.stageResults ?? []).map(item => ({
-    code: item.stageCode,
-    name: props.stageNameMap[item.stageCode] || item.stageName || stageLabel(item.stageCode),
-    status: item.stageCode === props.task.currentStage ? props.task.status : item.status,
-    summary: item.summary,
-    time: item.createdAtStr,
-    runId: item.runId
-  }))
-  if (props.task.currentStage && !results.some(item => item.code === props.task.currentStage)) {
-    results.push({
-      code: props.task.currentStage,
-      name: props.stageNameMap[props.task.currentStage] || stageLabel(props.task.currentStage),
-      status: props.task.status
-    })
-  }
-  return results
+// 4. 子任务耗时实时计时器
+const { elapsedDisplay } = useTaskElapsedTimer({
+  taskGetter: () => props.task
 })
-
-/**
- * 提炼过滤后的模型关键思考文本（CoT：THINKING_BLOCK_DELTA / TEXT_BLOCK_DELTA），
- * 不再罗列大量重复的工具调用卡片，保持思考区纯粹易读。
- */
-const cotTextBlocks = computed(() => {
-  const result = []
-  const textBlocks = new Map()
-  const outputTrimmed = (props.task?.outputText || '').trim()
-
-  for (const event of props.task?.events ?? []) {
-    if (!['THINKING_BLOCK_DELTA', 'TEXT_BLOCK_DELTA'].includes(event?.eventType)) {
-      continue
-    }
-    const payload = event.payloadJson ?? {}
-    const chunk = payload.text ?? ''
-    if (!chunk) {
-      continue
-    }
-    const key = `${event.eventType}:${event.runId}:${payload.reply_id}:${payload.block_id}`
-    if (!textBlocks.has(key)) {
-      const entry = {
-        id: event.id || key,
-        isThinking: event.eventType === 'THINKING_BLOCK_DELTA',
-        text: chunk,
-        time: event.createdAtStr || ''
-      }
-      textBlocks.set(key, entry)
-      result.push(entry)
-    } else {
-      textBlocks.get(key).text += chunk
-    }
-  }
-
-  return result.filter(item => {
-    const clean = item.text.trim()
-    return clean.length >= 4 && (!outputTrimmed || clean !== outputTrimmed)
-  })
-})
-
-/** 仅在任务运行中时提取当前正在执行中的工具名作为单行实时状态提示。 */
-const activeRunningTool = computed(() => {
-  if (props.task?.status !== 'running') {
-    return ''
-  }
-  const states = new Map()
-  for (const event of props.task?.events ?? []) {
-    if (!['TOOL_CALL_START', 'TOOL_RESULT_END'].includes(event?.eventType)) {
-      continue
-    }
-    const payload = event.payloadJson ?? {}
-    const key = `${event.runId}:${payload.tool_call_id}`
-    const name = props.toolNameMap[payload.tool_name] || payload.tool_name || ''
-    if (event.eventType === 'TOOL_CALL_START' && name) {
-      states.set(key, { name, running: true })
-    } else if (event.eventType === 'TOOL_RESULT_END' && states.has(key)) {
-      states.get(key).running = false
-    }
-  }
-  for (const item of [...states.values()].reverse()) {
-    if (item.running) {
-      return item.name
-    }
-  }
-  return ''
-})
-
-const currentTaskFiles = computed(() =>
-  (props.workspaceFiles ?? []).filter(f => f.sessionId === props.task?.id)
-)
-const supervisorFiles = computed(() =>
-  (props.workspaceFiles ?? []).filter(f => f.sessionId === 'supervisor')
-)
-const visibleFiles = computed(() => {
-  if (fileScope.value === 'supervisor') {
-    return supervisorFiles.value
-  }
-  if (fileScope.value === 'all') {
-    return props.workspaceFiles ?? []
-  }
-  // 严格隔离：当前任务视图仅展示所选任务自身 output/ 下的产物，不回退混入其他任务的产物
-  return currentTaskFiles.value
-})
-
-const showScopeSwitch = computed(
-  () =>
-    (props.workspaceFiles?.length || 0) > 0 &&
-    (props.allTasks.length > 1 || supervisorFiles.value.length > 0)
-)
-
-const fileBadge = (file) => {
-  const name = (file?.fileName || '').toLowerCase()
-  if (file?.category === 'SUPERVISOR_DOC') {
-    return { text: '汇总', cls: 'is-sup' }
-  }
-  if (name.endsWith('.pdf')) {
-    return { text: 'PDF', cls: 'is-pdf' }
-  }
-  if (name.endsWith('.md')) {
-    return { text: 'MD', cls: 'is-md' }
-  }
-  if (name.endsWith('.png') || name.endsWith('.jpg') || name.endsWith('.jpeg')) {
-    return { text: '图片', cls: 'is-img' }
-  }
-  if (name.endsWith('.json') || name.endsWith('.csv') || name.endsWith('.xlsx')) {
-    return { text: '数据', cls: 'is-data' }
-  }
-  return { text: '文本', cls: 'is-txt' }
-}
-
-const revokePreviewUrl = () => {
-  if (previewBlobUrl.value) {
-    URL.revokeObjectURL(previewBlobUrl.value)
-    previewBlobUrl.value = ''
-  }
-}
-
-let previewSeq = 0
-const openFilePreviewModal = async (file) => {
-  if (!file || !props.id) {
-    return
-  }
-  previewFile.value = file
-  previewDialogVisible.value = true
-  const currentSeq = ++previewSeq
-  previewLoading.value = true
-  previewError.value = ''
-  revokePreviewUrl()
-  previewText.value = ''
-  previewKind.value = ''
-  try {
-    const { blob, contentType } = await fetchWorkspaceFileBlob(props.id, file.target)
-    if (currentSeq !== previewSeq) {
-      return
-    }
-    const lowerName = (file.fileName || '').toLowerCase()
-    const ct = (contentType || '').toLowerCase()
-    if (lowerName.endsWith('.pdf') || ct.includes('pdf')) {
-      const pdfBlob = new Blob([blob], { type: 'application/pdf' })
-      previewBlobUrl.value = URL.createObjectURL(pdfBlob)
-      previewKind.value = 'pdf'
-    } else if (
-      lowerName.endsWith('.png') ||
-      lowerName.endsWith('.jpg') ||
-      lowerName.endsWith('.jpeg') ||
-      ct.startsWith('image/')
-    ) {
-      previewBlobUrl.value = URL.createObjectURL(blob)
-      previewKind.value = 'image'
-    } else if (lowerName.endsWith('.md') || ct.includes('markdown')) {
-      previewText.value = await blob.text()
-      previewKind.value = 'markdown'
-    } else if (
-      lowerName.endsWith('.txt') ||
-      lowerName.endsWith('.json') ||
-      lowerName.endsWith('.csv') ||
-      ct.startsWith('text/') ||
-      ct.includes('json')
-    ) {
-      const raw = await blob.text()
-      previewText.value =
-        raw.length > 150000
-          ? `${raw.slice(0, 150000)}\n\n...（文件较大，仅展示前 15 万字，完整内容请点击右上角“下载文件”）`
-          : raw
-      previewKind.value = 'text'
-    } else {
-      previewKind.value = 'binary'
-    }
-  } catch (e) {
-    if (currentSeq === previewSeq) {
-      previewError.value = '文件预览加载失败，可点击右上角“下载文件”查看。'
-    }
-  } finally {
-    if (currentSeq === previewSeq) {
-      previewLoading.value = false
-    }
-  }
-}
-
-const handlePreviewDialogClosed = () => {
-  previewSeq++
-  revokePreviewUrl()
-  previewText.value = ''
-  previewError.value = ''
-  previewKind.value = ''
-}
-
-const handleDownloadFile = (file) => {
-  if (!props.id || !file?.target) {
-    return
-  }
-  downloadWorkspaceFile(props.id, file.target).catch(() => {
-    ElMessage.error('下载产物文件失败')
-  })
-}
-
-const openInNewTab = () => {
-  if (previewBlobUrl.value) {
-    window.open(previewBlobUrl.value, '_blank', 'noopener,noreferrer')
-  }
-}
-
-const getlistUidsData = async () => {
-  if (!props.id) {
-    return
-  }
-  try {
-    const res = await listUidsByConversation({ conversationId: props.id })
-    conversationList.value = res?.result || []
-  } catch (e) {
-    conversationList.value = []
-  }
-}
-
-// 推送弹窗逻辑
-const onOperSelect = (operNo) => {
-  if (!operNo) {
-    return
-  }
-  const item = searchOption.value.find((v) => v.operNo === operNo)
-  if (item && !selectedTags.value.some((t) => t.operNo === operNo)) {
-    selectedTags.value.push({ operNo: item.operNo, label: `${item.operName}-${item.operNo}` })
-  }
-  formSearch.value.operNo = ''
-}
-const removeTag = (operNo) => {
-  selectedTags.value = selectedTags.value.filter((t) => t.operNo !== operNo)
-}
-const remoteMethod = (query) => {
-  if (query !== '') {
-    searchOperList({ keyword: query }).then((res) => {
-      searchOption.value = res.success ? res.result : []
-    })
-  } else {
-    searchOption.value = []
-  }
-}
-const handlePushConfirm = () => {
-  const selectedRows = pushTableRef.value?.getSelectionRows() || []
-  if (selectedRows.length !== 1) {
-    ElMessage.warning('请选择一个名单推送')
-    return
-  }
-  const operNos = selectedTags.value.map((t) => t.operNo)
-  if (!operNos.length) {
-    ElMessage.warning('请选择操作员')
-    return
-  }
-  const row = selectedRows[0]
-  msgPushUsers({ uid: row.uid, title: row.title, operNos }).then((res) => {
-    if (res.success) {
-      ElMessage.success('推送成功')
-      selectedTags.value = []
-      pushDialogVisible.value = false
-    }
-  })
-}
-
-let elapsedTimer = null
-const startElapsedTimer = () => {
-  if (elapsedTimer) {
-    return
-  }
-  elapsedDisplay.value = calcElapsed()
-  elapsedTimer = setInterval(() => {
-    elapsedDisplay.value = calcElapsed()
-  }, 1000)
-}
-const stopElapsedTimer = () => {
-  if (elapsedTimer) {
-    clearInterval(elapsedTimer)
-    elapsedTimer = null
-  }
-}
-
-onMounted(() => {
-  getlistUidsData()
-})
-onUnmounted(() => {
-  stopElapsedTimer()
-  revokePreviewUrl()
-})
-
-watch(() => props.id, () => {
-  previewDialogVisible.value = false
-  revokePreviewUrl()
-  getlistUidsData()
-})
-
-watch(() => props.task?.id, () => {
-  fileScope.value = 'current'
-})
-
-// 运行中收到新 CoT 思考文本时平滑跟随滚到底部
-watch(
-  () => cotTextBlocks.value.length,
-  async () => {
-    if (props.task?.status === 'running' && cotExpanded.value) {
-      await nextTick()
-      if (cotScrollRef.value) {
-        cotScrollRef.value.scrollTop = cotScrollRef.value.scrollHeight
-      }
-    }
-  }
-)
-
-watch(
-  () => props.task,
-  (newTask, oldTask) => {
-    const created = newTask?.startedAtStr || newTask?.createdAtStr || newTask?.createdAt
-    if (created) {
-      const ts = new Date(created).getTime()
-      startTime.value = Number.isNaN(ts) ? null : ts
-    } else {
-      startTime.value = null
-    }
-    if (doneStatuses.includes(newTask?.status) || newTask?.status === 'queued') {
-      if (['succeeded', 'stopped'].includes(newTask?.status) && oldTask?.status && oldTask.status !== newTask.status) {
-        getlistUidsData()
-      }
-      const finished = newTask?.finishedAtStr || newTask?.finishedAt
-      if (finished && startTime.value && newTask?.status !== 'queued') {
-        const endTs = new Date(finished).getTime()
-        if (!Number.isNaN(endTs)) {
-          elapsedDisplay.value = formatElapsed(endTs - startTime.value)
-        }
-      } else if (newTask?.status === 'queued') {
-        elapsedDisplay.value = ''
-      }
-      stopElapsedTimer()
-    } else {
-      startElapsedTimer()
-    }
-  },
-  { immediate: true, deep: true }
-)
 </script>
 
 <template>
@@ -527,10 +120,134 @@ watch(
         </div>
       </header>
 
-      <!-- 2. 主体滚动区：执行阶段 + 关键思考轨迹(CoT) + 紧凑工作区产物列表(点击弹框预览) -->
+      <!-- 2. 主体弹性区：执行阶段 + 模型思考过程 + 工作区产物同屏展示 -->
       <div class="workbench-body">
-        <!-- 板块一：工作区产物（紧凑文件行，点击后大屏弹窗预览，不再硬塞 iframe） -->
-        <section class="wb-section">
+        <!-- 板块一：执行阶段 -->
+        <section
+          class="wb-section wb-section-stages"
+          :class="{ 'is-collapsed-section': !stagesExpanded }"
+        >
+          <div class="wb-section-head">
+            <h3>
+              执行阶段
+              <span class="wb-count-pill">{{ stages.length }}</span>
+            </h3>
+            <button type="button" class="wb-link-btn" @click="stagesExpanded = !stagesExpanded">
+              {{ stagesExpanded ? '收起' : '展开' }}
+            </button>
+          </div>
+
+          <div
+            v-show="stagesExpanded"
+            ref="stagesScrollRef"
+            class="wb-stages-list"
+            @scroll="onStagesScroll"
+          >
+            <div v-if="task.status === 'queued'" class="wb-empty-state is-warn">
+              任务排队等待执行{{ currentQueuePos > 0 ? `（当前第 ${currentQueuePos} 位）` : '' }}，空出并发槽位后将自动启动。
+            </div>
+            <div v-else-if="task.status === 'cancelled'" class="wb-empty-state">
+              该子任务已取消。
+            </div>
+            <div v-else-if="!stages.length && task.status === 'running'" class="wb-empty-state">
+              <el-icon class="is-loading" :size="15"><Loading /></el-icon>
+              <span>正在初始化子智能体并准备首阶段分析...</span>
+            </div>
+
+            <article
+              v-for="stage in stages"
+              :key="stage.code + '-' + stage.runId"
+              class="wb-stage-card"
+              :class="`stage-${stage.status}`"
+            >
+              <header class="wb-stage-head">
+                <div class="wb-stage-title">
+                  <span class="wb-stage-dot" :class="`dot-${stage.status}`" />
+                  <strong :title="stage.name">{{ stage.name }}</strong>
+                </div>
+                <div class="wb-stage-right">
+                  <time v-if="stage.time">{{ stage.time }}</time>
+                  <span class="wb-stage-state" :class="`is-${stage.status}`">
+                    <el-icon v-if="stage.status === 'running'" class="is-loading" :size="11">
+                      <Loading />
+                    </el-icon>
+                    {{ labels[stage.status] || stage.status }}
+                  </span>
+                </div>
+              </header>
+              <div class="wb-stage-summary">
+                <MarkdownContent
+                  v-if="stage.summary"
+                  class="wb-md-compact"
+                  :content="stage.summary"
+                />
+                <p v-else class="wb-muted-text">
+                  {{
+                    stage.status === 'waiting_human'
+                      ? '等待人工确认排查范围后继续执行'
+                      : stage.status === 'running'
+                        ? '正在执行本阶段分析...'
+                        : labels[stage.status] || stage.status
+                  }}
+                </p>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- 板块二：模型思考过程（仅过滤并展示关键 CoT 文本，实时状态固定在标题栏） -->
+        <section
+          v-if="cotTextBlocks.length || task.status === 'running'"
+          class="wb-section wb-section-cot"
+          :class="{ 'is-collapsed-section': !cotExpanded }"
+        >
+          <div class="wb-section-head">
+            <div class="wb-section-head-left">
+              <h3>
+                模型思考过程
+                <span class="wb-count-pill">{{ cotTextBlocks.length }}</span>
+              </h3>
+              <span
+                v-if="cotLiveStatusText"
+                class="wb-cot-head-live"
+                :title="cotLiveStatusText"
+              >
+                <el-icon class="is-loading" :size="12"><Loading /></el-icon>
+                <span class="wb-cot-head-live-text">{{ cotLiveStatusText }}</span>
+              </span>
+            </div>
+            <button type="button" class="wb-link-btn" @click="cotExpanded = !cotExpanded">
+              {{ cotExpanded ? '收起' : '展开' }}
+            </button>
+          </div>
+
+          <div
+            v-show="cotExpanded"
+            ref="cotScrollRef"
+            class="wb-cot-stream"
+            @scroll="onCotScroll"
+          >
+            <div v-if="!cotTextBlocks.length && task.status === 'running'" class="wb-empty-state">
+              <el-icon class="is-loading" :size="14"><Loading /></el-icon>
+              <span>{{ activeRunningTool ? `正在调用 ${activeRunningTool}，等待模型输出下一步思考...` : '模型正在思考分析...' }}</span>
+            </div>
+            <div v-for="entry in cotTextBlocks" :key="entry.id" class="wb-cot-text">
+              <div class="wb-cot-meta">
+                <span class="wb-cot-tag" :class="{ 'is-think': entry.isThinking }">
+                  {{ entry.isThinking ? '推理' : '说明' }}
+                </span>
+                <time v-if="entry.time">{{ entry.time }}</time>
+              </div>
+              <MarkdownContent class="wb-cot-md" :content="entry.text" />
+            </div>
+          </div>
+        </section>
+
+        <!-- 板块三：工作区产物（紧凑文件行，点击后大屏弹窗预览，不再硬塞 iframe） -->
+        <section
+          class="wb-section wb-section-artifacts"
+          :class="{ 'is-collapsed-section': !workspaceExpanded }"
+        >
           <div class="wb-section-head">
             <h3>
               工作区产物
@@ -554,12 +271,12 @@ watch(
                 </button>
               </div>
               <button
-                v-if="conversationList.length"
+                v-if="!['running', 'queued', 'waiting_human'].includes(task.status)"
                 type="button"
                 class="wb-link-btn"
-                @click="pushDialogVisible = true"
+                @click="mailDialogRef?.openMailDialog()"
               >
-                推送
+                发送邮件
               </button>
               <button type="button" class="wb-link-btn" @click="workspaceExpanded = !workspaceExpanded">
                 {{ workspaceExpanded ? '收起' : '展开' }}
@@ -601,101 +318,6 @@ watch(
             </div>
           </div>
         </section>
-
-        <!-- 板块二：执行阶段 -->
-        <section class="wb-section">
-          <div class="wb-section-head">
-            <h3>
-              执行阶段
-              <span class="wb-count-pill">{{ stages.length }}</span>
-            </h3>
-            <button type="button" class="wb-link-btn" @click="stagesExpanded = !stagesExpanded">
-              {{ stagesExpanded ? '收起' : '展开' }}
-            </button>
-          </div>
-
-          <div v-show="stagesExpanded" class="wb-stages-list">
-            <div v-if="task.status === 'queued'" class="wb-empty-state is-warn">
-              任务排队等待执行{{ currentQueuePos > 0 ? `（当前第 ${currentQueuePos} 位）` : '' }}，空出并发槽位后将自动启动。
-            </div>
-            <div v-else-if="task.status === 'cancelled'" class="wb-empty-state">
-              该子任务已取消。
-            </div>
-            <div v-else-if="!stages.length && task.status === 'running'" class="wb-empty-state">
-              <el-icon class="is-loading" :size="15"><Loading /></el-icon>
-              <span>正在初始化子智能体并准备首阶段分析...</span>
-            </div>
-
-            <article
-              v-for="stage in stages"
-              :key="stage.code + '-' + stage.runId"
-              class="wb-stage-card"
-              :class="`stage-${stage.status}`"
-            >
-              <header class="wb-stage-head">
-                <div class="wb-stage-title">
-                  <span class="wb-stage-dot" :class="`dot-${stage.status}`" />
-                  <strong :title="stage.name">{{ stage.name }}</strong>
-                </div>
-                <div class="wb-stage-right">
-                  <time v-if="stage.time">{{ stage.time }}</time>
-                  <span class="wb-stage-state" :class="`is-${stage.status}`">
-                    {{ labels[stage.status] || stage.status }}
-                  </span>
-                </div>
-              </header>
-              <div class="wb-stage-summary">
-                <MarkdownContent
-                  v-if="stage.summary"
-                  class="wb-md-compact"
-                  :content="stage.summary"
-                />
-                <p v-else class="wb-muted-text">
-                  {{
-                    stage.status === 'waiting_human'
-                      ? '等待人工确认排查范围后继续执行'
-                      : stage.status === 'running'
-                        ? '正在执行本阶段分析...'
-                        : labels[stage.status] || stage.status
-                  }}
-                </p>
-              </div>
-            </article>
-          </div>
-        </section>
-
-        <!-- 板块三：模型思考过程（仅过滤并展示关键 CoT 文本，不再堆砌工具清单） -->
-        <section v-if="cotTextBlocks.length || task.status === 'running'" class="wb-section">
-          <div class="wb-section-head">
-            <h3>
-              模型思考过程
-              <span class="wb-count-pill">{{ cotTextBlocks.length }}</span>
-            </h3>
-            <button type="button" class="wb-link-btn" @click="cotExpanded = !cotExpanded">
-              {{ cotExpanded ? '收起' : '展开' }}
-            </button>
-          </div>
-
-          <div v-show="cotExpanded" ref="cotScrollRef" class="wb-cot-stream">
-            <div v-if="!cotTextBlocks.length && task.status === 'running'" class="wb-empty-state">
-              <el-icon class="is-loading" :size="14"><Loading /></el-icon>
-              <span>{{ activeRunningTool ? `正在调用 ${activeRunningTool}，等待模型输出下一步思考...` : '模型正在思考分析...' }}</span>
-            </div>
-            <div v-for="entry in cotTextBlocks" :key="entry.id" class="wb-cot-text">
-              <div class="wb-cot-meta">
-                <span class="wb-cot-tag" :class="{ 'is-think': entry.isThinking }">
-                  {{ entry.isThinking ? '推理' : '说明' }}
-                </span>
-                <time v-if="entry.time">{{ entry.time }}</time>
-              </div>
-              <MarkdownContent class="wb-cot-md" :content="entry.text" />
-            </div>
-            <div v-if="cotTextBlocks.length && activeRunningTool" class="wb-cot-live-hint">
-              <el-icon class="is-loading" :size="12"><Loading /></el-icon>
-              <span>正在执行：{{ activeRunningTool }}…</span>
-            </div>
-          </div>
-        </section>
       </div>
     </aside>
   </div>
@@ -725,7 +347,7 @@ watch(
         </div>
         <div class="wb-dialog-actions">
           <button
-            v-if="previewKind === 'pdf' || previewKind === 'image'"
+            v-if="previewUrl"
             type="button"
             class="wb-row-btn"
             @click="openInNewTab"
@@ -753,68 +375,25 @@ watch(
         {{ previewError }}
       </div>
       <iframe
-        v-else-if="previewKind === 'pdf' && previewBlobUrl"
+        v-else-if="previewUrl"
         class="wb-dialog-pdf-frame"
-        :src="previewBlobUrl"
+        :src="previewUrl"
         :title="previewFile?.fileName"
+        referrerpolicy="no-referrer"
       />
-      <div v-else-if="previewKind === 'markdown'" class="wb-dialog-md">
-        <MarkdownContent :content="previewText" />
-      </div>
-      <div v-else-if="previewKind === 'image' && previewBlobUrl" class="wb-dialog-img">
-        <img :src="previewBlobUrl" :alt="previewFile?.fileName" />
-      </div>
-      <pre v-else-if="previewKind === 'text'" class="wb-dialog-text">{{ previewText }}</pre>
       <div v-else class="wb-dialog-loading">
         该文件格式暂不支持在线预览，请点击右上角“下载文件”查看。
       </div>
     </div>
   </el-dialog>
 
-  <!-- 推送名单弹窗 -->
-  <el-dialog v-model="pushDialogVisible" title="推送排查名单" width="600px" append-to-body draggable>
-    <div style="display: flex; align-items: center; margin-bottom: 12px">
-      <label style="margin-right: 5px">操作员：</label>
-      <HzSelect
-        v-model="formSearch.operNo"
-        style="width: 300px"
-        placeholder="请输入操作员或编号"
-        remote
-        filterable
-        clearable
-        :remote-method="remoteMethod"
-        @change="onOperSelect"
-      >
-        <HzOption
-          v-for="v in searchOption"
-          :key="v.operNo"
-          :label="v.operName + '-' + v.operNo"
-          :value="v.operNo"
-        />
-      </HzSelect>
-    </div>
-    <div v-if="selectedTags.length" style="margin-bottom: 12px; display: flex; flex-wrap: wrap; gap: 8px;">
-      <el-tag
-        v-for="tag in selectedTags"
-        :key="tag.operNo"
-        closable
-        style="margin: 0 5px 3px 0"
-        @close="removeTag(tag.operNo)"
-      >
-        {{ tag.label }}
-      </el-tag>
-    </div>
-    <HzTable ref="pushTableRef" :data="conversationList" border style="width: 100%">
-      <HzTableColumn type="selection" width="55" />
-      <HzTableColumn prop="title" label="任务名称" />
-    </HzTable>
-    <template #footer>
-      <div style="display: flex; justify-content: flex-end">
-        <el-button @click="pushDialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="handlePushConfirm">确定</el-button>
-      </div>
-    </template>
-  </el-dialog>
+  <!-- 发送邮件弹窗（独立组件） -->
+  <TaskMailDialog
+    :id="id"
+    ref="mailDialogRef"
+    :task="task"
+    :visible-files="visibleFiles"
+  />
 </template>
 
 <style scoped lang="scss">
@@ -961,30 +540,76 @@ watch(
   flex-shrink: 0;
   background: #9aa8bd;
 
-  &.dot-running { background: #2678f3; }
+  &.dot-running {
+    background: #2678f3;
+    box-shadow: 0 0 0 3px rgba(38, 120, 243, 0.2);
+    animation: wbStagePulse 1.5s ease-in-out infinite;
+  }
   &.dot-queued { background: #e68a00; }
   &.dot-waiting_human { background: #ef6c00; }
-  &.dot-succeeded { background: #1ea85a; }
+  &.dot-succeeded,
+  &.dot-completed,
+  &.dot-success { background: #1ea85a; }
   &.dot-failed { background: #df3232; }
+}
+
+@keyframes wbStagePulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
 }
 
 .workbench-body {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  padding: 14px 16px 20px;
+  overflow: hidden;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
   scrollbar-width: thin;
   scrollbar-color: #dce5ef transparent;
+}
+
+@media (max-height: 620px) {
+  .workbench-body {
+    overflow-y: auto;
+  }
 }
 
 .wb-section {
   border: 1px solid #edf2f8;
   border-radius: 10px;
   background: #ffffff;
-  padding: 12px 14px;
+  padding: 11px 13px;
+
+  &.is-collapsed-section {
+    flex: 0 0 auto;
+    min-height: 0;
+
+    .wb-section-head {
+      margin-bottom: 0;
+    }
+  }
+}
+
+.wb-section-artifacts {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.wb-section-stages,
+.wb-section-cot {
+  flex: 1 1 0;
+  min-height: 140px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .wb-section-head {
@@ -993,6 +618,7 @@ watch(
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 10px;
+  flex-shrink: 0;
 
   h3 {
     margin: 0;
@@ -1003,7 +629,39 @@ watch(
     align-items: center;
     gap: 6px;
     white-space: nowrap;
+    flex-shrink: 0;
   }
+}
+
+.wb-section-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.wb-cot-head-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #edf4ff;
+  border: 1px solid #d2e4ff;
+  color: #1e60cc;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.wb-cot-head-live-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .wb-count-pill {
@@ -1064,6 +722,11 @@ watch(
   display: flex;
   flex-direction: column;
   gap: 6px;
+  max-height: 145px;
+  overflow-y: auto;
+  padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: #dce5ef transparent;
 }
 
 .wb-file-row {
@@ -1158,9 +821,15 @@ watch(
 
 /* 执行阶段 */
 .wb-stages-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  scrollbar-width: thin;
+  scrollbar-color: #dce5ef transparent;
 }
 
 .wb-stage-card {
@@ -1169,9 +838,19 @@ watch(
   border-radius: 8px;
   padding: 10px 12px;
   background: #ffffff;
+  flex-shrink: 0;
 
-  &.stage-succeeded { border-left-color: #22a85f; }
-  &.stage-running { border-left-color: #2b7bf3; background: #fbfdff; }
+  &.stage-succeeded,
+  &.stage-completed,
+  &.stage-success {
+    border-left-color: #22a85f;
+    background: #ffffff;
+  }
+  &.stage-running {
+    border-color: #cfe2ff;
+    border-left-color: #2b7bf3;
+    background: #f5f9ff;
+  }
   &.stage-waiting_human { border-left-color: #ef6c00; }
   &.stage-failed { border-left-color: #df3232; }
 }
@@ -1212,8 +891,13 @@ watch(
 }
 
 .wb-stage-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-weight: 600;
-  &.is-succeeded { color: #1b8c4e; }
+  &.is-succeeded,
+  &.is-completed,
+  &.is-success { color: #1b8c4e; }
   &.is-running { color: #1d6fe2; }
   &.is-waiting_human { color: #cf5614; }
   &.is-failed { color: #cf2a2a; }
@@ -1259,12 +943,13 @@ watch(
   color: #8797ad;
 }
 
-/* 关键思考过程（CoT 文本 + 工具节点） */
+/* 关键思考过程（CoT 文本） */
 .wb-cot-stream {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 320px;
   overflow-y: auto;
   overflow-x: hidden;
   padding-right: 4px;
@@ -1381,15 +1066,6 @@ watch(
     background: #f2edff;
     color: #6a44cc;
   }
-}
-
-.wb-cot-live-hint {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: #2468d6;
-  padding: 4px 2px 0;
 }
 
 .wb-empty-state {
@@ -1534,4 +1210,5 @@ watch(
   word-break: break-word;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
+
 </style>

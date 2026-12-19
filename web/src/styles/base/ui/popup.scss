@@ -108,7 +108,7 @@
     .el-message-box__title {
       font-weight: bold;
       font-size: 16px;
-      color: #555;
+      // color: #555;
       justify-content: flex-start;
 
       .el-message-box__status {
@@ -119,19 +119,19 @@
     }
 
     .el-message-box__headerbtn {
-      width: 18px;
-      height: 18px;
+      // width: 18px;
+      // height: 18px;
 
-      .el-message-box__close {
-        float: left;
-        font-size: 18px !important;
-        // margin:-6px 0 0 -6px;
-        color: #9b9b9b;
+      // .el-message-box__close {
+      //   float: left;
+      //   font-size: 18px !important;
+      //   // margin:-6px 0 0 -6px;
+      //   color: #9b9b9b;
 
-        &:hover {
-          color: #287eff;
-        }
-      }
+      //   &:hover {
+      //     color: #287eff;
+      //   }
+      // }
     }
   }
 

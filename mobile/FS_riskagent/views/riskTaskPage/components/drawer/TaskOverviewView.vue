@@ -266,7 +266,7 @@ onUnmounted(() => {
 }
 
 .overview-task-list {
-  flex: 1;
+  flex: 2 1 0;
   min-height: 0;
   overflow-y: auto;
   padding: 20px 24px;
@@ -409,10 +409,10 @@ onUnmounted(() => {
 }
 
 .overview-files-card {
-  flex-shrink: 0;
-  height: 46%;
-  min-height: 360px;
-  max-height: 52%;
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   margin: 0 20px 20px;
   border-radius: 20px;
   border: 2px solid #e2eaf6;

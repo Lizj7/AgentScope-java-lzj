@@ -1,5 +1,5 @@
 <template>
-  <div class="menu-box el-menu el-menu-wrapper">
+  <div class="menu-box el-menu el-menu-wrapper" :class="{ 'has-chat-sidebar': hasChatSidebar }">
     <div class="marginBottom16">
       <img src="../../../../assets/images/modules/menu/logo.svg" />
       <span v-if="!isCollapse" style="color: #689bff; margin-left: 8px"
@@ -151,6 +151,10 @@ const props = defineProps({
     default: true,
   },
   childrenMenus: Array,
+  hasChatSidebar: {
+    type: Boolean,
+    default: false,
+  },
 });
 
 const isCollapse = ref(props.isClose);
@@ -161,6 +165,7 @@ const framesName = [
   "UserManage",
   "ParamsManage",
   "PublicDictionaries",
+  "Mail"
 ];
 
 const navList = computed(() => {
@@ -201,7 +206,7 @@ const findItemByIndex = (arr, targetNavTag) => {
   return null;
 };
 
-// 过滤
+// 过滤：本地路由直接返回 path，外链页面（含 framesName 和完整 HTTP URL）包装为 JSON
 const setIndex = (menu, framesNameInfo) => {
   if (framesNameInfo.includes(menu.routerName)) {
     const { path, name, routerName } = menu;
@@ -211,14 +216,20 @@ const setIndex = (menu, framesNameInfo) => {
       path,
     });
   }
+  // 完整 HTTP URL 外链也包装为 JSON，保持与菜单点击逻辑一致
+  if (menu.path && menu.path.startsWith('http')) {
+    return JSON.stringify({
+      title: menu.name,
+      id: menu.routerName || String(menu.id),
+      path: menu.path,
+    });
+  }
   return menu.path;
 };
 
 const jumpRoute = (item) => {
   const index = setIndex(item, framesName);
-  if (!index.startsWith("/riskAgentWeb")) {
-    router.push(index);
-  } else {
+  if (index.startsWith("/riskAgentWeb")) {
     //对应layout $route
     let { name, id, path } = item;
     if (
@@ -232,6 +243,35 @@ const jumpRoute = (item) => {
       name: "HwzIframePage",
       query: {
         title: name,
+        id,
+        src,
+      },
+    });
+  } else if (index.startsWith("/")) {
+    // 本地路由
+    router.push(index);
+  } else {
+    // 外链页面（JSON 格式或完整 HTTP URL）
+    let title, id, path;
+    if (index.startsWith("{")) {
+      ({ title, id, path } = JSON.parse(index));
+    } else {
+      title = item.name;
+      id = item.routerName || String(item.id);
+      path = index;
+    }
+    if (
+      import.meta.env.MODE === "development" &&
+      path &&
+      path.startsWith("/riskAgentWeb")
+    ) {
+      path = import.meta.env.VITE_APP_HWZ_ORIGIN + path;
+    }
+    const src = path + (path.includes("?") ? "&" : "?") + `app=${appName.value}&&token=${token.value}`;
+    router.push({
+      name: "HwzIframePage",
+      query: {
+        title,
         id,
         src,
       },
@@ -254,11 +294,12 @@ const changePage = (index) => {
     let { path } = JSON.parse(index);
     if (
       process.env.NODE_ENV === "development" &&
+      path &&
       path.startsWith("/riskAgentWeb")
     ) {
       path = process.env.VUE_APP_HWZ_ORIGIN + path;
     }
-    const src = path + `?app=${appName.value}&&token=${token.value}`;
+    const src = path + (path.includes("?") ? "&" : "?") + `app=${appName.value}&&token=${token.value}`;
     router.push({
       name: "HwzIframePage",
       query: {
@@ -325,8 +366,10 @@ onBeforeMount(() => {
   height: 100%;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   .el-menu-ul {
     flex: 1;
+    min-height: 0;
     overflow-y: auto;
     background-color: transparent !important; // 菜单背景色
     :deep(.el-sub-menu__title),
@@ -335,6 +378,14 @@ onBeforeMount(() => {
       overflow: hidden;
       text-overflow: ellipsis;
       background-color: transparent !important;
+    }
+  }
+  &.has-chat-sidebar {
+    .el-menu-ul {
+      flex: 0 1 auto;
+      max-height: 42%;
+      border-bottom: 1px solid #edf2f8;
+      padding-bottom: 6px;
     }
   }
 }

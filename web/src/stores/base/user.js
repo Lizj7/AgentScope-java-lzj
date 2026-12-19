@@ -1,7 +1,7 @@
 // stores/user.ts
 import { defineStore } from "pinia";
 import { getToken, setToken, setSessionId } from "@/utils/auth";
-import app from "@/main.js";
+import { getApp } from "@/appInstance";
 import useAppStore from "@/stores/base/app";
 
 import { getOperBaseInfo, getOperNoByToken } from '@/apis/common'
@@ -45,7 +45,8 @@ const useUserStore = defineStore("user", {
         userInfo && userInfo.nodeNo
           ? userInfo.nodeNo === userInfo.fatherNodeNo
           : true;
-      // 定义全局属性$isAliasTopBank
+      // 通过中间模块同步获取 app 实例设置全局属性，避免循环依赖
+      const app = getApp();
       app.config.globalProperties.$isAliasTopBank =
         (userInfo.nodeNo || "").startsWith("00") && !nodeSelect;
       app.config.globalProperties.$rootNodeNo = app.config.globalProperties

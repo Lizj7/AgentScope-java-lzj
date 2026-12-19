@@ -2,6 +2,7 @@ package com.hzbank.risk.newsagent.controller.platform;
 
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -17,7 +18,6 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.core.task.TaskExecutor;
-import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -46,6 +46,7 @@ import com.hzbank.risk.newsagent.dto.platform.SessionViews.AgentSessionView;
 import com.hzbank.risk.newsagent.dto.platform.SessionViews.RunEventView;
 import com.hzbank.risk.newsagent.entity.externalCall.RecognizeResult;
 import com.hzbank.risk.newsagent.entity.platform.IntentRecognitionLogEntity;
+import com.hzbank.risk.newsagent.mapper.platform.JngChatConversationMapper;
 import com.hzbank.risk.newsagent.repository.platform.IntentRecognitionLogRepository;
 import com.hzbank.risk.newsagent.service.ExternalCall.ImageParseService;
 import com.hzbank.risk.newsagent.service.platform.AgentRoutingService;
@@ -106,6 +107,8 @@ public class ChatController {
     private final SupervisorChatService supervisorChatService;
 
     private final SupervisorWorkspaceService supervisorWorkspaceService;
+
+    private final JngChatConversationMapper chatConversationMapper;
 
     @Autowired
     @Qualifier("chatRuntimeExecutor")
@@ -268,23 +271,41 @@ public class ChatController {
         return ResultObject.success(supervisorWorkspaceService.listUnifiedWorkspaceFiles(operNo, id));
     }
 
-    /** 在线预览或下载工作区受控路径文件（支持 tasks/{sessionId}/output/*、supervisor/*、artifact:*）。 */
+    /**
+     * 下载工作区受控路径文件（支持 tasks/{sessionId}/output/*、supervisor/*、artifact:*），仅下载不支持在线预览。
+     * <p>
+     * 不做登录态归属校验：operNo 从会话表 jng_chat_conversation.oper_no 按 conversationId 查询获取（与 docCenter/download 链路一致）；
+     * 路径越狱拦截由 SupervisorWorkspaceService.resolveReadablePath 完成，文件不存在时返回 404。
+     *
+     * @param id     对话ID（conversationId）
+     * @param target 工作区受控路径（NAS 相对路径）
+     * @return 二进制文件流，Content-Disposition 恒为 attachment
+     */
     @GetMapping("/{id}/workspace/file")
-    public ResponseEntity<Resource> streamConversationWorkspaceFile(
+    public ResponseEntity<byte[]> downloadConversationWorkspaceFile(
             @PathVariable String id,
-            @RequestParam String target,
-            @RequestParam(defaultValue = "true") boolean inline) {
-        String operNo = operBaseInfo.getOperNo();
-        chatService.getConversationDetail(id, operNo);
-        var resolved =
-                supervisorWorkspaceService
-                        .resolveWorkspaceFileForStream(operNo, id, target)
-                        .orElseThrow(
-                                () ->
-                                        new com.hzbank.risk.newsagent.common.platform.exception
-                                                .ResourceNotFoundException("工作区文件不存在或无权访问"));
-        return buildFileStreamResponse(
-                resolved.physicalPath(), resolved.fileName(), resolved.mediaType(), inline);
+            @RequestParam String target) {
+        log.info("[Workspace] workspaceFile 收到请求 conversationId={} target={}", id, target);
+        // 不做登录态归属校验，operNo 取会话发起人（jng_chat_conversation.oper_no），与 docCenter/download 取值方式一致
+        String ownerOperNo = chatConversationMapper.findOperNoById(id);
+        if (ownerOperNo == null || ownerOperNo.isBlank()) {
+            throw new com.hzbank.risk.newsagent.common.platform.exception.ResourceNotFoundException(
+                    "对话不存在或无权访问");
+        }
+        SupervisorWorkspaceService.WorkspaceFileDownload download =
+                supervisorWorkspaceService.downloadFile(ownerOperNo, id, target);
+        log.info("[Workspace] workspaceFile 处理完成 fileName={} size={} bytes",
+                download.fileName(), download.bytes().length);
+        String safeName =
+                (download.fileName() == null || download.fileName().isBlank())
+                        ? "download"
+                        : download.fileName();
+        String rfc5987 = URLEncoder.encode(safeName, StandardCharsets.UTF_8).replace("+", "%20");
+        String disposition = "attachment; filename=\"" + rfc5987 + "\"; filename*=UTF-8''" + rfc5987;
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition)
+                .body(download.bytes());
     }
 
     // 移动端工作区文件预览接口已废弃：getPreviewInfo 已改为需要显式 sessionId 入参（POST + FilePreviewRequestDTO），
@@ -316,16 +337,14 @@ public class ChatController {
         } catch (Exception ignored) {
             // 保留默认二进制类型
         }
-        // 与 DocCenterController.downloadFile 保持一致：仅输出 UTF-8 编码的 filename/filename*，
-        // 避免同一响应中并存多个 filename 参数导致部分浏览器误取 legacy 值产生乱码。
-        String safeName = (fileName == null || fileName.isBlank()) ? "download" : fileName;
-        ContentDisposition disposition =
-                (inline ? ContentDisposition.inline() : ContentDisposition.attachment())
-                        .filename(safeName, StandardCharsets.UTF_8)
-                        .build();
+        String safeName = (fileName == null || fileName.isBlank()) ? "download" : fileName;    
+        String rfc5987 = URLEncoder.encode(safeName, StandardCharsets.UTF_8).replace("+", "%20");
+        String disposition =
+                (inline ? "inline" : "attachment")
+                        + "; filename=\"" + rfc5987 + "\"; filename*=UTF-8''" + rfc5987;
         return ResponseEntity.ok()
                 .contentType(mediaType)
-                .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition)
                 .body(new FileSystemResource(physicalPath));
     }
 

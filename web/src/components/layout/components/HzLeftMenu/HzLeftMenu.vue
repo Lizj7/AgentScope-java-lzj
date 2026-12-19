@@ -1,5 +1,5 @@
 <template>
-  <div class="el-menu el-menu-wrapper">
+  <div class="el-menu el-menu-wrapper" :class="{ 'has-chat-sidebar': hasChatSidebar }">
     <div v-if="navMode === '2'" class="marginBottom16">
       <img src="../../../../assets/images/modules/menu/logo.svg" />
       <span v-if="!isCollapse" style="color: #689bff; margin-left: 8px"
@@ -28,6 +28,10 @@ const { navMode, menuShowType, menus } = storeToRefs(appStore);
 const props = defineProps({
   isClose: Boolean,
   childrenMenus: Array,
+  hasChatSidebar: {
+    type: Boolean,
+    default: false,
+  },
 });
 
 const navList = computed(() => {
@@ -88,6 +92,7 @@ $popper-menu-color: #ffffff; // 左侧栏收齐时二级菜单背景色
   // background-color: #689BFF;
 }
 .marginBottom16 {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   //justify-content: center;
@@ -114,14 +119,27 @@ $popper-menu-color: #ffffff; // 左侧栏收齐时二级菜单背景色
 }
 .el-menu-wrapper {
   height: 100%;
-  .el-menu-ul {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+
+  :deep(.el-menu-ul) {
     text-align: left;
-    // background-color: white;
-    // height: calc(100% - 112px);
     overflow-y: auto;
     overflow-x: hidden;
-    flex: 1;
+    flex: 1 1 0;
+    height: auto;
+    min-height: 0;
   }
+
+  &.has-chat-sidebar {
+    :deep(.el-menu-ul) {
+      max-height: 37%;
+      border-bottom: 1px solid #edf2f8;
+      padding-bottom: 6px;
+    }
+  }
+
   .el-menu-ul::-webkit-scrollbar {
     width: 2px;
   }

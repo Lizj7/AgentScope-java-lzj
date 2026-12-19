@@ -116,8 +116,8 @@ export function useMailReport() {
   }
 
   /**
-   * 发送 PDF 报告邮件
-   * @param {Object} params - { conversationId, sessionId, fileName, receiverOperList }
+   * 发送报告邮件（支持单文件与多文件同封发送）
+   * @param {Object} params - { conversationId, sessionId, fileName, fileNames, files, receiverOperList }
    * @param {boolean} useAdmin - 是否使用管理员邮箱发送
    * @returns {Promise<boolean>} 是否发送成功
    */
@@ -130,6 +130,12 @@ export function useMailReport() {
         fileName: params.fileName,
         receiverOperList: params.receiverOperList,
       };
+      if (Array.isArray(params.fileNames) && params.fileNames.length > 0) {
+        reqData.fileNames = params.fileNames;
+      }
+      if (Array.isArray(params.files) && params.files.length > 0) {
+        reqData.files = params.files;
+      }
       // 使用管理员邮箱发送时，额外携带 sendOper 参数
       if (useAdmin && adminOperNo.value) {
         reqData.sendOper = adminOperNo.value;

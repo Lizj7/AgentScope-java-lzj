@@ -76,23 +76,28 @@
         <section class="mail-section">
           <div class="section-label">
             <span>选择文件</span>
+            <span class="section-count">已选 {{ checkedFileTargets.length }} 个</span>
           </div>
           <div v-if="!files.length" class="section-empty">暂无可发送的工作区产物文件</div>
           <div v-else class="file-check-scroll">
-            <van-radio-group v-model="checkedFileTarget">
-              <van-radio
+            <div
               v-for="file in files"
-              :key="file.target"
-              :name="file.target"
+              :key="getFileKey(file)"
               class="file-check-row"
+              :class="{ 'is-selected': isFileChecked(file) }"
+              @click="toggleFileCheck(file)"
             >
+              <van-icon
+                :name="isFileChecked(file) ? 'checked' : 'circle'"
+                class="file-check-icon"
+                :color="isFileChecked(file) ? '#2a7aff' : '#c0c8d4'"
+              />
               <span class="file-badge" :class="fileBadgeClass(file)">
                 {{ fileBadgeText(file) }}
               </span>
               <span class="file-check-name">{{ file.fileName }}</span>
               <span v-if="file.sizeBytes" class="file-check-size">{{ formatFileSize(file.sizeBytes) }}</span>
-            </van-radio>
-          </van-radio-group>
+            </div>
           </div>
         </section>
       </div>
@@ -145,21 +150,65 @@ const {
   fetchAdminOperNo,
 } = useMailReport();
 
-// 选中的文件唯一标识（单选，用 target 避免文件名重复导致多选）
-const checkedFileTarget = ref('');
+// 默认勾选发送的产物扩展名（PDF 与 Excel）
+const DEFAULT_CHECKED_EXTS = ['.pdf', '.xlsx', '.xls'];
 
-// 弹框打开时重置选中状态并预加载管理员操作员编号
+// 选中的文件唯一标识集合（多选，用 target 避免文件名重复导致误选）
+const checkedFileTargets = ref([]);
+
+function getFileKey(file) {
+  return file?.target || file?.fileName || '';
+}
+
+function isDefaultCheckedFile(file) {
+  const name = (file?.fileName || '').toLowerCase();
+  return DEFAULT_CHECKED_EXTS.some((ext) => name.endsWith(ext));
+}
+
+function getDefaultCheckedTargets(fileList) {
+  const seen = new Set();
+  const result = [];
+  for (const file of fileList || []) {
+    const key = getFileKey(file);
+    if (key && isDefaultCheckedFile(file) && !seen.has(key)) {
+      seen.add(key);
+      result.push(key);
+    }
+  }
+  return result;
+}
+
+function isFileChecked(file) {
+  return checkedFileTargets.value.includes(getFileKey(file));
+}
+
+// 弹框打开时初始化默认勾选（PDF / Excel），重置收件人并预加载管理员操作员编号
 watch(
   () => show.value,
   (val) => {
     if (val) {
-      checkedFileTarget.value = '';
+      checkedFileTargets.value = getDefaultCheckedTargets(props.files);
       operKeyword.value = '';
       operList.value = [];
       selectedOperList.value = [];
       clearSelected();
       fetchAdminOperNo();
     }
+  }
+);
+
+// 弹窗打开期间文件列表刷新时：保留仍存在的已选项；若此前为空且刚加载出文件则应用默认勾选
+watch(
+  () => props.files,
+  (newFiles, oldFiles) => {
+    if (!show.value) return;
+    const validKeys = new Set((newFiles || []).map(getFileKey).filter(Boolean));
+    const kept = checkedFileTargets.value.filter((key) => validKeys.has(key));
+    if (!kept.length && !(oldFiles || []).length && (newFiles || []).length) {
+      checkedFileTargets.value = getDefaultCheckedTargets(newFiles);
+      return;
+    }
+    checkedFileTargets.value = kept;
   }
 );
 
@@ -170,42 +219,59 @@ function onKeywordInput(val) {
 
 // 是否可发送
 const canSend = computed(
-  () => !!checkedFileTarget.value && selectedOperList.value.length > 0
+  () => checkedFileTargets.value.length > 0 && selectedOperList.value.length > 0
 );
 
 // 文件类型徽标
 function fileBadgeText(file) {
   const name = (file?.fileName || '').toLowerCase();
   if (name.endsWith('.pdf')) return 'PDF';
+  if (name.endsWith('.xlsx') || name.endsWith('.xls')) return 'Excel';
   if (name.endsWith('.md')) return 'MD';
   if (name.endsWith('.png') || name.endsWith('.jpg') || name.endsWith('.jpeg')) return '图片';
-  if (name.endsWith('.json') || name.endsWith('.csv') || name.endsWith('.xlsx')) return '数据';
+  if (name.endsWith('.json') || name.endsWith('.csv')) return '数据';
   return '文本';
 }
 function fileBadgeClass(file) {
   const name = (file?.fileName || '').toLowerCase();
   if (name.endsWith('.pdf')) return 'is-pdf';
+  if (name.endsWith('.xlsx') || name.endsWith('.xls')) return 'is-excel';
   if (name.endsWith('.md')) return 'is-md';
   if (name.endsWith('.png') || name.endsWith('.jpg') || name.endsWith('.jpeg')) return 'is-img';
-  if (name.endsWith('.json') || name.endsWith('.csv') || name.endsWith('.xlsx')) return 'is-data';
+  if (name.endsWith('.json') || name.endsWith('.csv')) return 'is-data';
   return 'is-txt';
 }
 
-// 手动触发 radio 切换（点击整行）
-function toggleFileCheck(target) {
-  checkedFileTarget.value = checkedFileTarget.value === target ? '' : target;
+// 切换文件多选状态（点击整行）
+function toggleFileCheck(file) {
+  const key = getFileKey(file);
+  if (!key) return;
+  const idx = checkedFileTargets.value.indexOf(key);
+  if (idx >= 0) {
+    checkedFileTargets.value.splice(idx, 1);
+  } else {
+    checkedFileTargets.value.push(key);
+  }
 }
 
-// 发送邮件：单选文件发送一封
+// 发送邮件：支持多选文件同封发送
 async function handleSend() {
   if (!canSend.value) return;
-  const selectedFile = props.files.find((f) => f.target === checkedFileTarget.value);
-  const fileName = selectedFile?.fileName || '';
+  const selectedKeySet = new Set(checkedFileTargets.value);
+  const selectedFiles = (props.files || []).filter((f) => selectedKeySet.has(getFileKey(f)));
+  if (!selectedFiles.length) return;
+  const firstFile = selectedFiles[0];
   const receiverOperList = selectedOperList.value.map((o) => o.operNo);
   const ok = await sendMail({
     conversationId: props.conversationId,
-    sessionId: selectedFile?.sessionId || props.sessionId,
-    fileName,
+    sessionId: firstFile?.sessionId || props.sessionId,
+    fileName: firstFile?.fileName || '',
+    fileNames: selectedFiles.map((f) => f.fileName).filter(Boolean),
+    files: selectedFiles.map((f) => ({
+      target: f.target || '',
+      sessionId: f.sessionId || props.sessionId || '',
+      fileName: f.fileName || '',
+    })),
     receiverOperList,
   });
   if (!ok) return;
@@ -289,16 +355,21 @@ async function handleSend() {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 14px 0;
+  padding: 14px 12px;
+  border-radius: 10px;
   border-bottom: 1px solid #f2f5fa;
 
   &:last-child {
     border-bottom: none;
   }
 
-  :deep(.van-radio__icon) {
-    font-size: 29px;
+  &.is-selected {
+    background: #f0f7ff;
+  }
+
+  .file-check-icon {
     flex-shrink: 0;
+    font-size: 28px;
   }
 
   .file-badge {
@@ -313,6 +384,10 @@ async function handleSend() {
     &.is-pdf {
       background: #ffecec;
       color: #cf2a2a;
+    }
+    &.is-excel {
+      background: #e8f7ee;
+      color: #1a8a4b;
     }
     &.is-md {
       background: #e8f3ff;
@@ -330,13 +405,6 @@ async function handleSend() {
       background: #f2f4f7;
       color: #5a6d85;
     }
-  }
-
-  :deep(.van-radio__label) {
-    flex: 1;
-    display: flex;
-    align-items: center;
-    min-width: 0;
   }
 
   .file-check-name {
