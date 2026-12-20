@@ -5,6 +5,7 @@ import cn.hutool.core.util.StrUtil;
 import com.hzbank.risk.newsagent.common.platform.constant.ChatLimits;
 import com.hzbank.risk.newsagent.common.platform.constant.ErrorMessages;
 import com.hzbank.risk.newsagent.common.platform.constant.MessageRoles;
+import com.hzbank.risk.newsagent.common.platform.constant.IntakeMessages;
 import com.hzbank.risk.newsagent.common.platform.constant.RecordStatus;
 import com.hzbank.risk.newsagent.common.platform.exception.ApiRequestException;
 import com.hzbank.risk.newsagent.common.platform.exception.ResourceNotFoundException;
@@ -13,6 +14,7 @@ import com.hzbank.risk.newsagent.constant.DateTimeConstant;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.ChatMessageRequest;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.ChatMessageView;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.ConversationView;
+import com.hzbank.risk.newsagent.dto.platform.ChatDtos.TurnInput;
 import com.hzbank.risk.newsagent.dto.platform.RuntimeRequests.SessionCreateRequest;
 import com.hzbank.risk.newsagent.dto.platform.SessionViews.AgentSessionView;
 // [LEGACY-GENERAL-CHAT] 历史普通流式 LLM 对话依赖，当前统一走智能体链路，暂注释保留
@@ -108,6 +110,7 @@ public class ChatService {
 
     /** 工作流清单校验器：探测总控 SKILL 是否声明了 workflow。 */
     private final WorkflowManifestValidator workflowValidator;
+    private final WorkflowIntakeGateService intakeGate;
 
     /**
      * 会话执行协调器：reserveMessageTurn 创建智能体任务后绑定 sessionId ↔ conversationId，
@@ -136,7 +139,8 @@ public class ChatService {
             TitleGenerateService titleGenerateService,
             SupervisorTaskRepository supervisorTaskRepository,
             RuntimeConfigurationRepository configurationRepository,
-            WorkflowManifestValidator workflowValidator) {
+            WorkflowManifestValidator workflowValidator,
+            WorkflowIntakeGateService intakeGate) {
         this.repository = repository;
         this.sessions = sessions;
         this.runtime = runtime;
@@ -149,6 +153,7 @@ public class ChatService {
         this.supervisorTaskRepository = supervisorTaskRepository;
         this.configurationRepository = configurationRepository;
         this.workflowValidator = workflowValidator;
+        this.intakeGate = intakeGate;
     }
 
     /** 创建新的对话会话。 */
@@ -349,6 +354,66 @@ public class ChatService {
                 });
     }
 
+    /** 已授权请求的重放信息。首次输入和处理结果分开保存。 */
+    public record Incoming(boolean replay, boolean retry, String target, String recognized, String preparationId) {}
+
+    /** 在读取附件、访问历史上下文或调用外部服务之前鉴权、核对原始请求并预占处理权。 */
+    public Incoming inspectIncoming(String id, ChatMessageRequest request, String operNo, boolean external) {
+        if (operNo == null || operNo.isBlank()) {
+            throw new ApiRequestException(HttpStatus.NOT_FOUND, ErrorMessages.CHAT_CONVERSATION_NOT_FOUND);
+        }
+        repository.findUser(id, operNo);
+        return transactions.execute(status -> {
+            ChatConversation conversation = repository.findInternal(id, true);
+            repository.expire(conversation);
+            conversation = repository.findInternal(id, true);
+            List<Message> history = repository.listChatMsgByConversationId(id);
+            String key = request.requestId();
+            Message previous = history.stream().filter(m -> MessageRoles.USER.equals(m.role())
+                    && key.equals(m.requestId())).findFirst().orElse(null);
+            if (previous != null) {
+                String path = jngAigcImageParseLogRepository
+                        .findFilePathsByConversationAndRequestIds(id, List.of(key)).get(key);
+                String supplied = request.filePath() == null || request.filePath().isBlank()
+                        ? null : request.filePath();
+                if (!previous.content().equals(request.content())
+                        || !Objects.equals(previous.agentId(), request.agentId())
+                        || !Objects.equals(path, supplied)
+                        || (request.modelName() != null && !request.modelName().isBlank()
+                                && !request.modelName().strip().equals(previous.modelName()))) {
+                    throw new ApiRequestException(HttpStatus.CONFLICT, IntakeMessages.REQUEST_CONFLICT);
+                }
+                if (!RecordStatus.FAILED.equals(previous.status())) {
+                    return new Incoming(true, false, null, null, null);
+                }
+                if (history.stream().anyMatch(m -> m.sequenceNo() > previous.sequenceNo()
+                        && !key.equals(m.requestId()))) {
+                    throw new ApiRequestException(HttpStatus.CONFLICT, "该消息之后已有新消息，请作为新消息发送。");
+                }
+                // 失败重试沿用助手消息上首次实际目标和已保存的识别结果，不重新路由或上传。
+                String target = history.stream().filter(m -> MessageRoles.ASSISTANT.equals(m.role())
+                        && key.equals(m.requestId())).findFirst().map(Message::agentId).orElse(request.agentId());
+                String text = path == null ? null
+                        : jngAigcImageParseLogRepository.requireRecognizedText(id, key, path);
+                return new Incoming(false, true, target, text, null);
+            }
+            repository.requireIdle(conversation);
+            selectModel(request.modelName() == null ? conversation.modelName() : request.modelName());
+            String preparationId = external ? UUID.randomUUID().toString() : null;
+            if (preparationId != null) {
+                repository.claimPreparation(id, preparationId);
+            }
+            return new Incoming(false, false, request.agentId(), null, preparationId);
+        });
+    }
+
+    /** 释放没有进入正式消息事务的外调预占。 */
+    public void abandonPreparation(String id, Incoming incoming) {
+        if (incoming.preparationId() != null) {
+            transactions.executeWithoutResult(status -> repository.releasePreparation(id, incoming.preparationId()));
+        }
+    }
+
     /** 同步发送对话消息并触发智能体任务。 */
     public ConversationView sendMessage(String id, ChatMessageRequest request) {
         return sendMessage(id, request, null);
@@ -371,79 +436,26 @@ public class ChatService {
     /** 预占本轮对话消息（带 aigcLogId，供智能体会话创建后回填图片解析留痕）。 */
     public PreparedTurn prepareMessageTurn(
             String id, ChatMessageRequest request, String operNo, String nodeNo, Long aigcLogId) {
-        getConversationDetail(id, null); // Reconcile completed task reports before taking the history snapshot.
+        return prepareMessageTurn(id, new TurnInput(request, request.agentId(), null, aigcLogId, null),
+                operNo, nodeNo);
+    }
+
+    /** 按原文和已识别附件准入。目标只取本轮经路由解析的结果。 */
+    public PreparedTurn prepareMessageTurn(String id, TurnInput input, String operNo, String nodeNo) {
+        ChatMessageRequest request = input.original();
+        // 先校验归属并刷新任务回执。模型判定在事务外完成，不占用会话行锁。
+        ConversationView current = getConversationDetail(id, operNo);
+        boolean replay = current.messages().stream().anyMatch(message ->
+                MessageRoles.USER.equals(message.role()) && request.requestId().equals(message.requestId())
+                        && RecordStatus.SUCCEEDED.equals(message.status()));
+        var decision = replay ? null : intakeGate.evaluate(
+                input.targetAgentId(), request.content(), input.ocrText() != null, id);
         return new PreparedTurn(
                 id,
                 request,
-                transactions.execute(status -> reserveMessageTurn(id, request, operNo, nodeNo, aigcLogId)),
-                aigcLogId);
-    }
-
-    /**
-     * 入口前置准入门禁拦截且未启用主智能体兜底时，直接落库用户消息与礼貌引导回复
-     * （{@code task_session_id = null}，绝不创建智能体会话、不拉起沙箱）。
-     */
-    public ConversationView recordDirectReply(
-            String id,
-            ChatMessageRequest request,
-            String replyContent,
-            String operNo,
-            Long aigcLogId) {
-        transactions.executeWithoutResult(
-                status -> {
-                    ChatConversation conversation = repository.findInternal(id, true);
-                    repository.expire(conversation);
-                    conversation = repository.findInternal(id, true);
-                    List<Message> history = repository.listChatMsgByConversationId(id);
-                    Message previous =
-                            history.stream()
-                                    .filter(
-                                            item ->
-                                                    MessageRoles.USER.equals(item.role())
-                                                            && request.requestId()
-                                                                    .equals(item.requestId()))
-                                    .findFirst()
-                                    .orElse(null);
-                    String fallbackModel =
-                            previous == null ? conversation.modelName() : previous.modelName();
-                    String selected =
-                            selectModel(
-                                    request.modelName() == null
-                                            ? fallbackModel
-                                            : request.modelName());
-                    if (previous != null) {
-                        if (!previous.content().equals(request.content())
-                                || !Objects.equals(previous.agentId(), request.agentId())
-                                || !previous.modelName().equals(selected)) {
-                            throw new ApiRequestException(
-                                    HttpStatus.CONFLICT, "同一请求 ID 不能用于不同消息。");
-                        }
-                        if (!RecordStatus.FAILED.equals(previous.status())) {
-                            return;
-                        }
-                        if (history.stream()
-                                .anyMatch(
-                                        item ->
-                                                item.sequenceNo() > previous.sequenceNo()
-                                                        && !request.requestId()
-                                                                .equals(item.requestId()))) {
-                            throw new ApiRequestException(
-                                    HttpStatus.CONFLICT, "该消息之后已有新消息，请作为新消息发送。");
-                        }
-                    }
-                    repository.requireIdle(conversation);
-                    String title = resolveConversationTitle(id, conversation, request.content());
-                    repository.begin(id, request, selected, previous != null, title);
-                    repository.finish(
-                            id,
-                            request,
-                            selected,
-                            replyContent,
-                            conversation.summary(),
-                            conversation.summaryThrough(),
-                            null);
-                });
-        return getConversationDetail(id, operNo);
+                transactions.execute(status -> reserveMessageTurn(
+                        id, input, operNo, nodeNo, decision)),
+                input.imageLogId());
     }
 
     /** 读取本轮消息预占后的初始会话视图（用于 SSE accepted 事件）。 */
@@ -661,13 +673,10 @@ public class ChatService {
 
     /** 事务内预占对话轮次、生成首条标题并派发智能体会话任务。 */
     private Reservation reserveMessageTurn(
-            String id, ChatMessageRequest request, String operNo, String nodeNo, Long aigcLogId) {
-        boolean hasAgentId = request.agentId() != null && !request.agentId().isBlank();
-        if (!hasAgentId) {
-            throw new ApiRequestException(
-                    HttpStatus.BAD_REQUEST, "当前对话已统一由智能体处理，请配置默认平台智能体或指定 agentId。");
-        }
-
+            String id, TurnInput turn, String operNo, String nodeNo,
+            WorkflowIntakeGateService.IntakeDecision decision) {
+        ChatMessageRequest request = turn.original();
+        Long aigcLogId = turn.imageLogId();
         final String originalRequestId = request.requestId();
 
         ChatConversation conversation = repository.findInternal(id, true);
@@ -704,59 +713,69 @@ public class ChatService {
                 throw new ApiRequestException(HttpStatus.CONFLICT, "该消息之后已有新消息，请作为新消息发送。");
             }
         }
-        repository.requireIdle(conversation);
+        // 成功请求的重放只能在上方复用历史，不能意外落入任务创建分支。
+        if (decision == null) {
+            throw new ApiRequestException(HttpStatus.CONFLICT, "该生成请求已过期，请刷新对话。");
+        }
+        if (decision.accepted() && (turn.targetAgentId() == null || turn.targetAgentId().isBlank())) {
+            throw new ApiRequestException(
+                    HttpStatus.BAD_REQUEST, "当前对话已统一由智能体处理，请配置默认平台智能体或指定 agentId。");
+        }
+        repository.requirePreparation(conversation, turn.preparationId());
 
         String title = resolveConversationTitle(id, conversation, request.content());
 
         repository.begin(id, request, selected, previous != null, title);
-        if (hasAgentId) {
-            boolean controlledWorkflow = isControlledWorkflowAgent(request.agentId());
-            String input;
-            if (controlledWorkflow) {
-                input = request.content();
-                LOGGER.info(
-                        "[对话上下文隔离] 受控工作流智能体直连启动独立任务 convId={} agentId={} inputLen={}",
-                        id,
-                        request.agentId(),
-                        input == null ? 0 : input.length());
-            } else {
-                input =
-                        taskInput(
-                                conversation,
-                                history,
-                                request.agentId(),
-                                originalRequestId,
-                                request.content());
-            }
-            // rawInputText 传用户原话，用于派生 session.title；input（受控模式为原话，自由模式含收紧后的同智能体历史）作为任务输入
-            AgentSessionView task =
-                    runtime.createSession(
-                            new SessionCreateRequest(
-                                    request.agentId(), input, selected, request.content(), id),
-                            operNo,
-                            nodeNo);
-            if (executionCoordinator != null) {
-                executionCoordinator.bindConversation(task.id(), id);
-            }
-
-            // controller 层已完成图片识别并传入 aigcLogId，此处回填 aigc_log 的 agent_session_id / file_path
-            if (aigcLogId != null) {
-                jngAigcImageParseLogRepository.updateAgentSessionAndFilePath(
-                        aigcLogId, task.id(), request.filePath(), request.requestId());
-            }
-
-            repository.finish(
-                    id,
-                    request,
-                    selected,
-                    taskResult(task),
-                    conversation.summary(),
-                    conversation.summaryThrough(),
-                    task.id());
+        if (!decision.accepted()) {
+            // 拦截和执行共用上面的幂等、冲突及重试检查。直答不回流主控，也不绑定任务。
+            repository.finish(id, turn.routed(), selected, decision.directReply(),
+                    conversation.summary(), conversation.summaryThrough(), null);
             return new Reservation(conversation, selected, List.of(), true);
         }
-        // 普通对话
-        return new Reservation(repository.findInternal(id, false), selected, history, false);
+        boolean controlledWorkflow = isControlledWorkflowAgent(turn.targetAgentId());
+        String input;
+        if (controlledWorkflow) {
+            input = turn.executionText();
+            LOGGER.info(
+                    "[对话上下文隔离] 受控工作流智能体直连启动独立任务 convId={} agentId={} inputLen={}",
+                    id,
+                    turn.targetAgentId(),
+                    input == null ? 0 : input.length());
+        } else {
+            input =
+                    taskInput(
+                            conversation,
+                            history,
+                            turn.targetAgentId(),
+                            originalRequestId,
+                            turn.executionText());
+        }
+        // rawInputText 固定为用户原话。input 可附加识别结果，仅自由模式可包含同目标的成功历史。
+        AgentSessionView task =
+                runtime.createSession(
+                        new SessionCreateRequest(
+                                turn.targetAgentId(), input, selected, request.content(), id),
+                        operNo,
+                        nodeNo);
+        if (executionCoordinator != null) {
+            executionCoordinator.bindConversation(task.id(), id);
+        }
+
+        // controller 层已完成图片识别并传入 aigcLogId，此处回填 aigc_log 的 agent_session_id / file_path
+        if (aigcLogId != null) {
+            jngAigcImageParseLogRepository.updateAgentSessionAndFilePath(
+                    aigcLogId, task.id(), request.filePath(), request.requestId());
+        }
+
+        repository.finish(
+                id,
+                turn.routed(),
+                selected,
+                taskResult(task),
+                conversation.summary(),
+                conversation.summaryThrough(),
+                task.id());
+        return new Reservation(conversation, selected, List.of(), true);
     }
 
     /**
@@ -764,17 +783,6 @@ public class ChatService {
      */
     public MultipartFile loadLocalFile(String filePath) {
         return ByteArrayMultipartFile.loadFromPath(filePath);
-    }
-
-    /** record 不可变，构造新实例替换 content，其余字段原样保留。 */
-    private static ChatMessageRequest withContent(ChatMessageRequest r, String newContent) {
-        return new ChatMessageRequest(
-                r.requestId(),
-                newContent,
-                r.agentId(),
-                r.modelName(),
-                r.webSearchEnabled(),
-                r.filePath());
     }
 
     /** record 不可变，构造新实例替换 title，其余字段原样保留。 */
@@ -910,10 +918,17 @@ public class ChatService {
         }
 
         Map<String, List<JngChatMessageTaskEntity>> finalMsgTaskLinks = msgTaskLinks;
+        // 自动路由时用户消息未显式选定智能体，按配对助手消息的实际路由恢复同目标上下文。
+        Set<String> routedRequests = history.stream()
+                .filter(m -> MessageRoles.ASSISTANT.equals(m.role()) && targetAgentId.equals(m.agentId()))
+                .filter(m -> RecordStatus.SUCCEEDED.equals(m.status()))
+                .map(Message::requestId).filter(Objects::nonNull).collect(Collectors.toSet());
         List<Message> relevant =
                 history.stream()
                         .filter(item -> RecordStatus.SUCCEEDED.equals(item.status()))
-                        .filter(item -> targetAgentId.equals(item.agentId()))
+                        .filter(item -> targetAgentId.equals(item.agentId())
+                                || (MessageRoles.USER.equals(item.role()) && item.agentId() == null
+                                        && routedRequests.contains(item.requestId())))
                         .filter(
                                 item ->
                                         currentRequestId == null

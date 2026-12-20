@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -40,7 +41,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hzbank.risk.newsagent.config.AgentProperties;
 import com.hzbank.risk.newsagent.config.OperBaseInfo;
 import com.hzbank.risk.newsagent.config.platform.SupervisorProperties;
+import com.hzbank.risk.newsagent.common.platform.constant.IntakeMessages;
+import com.hzbank.risk.newsagent.common.platform.exception.ApiRequestException;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.ChatMessageRequest;
+import com.hzbank.risk.newsagent.dto.platform.ChatDtos.TurnInput;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.ChatMessageView;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.ConversationTaskBoardView;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.ConversationView;
@@ -62,7 +66,6 @@ import com.hzbank.risk.newsagent.service.platform.ConversationContextFactory;
 import com.hzbank.risk.newsagent.service.platform.IntentRecognitionService;
 import com.hzbank.risk.newsagent.service.platform.SupervisorChatService;
 import com.hzbank.risk.newsagent.service.platform.SupervisorWorkspaceService;
-import com.hzbank.risk.newsagent.service.platform.WorkflowIntakeGateService;
 import com.hzbank.risk.newsagent.util.LlmSessionContext;
 import com.hzbank.risk.newsagent.util.ResultObject;
 
@@ -123,8 +126,6 @@ public class ChatController {
     private final SupervisorWorkspaceService supervisorWorkspaceService;
 
     private final JngChatConversationMapper chatConversationMapper;
-
-    private final WorkflowIntakeGateService workflowIntakeGateService;
 
     @Autowired
     @Qualifier("chatRuntimeExecutor")
@@ -195,74 +196,72 @@ public class ChatController {
     @PostMapping("/{id}/messages")
     public ConversationView sendMessage(
             @PathVariable String id, @Valid @RequestBody ChatMessageRequest request) {
-        long start = System.nanoTime();
         String operNo = operBaseInfo.getOperNo();
         String nodeNo = operBaseInfo.getNodeNo();
-        // 在 web 请求线程上提前提取 token，避免异步线程访问 @RequestScope OperBaseInfo bean
-        final String currentToken = operBaseInfo.getToken();
+        String token = operBaseInfo.getToken();
+        ChatService.Incoming incoming = inspect(id, request, operNo);
+        try {
+            return processMessage(id, request, incoming, operNo, nodeNo, token, null);
+        } catch (RuntimeException failure) {
+            chatService.abandonPreparation(id, incoming);
+            throw failure;
+        }
+    }
 
-        log.info("[对话受理] 收到同步请求 operNo={} nodeNo={} modelName={} contentLen={} hasAttachment={}",
-                operNo, nodeNo, LogSupport.summary(request.modelName()),
-                request.content() == null ? 0 : request.content().length(),
-                request.filePath() != null && !request.filePath().isBlank());
+    /** 两个入口都必须先校验归属和重放身份，只有首次外调需要短事务预占。 */
+    private ChatService.Incoming inspect(String id, ChatMessageRequest request, String operNo) {
+        boolean external = (request.filePath() != null && !request.filePath().isBlank())
+                || (!hasExplicitAgentId(request) && !shouldRouteToSupervisor(request));
+        return chatService.inspectIncoming(id, request, operNo, external);
+    }
+
+    /** 同步与 SSE 共用同一条受理链路。SSE 经 chatRuntimeExecutor 异步调用。 */
+    private ConversationView processMessage(String id, ChatMessageRequest request, ChatService.Incoming incoming,
+            String operNo, String nodeNo, String token, BiConsumer<String, Object> events) {
         try (RuntimeConfigurationRepository.OrchestratorProfileScope ignored =
                 RuntimeConfigurationRepository.openOrchestratorProfileScope()) {
-            ImagePreprocessOutcome imageOutcome = preprocessImageAttachment(id, request, operNo, nodeNo);
-            ChatMessageRequest effectiveReq = imageOutcome.request();
-            if (shouldRouteToSupervisor(effectiveReq)) {
-                log.info("同步消息路由至主智能体(Super-Agent), conversationId={}, requestId={}, aigcLogId={}",
-                        id, effectiveReq.requestId(), imageOutcome.aigcLogId());
-                return supervisorChatService.handleSync(
-                        id, effectiveReq, operNo, nodeNo, currentToken, imageOutcome.aigcLogId());
+            if (incoming.replay()) {
+                return existingConversation(id, operNo, events);
             }
-            WorkflowIntakeGateService.IntakeDecision intakeDecision =
-                    evaluateExplicitAgentIntake(id, effectiveReq);
-            if (intakeDecision != null && !intakeDecision.accepted()) {
-                if (supervisorProperties != null && supervisorProperties.isEnabled()) {
-                    log.info(
-                            "[前置准入门禁] 拦截无关/寒暄输入，降级转交主智能体 targetAgent={} reason={} costMs={}",
-                            LogSupport.summary(intakeDecision.targetAgentName()),
-                            LogSupport.summary(intakeDecision.reason()),
-                            intakeDecision.costMs());
-                    return supervisorChatService.handleSync(
-                            id,
-                            withoutAgentId(effectiveReq),
-                            operNo,
-                            nodeNo,
-                            currentToken,
-                            imageOutcome.aigcLogId());
+            RecognizeResult image = incoming.retry()
+                    ? new RecognizeResult(incoming.recognized(), null)
+                    : preprocessImageAttachment(id, request, operNo, nodeNo);
+            TurnInput input = new TurnInput(request, incoming.target(), image.getResult(),
+                    image.getLogId(), incoming.preparationId());
+            boolean supervisor = incoming.retry() ? incoming.target() == null : shouldRouteToSupervisor(request);
+            if (supervisor) {
+                var turn = supervisorChatService.prepareSupervisorTurn(id, input, operNo, nodeNo, token);
+                if (events != null) {
+                    events.accept("accepted", filterSessionEvents(
+                            supervisorChatService.loadInitialConversation(turn), SLIM_EVENT_TYPES));
                 }
-                log.info(
-                        "[前置准入门禁] 拦截无关/寒暄输入，直接返回礼貌引导 targetAgent={} reason={} costMs={}",
-                        LogSupport.summary(intakeDecision.targetAgentName()),
-                        LogSupport.summary(intakeDecision.reason()),
-                        intakeDecision.costMs());
-                return chatService.recordDirectReply(
-                        id,
-                        effectiveReq,
-                        workflowIntakeGateService.buildGuidanceMessage(
-                                intakeDecision.targetAgentName()),
-                        operNo,
-                        imageOutcome.aigcLogId());
+                return supervisorChatService.executeSupervisorTurn(turn, events);
             }
-            log.info("同步消息走直连/意图路由分支, conversationId={}, requestId={}, agentId={}",
-                    id, effectiveReq.requestId(), effectiveReq.agentId());
-            RoutingOutcome routingOutcome =
-                    resolveTargetAgentRequest(id, effectiveReq, operNo, nodeNo, true);
-            if (routingOutcome.followupShortCircuit()) {
-                log.info("同步消息命中跟进查询短路, 直接返回会话视图, conversationId={}, requestId={}",
-                        id, effectiveReq.requestId());
-                return chatService.getConversationDetail(id, operNo);
+            if (!incoming.retry() && !hasExplicitAgentId(request)) {
+                RoutingOutcome routing = resolveTargetAgentRequest(id, input, operNo, nodeNo);
+                if (routing.followupShortCircuit()) {
+                    chatService.abandonPreparation(id, incoming);
+                    return existingConversation(id, operNo, events);
+                }
+                input = new TurnInput(request, routing.target(), image.getResult(),
+                        image.getLogId(), incoming.preparationId());
             }
-            log.info("同步消息进入普通 LLM 对话处理, conversationId={}, requestId={}, agentId={}",
-                    id, routingOutcome.request().requestId(), routingOutcome.request().agentId());
-            return chatService.sendMessage(id, routingOutcome.request(), imageOutcome.aigcLogId());
-        } catch (RuntimeException failure) {
-            log.error("[对话受理] 同步请求异常 costMs={}", LogSupport.costMs(start), failure);
-            throw failure;
-        } finally {
-            log.info("[对话受理] 同步请求结束 costMs={}", LogSupport.costMs(start));
+            var turn = chatService.prepareMessageTurn(id, input, operNo, nodeNo);
+            if (events != null) {
+                events.accept("accepted", filterSessionEvents(chatService.loadInitialConversation(turn),
+                        SLIM_EVENT_TYPES));
+            }
+            return chatService.completeMessageTurn(turn, null);
         }
+    }
+
+    /** 重放或只查任务进度时返回当前视图，不重复写消息、做识别或派发。 */
+    private ConversationView existingConversation(String id, String operNo, BiConsumer<String, Object> events) {
+        ConversationView existing = chatService.getConversationDetail(id, operNo);
+        if (events != null) {
+            events.accept("accepted", filterSessionEvents(existing, SLIM_EVENT_TYPES));
+        }
+        return existing;
     }
 
     /** 统一停止当前会话中活跃的主智能体流式生成或子智能体任务。 */
@@ -421,35 +420,9 @@ public class ChatController {
         return request != null && request.agentId() != null && !request.agentId().isBlank();
     }
 
-    /** 判断请求是否携带图片或文件附件。 */
-    private static boolean hasAttachments(ChatMessageRequest request) {
-        return request != null && request.filePath() != null && !request.filePath().isBlank();
-    }
-
-    /** 复制请求并移除 agentId，供入口前置门禁拦截后自动降级转交主智能体处理。 */
-    private static ChatMessageRequest withoutAgentId(ChatMessageRequest request) {
-        return new ChatMessageRequest(
-                request.requestId(),
-                request.content(),
-                null,
-                request.modelName(),
-                request.webSearchEnabled(),
-                request.filePath());
-    }
-
-    /** 对带显式 @agentId 的请求执行受控工作流入口前置轻量准入判定。 */
-    private WorkflowIntakeGateService.IntakeDecision evaluateExplicitAgentIntake(
-            String conversationId, ChatMessageRequest request) {
-        if (workflowIntakeGateService == null || !hasExplicitAgentId(request)) {
-            return null;
-        }
-        return workflowIntakeGateService.evaluate(
-                request.agentId(), request.content(), hasAttachments(request), conversationId);
-    }
-
     /**
      * 【异步调用 | Servlet AsyncContext + 线程池: chatRuntimeExecutor】
-     * 流式 SSE 发送对话消息：主线程捕获操作员上下文与图片识别结果后，交由 {@code chatRuntimeExecutor}
+     * 流式 SSE 发送对话消息：主线程捕获操作员上下文并校验原始请求后，交由 {@code chatRuntimeExecutor}
      * 异步执行意图路由、消息预占与 SSE 事件推送（accepted / complete / error）。
      */
     @PostMapping(value = "/{id}/messages/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -460,6 +433,23 @@ public class ChatController {
             @Valid @RequestBody ChatMessageRequest requestDto) {
         long start = System.nanoTime();
         var requestContext = MdcUtils.getCopyOfContextMap();
+        String operNo = operBaseInfo.getOperNo();
+        String nodeNo = operBaseInfo.getNodeNo();
+        String token = operBaseInfo.getToken();
+        ChatService.Incoming incoming = inspect(id, requestDto, operNo);
+        try {
+            startMessageStream(request, response, id, requestDto, incoming,
+                    operNo, nodeNo, token, requestContext, start);
+        } catch (RuntimeException failure) {
+            chatService.abandonPreparation(id, incoming);
+            throw failure;
+        }
+    }
+
+    /** Servlet 异步任务经 chatRuntimeExecutor 受理并输出 SSE，所有出口只关闭一次。 */
+    private void startMessageStream(HttpServletRequest request, ServletResponse response, String id,
+            ChatMessageRequest requestDto, ChatService.Incoming incoming, String operNo, String nodeNo,
+            String token, Map<String, String> requestContext, long start) {
         AsyncContext asyncContext = request.startAsync();
         // 显式放宽 SSE 异步超时至 10 分钟（Tomcat 默认仅 30 秒，会导致思考模型与多轮工具调用超时断连）
         asyncContext.setTimeout(600_000L);
@@ -496,240 +486,51 @@ public class ChatController {
                     @Override
                     public void onStartAsync(AsyncEvent event) {}
                 });
-        String operNo = operBaseInfo.getOperNo();
-        String nodeNo = operBaseInfo.getNodeNo();
-        // 在 web 请求线程上提前提取 token，避免异步线程访问 @RequestScope OperBaseInfo bean
-        final String currentToken = operBaseInfo.getToken();
-
-        log.info("[对话受理] 收到流式请求 operNo={} nodeNo={} modelName={} contentLen={} hasAttachment={}",
-                operNo, nodeNo, LogSupport.summary(requestDto.modelName()),
-                requestDto.content() == null ? 0 : requestDto.content().length(),
-                requestDto.filePath() != null && !requestDto.filePath().isBlank());
-        ImagePreprocessOutcome imageOutcome = preprocessImageAttachment(id, requestDto, operNo, nodeNo);
-        final ChatMessageRequest baseRequestDto = imageOutcome.request();
-        final Long finalAigcLogId = imageOutcome.aigcLogId();
-
-        chatRuntimeExecutor.execute(
-                () -> {
-                    try (RuntimeConfigurationRepository.OrchestratorProfileScope ignored =
-                            RuntimeConfigurationRepository.openOrchestratorProfileScope()) {
-                        response.setContentType(MediaType.TEXT_EVENT_STREAM_VALUE);
-                        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
-                        PrintWriter writer = response.getWriter();
-
-                        if (shouldRouteToSupervisor(baseRequestDto)) {
-                            log.info("流式消息路由至主智能体(Super-Agent), conversationId={}, requestId={}, aigcLogId={}",
-                                    id, baseRequestDto.requestId(), finalAigcLogId);
-                            streamWithSupervisor(
-                                    writer,
-                                    connected,
-                                    asyncContext,
-                                    asyncCompleted,
-                                    start,
-                                    id,
-                                    baseRequestDto,
-                                    operNo,
-                                    nodeNo,
-                                    currentToken,
-                                    finalAigcLogId);
-                            return;
-                        }
-
-                        WorkflowIntakeGateService.IntakeDecision intakeDecision =
-                                evaluateExplicitAgentIntake(id, baseRequestDto);
-                        if (intakeDecision != null && !intakeDecision.accepted()) {
-                            if (supervisorProperties != null && supervisorProperties.isEnabled()) {
-                                log.info(
-                                        "[前置准入门禁] 拦截无关/寒暄输入，降级转交主智能体 targetAgent={} reason={} costMs={}",
-                                        LogSupport.summary(intakeDecision.targetAgentName()),
-                                        LogSupport.summary(intakeDecision.reason()),
-                                        intakeDecision.costMs());
-                                streamWithSupervisor(
-                                        writer,
-                                        connected,
-                                        asyncContext,
-                                        asyncCompleted,
-                                        start,
-                                        id,
-                                        withoutAgentId(baseRequestDto),
-                                        operNo,
-                                        nodeNo,
-                                        currentToken,
-                                        finalAigcLogId);
-                                return;
-                            }
-                            log.info(
-                                    "[前置准入门禁] 拦截无关/寒暄输入，直接返回礼貌引导 targetAgent={} reason={} costMs={}",
-                                    LogSupport.summary(intakeDecision.targetAgentName()),
-                                    LogSupport.summary(intakeDecision.reason()),
-                                    intakeDecision.costMs());
-                            ConversationView guidanceView =
-                                    filterSessionEvents(
-                                            chatService.recordDirectReply(
-                                                    id,
-                                                    baseRequestDto,
-                                                    workflowIntakeGateService.buildGuidanceMessage(
-                                                            intakeDecision.targetAgentName()),
-                                                    operNo,
-                                                    finalAigcLogId),
-                                            SLIM_EVENT_TYPES);
-                            emitSseEvent(writer, connected, "accepted", guidanceView);
-                            emitSseEvent(writer, connected, "complete", guidanceView);
-                            completeAsyncContext(asyncContext, asyncCompleted);
-                            return;
-                        }
-
-                        log.info("流式消息走直连/意图路由分支, conversationId={}, requestId={}, agentId={}",
-                                id, baseRequestDto.requestId(), baseRequestDto.agentId());
-                        RoutingOutcome routingOutcome =
-                                resolveTargetAgentRequest(id, baseRequestDto, operNo, nodeNo, false);
-
-                        log.info("流式消息进入普通 LLM 对话处理, conversationId={}, requestId={}, agentId={}",
-                                id, routingOutcome.request().requestId(), routingOutcome.request().agentId());
-                        ChatService.PreparedTurn turn =
-                                chatService.prepareMessageTurn(
-                                        id, routingOutcome.request(), operNo, nodeNo, finalAigcLogId);
-                        emitSseEvent(writer, connected, "accepted", chatService.loadInitialConversation(turn));
-
-                        try {
-                            ConversationView result =
-                                    chatService.completeMessageTurn(
-                                            turn,
-                                            text ->
-                                                    emitSseEvent(
-                                                            writer,
-                                                            connected,
-                                                            "delta",
-                                                            Map.of(
-                                                                    "request_id",
-                                                                    baseRequestDto.requestId(),
-                                                                    "text",
-                                                                    text)));
-                            log.info("[对话受理] 流式对话完成 sseConnected={} costMs={}",
-                                    connected.get(), LogSupport.costMs(start));
-                            emitSseEvent(writer, connected, "complete", result);
-                        } catch (RuntimeException exception) {
-                            log.error("[对话受理] 流式对话生成异常 sseConnected={} costMs={}",
-                                    connected.get(), LogSupport.costMs(start), exception);
-                            emitSseEvent(
-                                    writer,
-                                    connected,
-                                    "error",
-                                    Map.of("message", "生成请求异常，请刷新对话查看已保存的消息。"));
-                            completeAsyncContext(asyncContext, asyncCompleted);
-                        } finally {
-                            if (!asyncCompleted.get()) {
-                                completeAsyncContext(asyncContext, asyncCompleted);
-                            }
-                        }
-                    } catch (Exception e) {
-                        completeAsyncContext(asyncContext, asyncCompleted);
-                        log.error("[对话受理] 流式输出异步处理异常 sseConnected={} costMs={}",
-                                connected.get(), LogSupport.costMs(start), e);
-                    }
-                });
-    }
-
-    /** 走主智能体流式对话并推送标准 SSE 事件（accepted / delta / complete / error）。 */
-    private void streamWithSupervisor(
-            PrintWriter writer,
-            AtomicBoolean connected,
-            AsyncContext asyncContext,
-            AtomicBoolean asyncCompleted,
-            long start,
-            String conversationId,
-            ChatMessageRequest request,
-            String operNo,
-            String nodeNo,
-            String currentToken,
-            Long aigcLogId) {
-        SupervisorChatService.PreparedSupervisorTurn turn =
-                supervisorChatService.prepareSupervisorTurn(
-                        conversationId, request, operNo, nodeNo, currentToken, aigcLogId);
-        emitSseEvent(
-                writer,
-                connected,
-                "accepted",
-                filterSessionEvents(
-                        supervisorChatService.loadInitialConversation(turn), SLIM_EVENT_TYPES));
-        try {
-            ConversationView result =
-                    supervisorChatService.executeSupervisorTurn(
-                            turn,
-                            (eventType, payload) ->
-                                    emitSseEvent(writer, connected, eventType, payload));
-            log.info(
-                    "[对话受理] 主智能体流式对话完成 sseConnected={} costMs={}",
-                    connected.get(),
-                    LogSupport.costMs(start));
-            emitSseEvent(
-                    writer,
-                    connected,
-                    "complete",
-                    filterSessionEvents(result, SLIM_EVENT_TYPES));
-        } catch (RuntimeException exception) {
-            log.error(
-                    "[对话受理] 主智能体流式对话生成异常 sseConnected={} costMs={}",
-                    connected.get(),
-                    LogSupport.costMs(start),
-                    exception);
-            emitSseEvent(
-                    writer,
-                    connected,
-                    "error",
-                    Map.of("message", "主智能体生成请求异常，请刷新对话查看已保存的消息。"));
-            completeAsyncContext(asyncContext, asyncCompleted);
-        } finally {
-            if (!asyncCompleted.get()) {
+        chatRuntimeExecutor.execute(() -> {
+            try (MdcScope ignored = MdcScope.withSnapshot(requestContext)) {
+                response.setContentType(MediaType.TEXT_EVENT_STREAM_VALUE);
+                response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+                PrintWriter writer = response.getWriter();
+                try {
+                    var result = processMessage(id, requestDto, incoming, operNo, nodeNo, token,
+                            (type, data) -> emitSseEvent(writer, connected, type, data));
+                    emitSseEvent(writer, connected, "complete", filterSessionEvents(result, SLIM_EVENT_TYPES));
+                } catch (RuntimeException failure) {
+                    chatService.abandonPreparation(id, incoming);
+                    String message = failure instanceof ApiRequestException api
+                            ? api.getMessage() : "生成请求异常，请刷新对话查看已保存的消息。";
+                    emitSseEvent(writer, connected, "error", Map.of("message", message));
+                    log.error("[对话受理] SSE 处理失败 costMs={}", LogSupport.costMs(start), failure);
+                }
+            } catch (IOException | RuntimeException failure) {
+                chatService.abandonPreparation(id, incoming);
+                log.error("[对话受理] SSE 输出失败 costMs={}", LogSupport.costMs(start), failure);
+            } finally {
                 completeAsyncContext(asyncContext, asyncCompleted);
             }
-        }
+        });
     }
 
-    /**
-     * 图片附件前置识别：filePath 非空时读取文件并调用图像识别，用识别文本替换 content 参与后续路由。
-     */
-    private ImagePreprocessOutcome preprocessImageAttachment(
-            String conversationId, ChatMessageRequest request, String operNo, String nodeNo) {
+    /** 图片必须可读、有识别内容且能回填识别日志，文件路径本身不能代表有效附件。 */
+    private RecognizeResult preprocessImageAttachment(
+            String id, ChatMessageRequest request, String operNo, String nodeNo) {
         if (request.filePath() == null || request.filePath().isBlank()) {
-            log.debug("无图片附件，跳过前置识别, conversationId={}, requestId={}",
-                    conversationId, request.requestId());
-            return new ImagePreprocessOutcome(request, null);
+            return new RecognizeResult(null, null);
         }
         try {
-            log.info("开始图片前置识别, conversationId={}, requestId={}, filePath={}",
-                    conversationId, request.requestId(), LogSupport.summary(request.filePath()));
             var file = chatService.loadLocalFile(request.filePath());
-            RecognizeResult recognized =
-                    imageParseService.recognizeWithLogId(
-                            file.getBytes(),
-                            file.getOriginalFilename(),
-                            conversationId,
-                            operNo,
-                            nodeNo);
-            ChatMessageRequest effectiveRequest = request;
-            if (recognized.getResult() != null && !recognized.getResult().isBlank()) {
-                effectiveRequest =
-                        new ChatMessageRequest(
-                                request.requestId(),
-                                recognized.getResult(),
-                                request.agentId(),
-                                request.modelName(),
-                                request.webSearchEnabled(),
-                                request.filePath());
-                log.info("图片识别成功，content 已替换为识别结果, conversationId={}, requestId={}, aigcLogId={}",
-                        conversationId, request.requestId(), recognized.getLogId());
-            } else {
-                log.warn("图片识别结果为空，保留原始 content, conversationId={}, requestId={}, aigcLogId={}",
-                        conversationId, request.requestId(), recognized.getLogId());
+            if (!file.isEmpty()) {
+                var result = imageParseService.recognizeWithLogId(
+                        file.getBytes(), file.getOriginalFilename(), id, operNo, nodeNo);
+                if (result != null && result.getResult() != null && !result.getResult().isBlank()
+                        && result.getLogId() != null) {
+                    return result;
+                }
             }
-            return new ImagePreprocessOutcome(effectiveRequest, recognized.getLogId());
-        } catch (Exception e) {
-            log.warn("图片识别失败，保留原始 content, conversationId={}, requestId={}, filePath={}, error={}",
-                    conversationId, request.requestId(), LogSupport.summary(request.filePath()),
-                    LogSupport.error(e));
-            return new ImagePreprocessOutcome(request, null);
+        } catch (IOException | RuntimeException failure) {
+            log.warn("[对话受理] 附件处理失败 conversationId={} type={}", id, failure.getClass().getSimpleName());
         }
+        throw new ApiRequestException(HttpStatus.UNPROCESSABLE_ENTITY, IntakeMessages.INVALID_ATTACHMENT);
     }
 
     /**
@@ -737,20 +538,15 @@ public class ChatController {
      * 最终按配置项 {@code agent.default-fallback-intent} 兜底到平台级智能体（不再落入普通 LLM 对话）。
      */
     private RoutingOutcome resolveTargetAgentRequest(
-            String conversationId,
-            ChatMessageRequest baseRequest,
-            String operNo,
-            String nodeNo,
-            boolean allowFollowupShortCircuit) {
-        String effectiveAgentId = baseRequest.agentId();
-        boolean hasUserSpecifiedAgent = effectiveAgentId != null && !effectiveAgentId.isBlank();
-
-        if (!hasUserSpecifiedAgent && agentProperties.isIntentRecognitionEnabled()) {
+            String conversationId, TurnInput input, String operNo, String nodeNo) {
+        ChatMessageRequest baseRequest = input.original();
+        String effectiveAgentId = null;
+        if (agentProperties.isIntentRecognitionEnabled()) {
             ConversationContext context = contextFactory.loadContext(conversationId);
             LlmSessionContext.set(conversationId);
             IntentRecognitionService.IntentResult intent;
             try {
-                intent = intentRecognitionService.recognizeIntent(baseRequest.content(), context);
+                intent = intentRecognitionService.recognizeIntent(input.executionText(), context);
             } finally {
                 LlmSessionContext.clear();
             }
@@ -764,12 +560,14 @@ public class ChatController {
                     saveIntentRecognitionLogSafely(
                             conversationId, baseRequest, context, intent, operNo, nodeNo);
 
-            if (allowFollowupShortCircuit
-                    && IntentRecognitionService.IntentType.FOLLOWUP_QUERY == intent.intent()
-                    && context.hasFollowupableTask()) {
+            // 同步与 SSE 都只允许实际的进度查询短路，防止意图误判吞掉能力咨询或执行请求。
+            if (IntentRecognitionService.IntentType.FOLLOWUP_QUERY == intent.intent()
+                    && context.hasFollowupableTask() && input.ocrText() == null
+                    && baseRequest.content().strip().matches(
+                            "(?:请问)?(?:上次|刚才|这个|当前)?(?:任务|分析|处理)?(?:进度如何|进度|怎么样了|完成了吗|到哪一步了)[?？]?")) {
                 log.info("命中跟进查询短路，直接返回会话视图, conversationId={}", conversationId);
                 updateIntentLogExecutionStatusSafely(logEntity, "success", null);
-                return new RoutingOutcome(baseRequest, true);
+                return new RoutingOutcome(null, true);
             }
 
             String routedAgentId =
@@ -789,17 +587,7 @@ public class ChatController {
             }
         }
 
-        ChatMessageRequest finalRequest =
-                Objects.equals(effectiveAgentId, baseRequest.agentId())
-                        ? baseRequest
-                        : new ChatMessageRequest(
-                                baseRequest.requestId(),
-                                baseRequest.content(),
-                                effectiveAgentId,
-                                baseRequest.modelName(),
-                                false,
-                                baseRequest.filePath());
-        return new RoutingOutcome(finalRequest, false);
+        return new RoutingOutcome(effectiveAgentId, false);
     }
 
     /** 留痕保存意图识别日志（异常降级不阻断主对话流程）。 */
@@ -1052,11 +840,8 @@ public class ChatController {
         }
     }
 
-    /** 图片预处理后的请求和对应识别日志。 */
-    private record ImagePreprocessOutcome(ChatMessageRequest request, Long aigcLogId) {}
-
     /** 路由后的请求和追问短路标记。 */
-    private record RoutingOutcome(ChatMessageRequest request, boolean followupShortCircuit) {}
+    private record RoutingOutcome(String target, boolean followupShortCircuit) {}
 
    
        

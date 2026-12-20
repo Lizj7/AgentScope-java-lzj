@@ -1,5 +1,6 @@
 package com.hzbank.risk.newsagent.runtime.supervisor;
 
+import com.hzbank.risk.newsagent.service.platform.WorkflowIntakeGateService.IntakeTurn;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.permission.PermissionContextState;
 import io.agentscope.core.permission.PermissionDecision;
@@ -17,38 +18,42 @@ public final class WorkspaceWriteFileTool extends ToolBase {
 
     private final SupervisorExecutionContext ctx;
 
-    public WorkspaceWriteFileTool(SupervisorExecutionContext ctx) {
+    private final IntakeTurn intake;
+
+    /** 绑定当前主控轮次及其准入状态。 */
+    public WorkspaceWriteFileTool(SupervisorExecutionContext ctx, IntakeTurn intake) {
         super(
                 ToolBase.builder()
                         .name("workspace_write_file")
                         .description(
-                                "Create or overwrite a document inside the supervisor's own writable directory ('supervisor/<file_path>'), such as a cross-task summary or comparison report. "
-                                        + "Sub-agent archived artifacts are strictly read-only and cannot be overwritten; write derived reports under supervisor/ instead.")
-                        .inputSchema(
-                                Map.of(
-                                        "type", "object",
-                                        "properties",
-                                                Map.of(
-                                                        "file_path",
-                                                                Map.of(
-                                                                        "type", "string",
-                                                                        "description",
-                                                                                "Relative file path under supervisor/ (e.g. '多事件风险对比总结.md')."),
-                                                        "content",
-                                                                Map.of(
-                                                                        "type", "string",
-                                                                        "description",
-                                                                                "Full UTF-8 text/Markdown content to write.")),
-                                        "required", List.of("file_path", "content")))
+                                "Create or overwrite a document inside the supervisor's own writable "
+                                        + "directory ('supervisor/<file_path>'), such as a cross-task "
+                                        + "summary or comparison report. "
+                                        + "Sub-agent archived artifacts are strictly read-only and "
+                                        + "cannot be overwritten; write derived reports under supervisor/ "
+                                        + "instead.")
+                        .inputSchema(Map.of(
+                                "type", "object",
+                                "properties", Map.of(
+                                        "file_path", Map.of("type", "string", "description",
+                                                "Relative file path under supervisor/ (e.g. '多事件风险对比总结.md')."),
+                                        "content", Map.of("type", "string", "description",
+                                                "Full UTF-8 text/Markdown content to write.")),
+                                "required", List.of("file_path", "content")))
                         .readOnly(false)
                         .concurrencySafe(false));
         this.ctx = ctx;
+        this.intake = intake;
     }
 
     /** 【响应式异步工具调用 | 返回 Mono】原子写入 supervisor/ 目录并镜像登记至归档产物表。 */
     @Override
     public Mono<ToolResultBlock> callAsync(ToolCallParam parameter) {
         try {
+            if (!intake.allowWorkspaceWrite()) {
+                return Mono.just(SupervisorToolSupport.error(
+                        parameter, getName(), ctx.objectMapper(), intake.supervisorReply()));
+            }
             Map<String, Object> input = parameter.getInput();
             String filePath = SupervisorToolSupport.str(input, "file_path");
             String content = input == null || input.get("content") == null ? "" : String.valueOf(input.get("content"));

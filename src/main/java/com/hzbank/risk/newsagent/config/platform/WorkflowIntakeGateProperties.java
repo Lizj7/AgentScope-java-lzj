@@ -6,7 +6,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
 /**
- * 受控工作流智能体入口前置轻量准入门禁配置。
+ * 子智能体入口前置轻量准入门禁配置。
  */
 @Getter
 @Setter
@@ -14,7 +14,7 @@ import org.springframework.stereotype.Component;
 @ConfigurationProperties(prefix = "platform.workflow-intake-gate")
 public class WorkflowIntakeGateProperties {
 
-    /** 是否启用受控工作流智能体入口前置准入门禁（默认开启）。 */
+    /** 是否启用子智能体入口前置准入门禁（默认开启）。 */
     private boolean enabled = true;
 
     /** 触发第二层轻量 LLM 准入判定的最大输入字符数；超过该长度（如长新闻粘贴）直接放行，零额外延迟。 */

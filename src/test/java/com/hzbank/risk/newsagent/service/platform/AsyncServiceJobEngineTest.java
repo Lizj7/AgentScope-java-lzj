@@ -366,7 +366,8 @@ public class AsyncServiceJobEngineTest {
                         (id,agent_id,title,status,input_text,binding_snapshot_json,oper_no,conversation_id,
                          created_at,started_at)
                     VALUES
-                        ('single','a','task','succeeded','go','[]','op','c','2026-01-01 09:00:00','2026-01-01 10:05:00'),
+                        ('single','a','task','succeeded','go','[]','op','c','2026-01-01 09:00:00',
+                         '2026-01-01 10:05:00'),
                         ('missing','a','task','queued','go','[]','op',NULL,'2026-01-01 09:00:00',NULL),
                         ('queued','a','task','queued','go','[]','op','c','2026-01-01 09:01:00',NULL);
                     INSERT INTO jng_chat_message
@@ -400,7 +401,7 @@ public class AsyncServiceJobEngineTest {
         var repository = spy(tasks);
         var supervisor = new SupervisorChatService(properties, new SupervisorProperties(), mock(ChatRepository.class),
                 null, null, null, null, null, subagents, repository, queries, null, null, null,
-                mock(PmgAgentMapper.class), mapper, transactions);
+                mock(PmgAgentMapper.class), mapper, transactions, null);
         var board = supervisor.getConversationTaskBoard("c", "op");
         assertEquals(expected.size(), board.tasks().size());
         var format = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");

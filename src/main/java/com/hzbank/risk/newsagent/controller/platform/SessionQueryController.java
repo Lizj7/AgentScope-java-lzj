@@ -1,15 +1,20 @@
 package com.hzbank.risk.newsagent.controller.platform;
 
-
-
+import com.hzbank.risk.newsagent.common.platform.constant.ErrorMessages;
+import com.hzbank.risk.newsagent.common.platform.exception.ApiRequestException;
 import com.hzbank.risk.newsagent.config.OperBaseInfo;
 import com.hzbank.risk.newsagent.dto.platform.RuntimeRequests.HumanInteractionResponse;
 import com.hzbank.risk.newsagent.dto.platform.RuntimeRequests.SessionCreateRequest;
 import com.hzbank.risk.newsagent.dto.platform.SessionViews.AgentSessionView;
+import com.hzbank.risk.newsagent.repository.platform.ChatRepository;
 import com.hzbank.risk.newsagent.service.platform.PlatformQueryService;
 import com.hzbank.risk.newsagent.service.platform.RuntimeCommandService;
+import com.hzbank.risk.newsagent.service.platform.WorkflowIntakeGateService;
 
 import jakarta.validation.Valid;
+
+import java.util.List;
+
 import lombok.extern.slf4j.Slf4j;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -21,8 +26,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
-
-import java.util.List;
 
 /** SessionQueryController 接口控制器，接收请求并委托业务服务。 */
 @RestController
@@ -36,6 +39,8 @@ public class SessionQueryController {
     private RuntimeCommandService commandService;
 
     private final OperBaseInfo operBaseInfo;
+    private final WorkflowIntakeGateService intakeGate;
+    private final ChatRepository chatRepository;
 
     /** 注入运行时命令服务（可选装配）。 */
     @Autowired(required = false)
@@ -47,12 +52,21 @@ public class SessionQueryController {
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public AgentSessionView createSession(@Valid @RequestBody SessionCreateRequest request) {
-        log.info("Agent提问入参:{}",request.toString());
         String operNo = operBaseInfo.getOperNo();
-        String nodeNo = operBaseInfo.getNodeNo();
-        AgentSessionView session = commandService.createSession(request,operNo,nodeNo);
-        log.info("Agent提问出参:{}",session);
-        return session;
+        if (request.conversationId() != null && !request.conversationId().isBlank()) {
+            if (operNo == null || operNo.isBlank()) {
+                throw new ApiRequestException(HttpStatus.NOT_FOUND, ErrorMessages.CHAT_CONVERSATION_NOT_FOUND);
+            }
+            chatRepository.findUser(request.conversationId(), operNo);
+        }
+        // 独立建会话接口没有聊天消息身份，拒绝时沿用 422 业务响应，不能伪造会话或回写对话。
+        String content = request.rawInputText() == null || request.rawInputText().isBlank()
+                ? request.inputText() : request.rawInputText();
+        var decision = intakeGate.evaluate(request.agentId(), content, false, request.conversationId());
+        if (!decision.accepted()) {
+            throw new ApiRequestException(HttpStatus.UNPROCESSABLE_ENTITY, decision.directReply());
+        }
+        return commandService.createSession(request, operNo, operBaseInfo.getNodeNo());
     }
 
     /** 查询智能体会话列表。 */

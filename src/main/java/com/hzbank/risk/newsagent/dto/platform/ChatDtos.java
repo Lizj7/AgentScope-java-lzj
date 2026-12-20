@@ -1,5 +1,6 @@
 package com.hzbank.risk.newsagent.dto.platform;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.hzbank.risk.newsagent.common.platform.constant.ChatLimits;
 import com.hzbank.risk.newsagent.common.platform.constant.ValidationLimits;
@@ -31,16 +32,33 @@ public final class ChatDtos {
     public record ChatMessageRequest(
             @NotBlank(message = "不能为空")
                     @Size(max = ValidationLimits.UUID_LENGTH, message = "长度超出允许范围")
-                    String requestId,
+                    @JsonAlias("request_id") String requestId,
             @NotBlank(message = "不能为空")
                     @Size(max = ChatLimits.MAX_MESSAGE_CHARACTERS, message = "长度超出允许范围")
                     String content,
-            @Size(max = ValidationLimits.UUID_LENGTH, message = "长度超出允许范围") String agentId,
-            @Size(max = ValidationLimits.MAX_NAME_LENGTH, message = "长度超出允许范围") String modelName,
+            @Size(max = ValidationLimits.UUID_LENGTH, message = "长度超出允许范围")
+                    @JsonAlias("agent_id") String agentId,
+            @Size(max = ValidationLimits.MAX_NAME_LENGTH, message = "长度超出允许范围")
+                    @JsonAlias("model_name") String modelName,
             // 联网开关：仅作用于普通问答（无 agentId）。null/false 走原纯 LLM 路径；true 时先做百度千帆检索增强。
-            Boolean webSearchEnabled,
-            // 图片文件路径（可选）。非空时 controller 层先做图像识别，用识别结果替换 content 后走意图识别路由。
-            String filePath) {}
+            @JsonAlias("web_search_enabled") Boolean webSearchEnabled,
+            // 原始附件身份。识别结果只补充任务输入，不覆盖消息正文。
+            @JsonAlias("file_path") @Size(max = 512) String filePath) {}
+
+    /** 服务端派生的处理信息，与原始请求分开，不能由客户端声明识别成功或选择路由结果。 */
+    public record TurnInput(
+            ChatMessageRequest original, String targetAgentId, String ocrText, Long imageLogId, String preparationId) {
+        /** 识别文本仅作为补充材料，原始正文包含的任务约束必须保留。 */
+        public String executionText() {
+            return ocrText == null ? original.content() : original.content() + "\n\n【附件识别内容】\n" + ocrText;
+        }
+
+        /** 助手消息记实际路由目标，用户消息保留原始显式选择。 */
+        public ChatMessageRequest routed() {
+            return new ChatMessageRequest(original.requestId(), original.content(), targetAgentId,
+                    original.modelName(), original.webSearchEnabled(), original.filePath());
+        }
+    }
 
     /** ConversationView 类型，封装当前模块的数据与行为。 */
     public record ConversationView(

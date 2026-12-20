@@ -7,7 +7,6 @@ import com.hzbank.risk.newsagent.repository.platform.RuntimeConfigurationReposit
 import com.hzbank.risk.newsagent.repository.platform.RuntimeConfigurationRepository.AgentOrchestratorProfile;
 import com.hzbank.risk.newsagent.service.chat.ChatModel;
 import com.hzbank.risk.newsagent.service.platform.WorkflowIntakeGateService.IntakeDecision;
-import com.hzbank.risk.newsagent.workflow.platform.WorkflowManifestValidator;
 import io.agentscope.core.message.Msg;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -72,7 +71,6 @@ class WorkflowIntakeGateServiceTest {
     private WorkflowIntakeGateProperties properties;
     private PlatformProperties platformProperties;
     private RuntimeConfigurationRepository configurationRepository;
-    private WorkflowManifestValidator workflowValidator;
     private ChatModel chatModel;
     private WorkflowIntakeGateService service;
 
@@ -87,7 +85,6 @@ class WorkflowIntakeGateServiceTest {
         platformProperties.setLlmModel("deepseek-chat");
 
         configurationRepository = mock(RuntimeConfigurationRepository.class);
-        workflowValidator = new WorkflowManifestValidator();
         chatModel = mock(ChatModel.class);
 
         AgentOrchestratorProfile workflowProfile =
@@ -117,7 +114,6 @@ class WorkflowIntakeGateServiceTest {
                         properties,
                         platformProperties,
                         configurationRepository,
-                        workflowValidator,
                         chatModel,
                         new ObjectMapper());
     }
@@ -148,9 +144,8 @@ class WorkflowIntakeGateServiceTest {
     void deterministicFastFilterRejectsGreetingsAndPunctuationWithoutLlmCall(String input) {
         IntakeDecision decision = service.evaluate(WORKFLOW_AGENT_ID, input, false, "conv-1");
 
-        assertTrue(decision.controlledWorkflow());
         assertFalse(decision.accepted());
-        assertEquals("专职分析工作流智能体", decision.targetAgentName());
+        assertTrue(decision.directReply().contains("具体问题"));
         verifyNoInteractions(chatModel);
     }
 
@@ -158,7 +153,6 @@ class WorkflowIntakeGateServiceTest {
     void attachmentsBypassGateImmediatelyWithoutLlmCall() {
         IntakeDecision decision = service.evaluate(WORKFLOW_AGENT_ID, "你好", true, "conv-1");
 
-        assertTrue(decision.controlledWorkflow());
         assertTrue(decision.accepted());
         verifyNoInteractions(chatModel);
     }
@@ -170,18 +164,76 @@ class WorkflowIntakeGateServiceTest {
 
         IntakeDecision decision = service.evaluate(WORKFLOW_AGENT_ID, longNews, false, "conv-1");
 
-        assertTrue(decision.controlledWorkflow());
         assertTrue(decision.accepted());
         verifyNoInteractions(chatModel);
     }
 
-    @Test
-    void freeModeAgentBypassesGateWithoutLlmCall() {
-        IntakeDecision decision = service.evaluate(FREE_AGENT_ID, "你好", false, "conv-1");
-
-        assertFalse(decision.controlledWorkflow());
-        assertTrue(decision.accepted());
+    @ParameterizedTest
+    @ValueSource(strings = {"你好", "在吗？", "谢谢", "？", "  ", "你好，在吗？", "帮我分析一下", "请分析一下",
+            "好的", "可以", "同意", "确认", "yes"})
+    void freeModeRejectsNonTasksWithoutUsingTheModel(String input) {
+        IntakeDecision decision = service.evaluate(FREE_AGENT_ID, input, false, "conv-1");
+        assertFalse(decision.accepted());
+        assertFalse(decision.directReply().contains("工作流"));
         verifyNoInteractions(chatModel);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"你会什么", "你好，你能帮我做什么呀？", "你支持哪些文件格式？", "有哪些功能", "What can you do?",
+            "你能生成哪些文件格式？", "你能分析哪些文件？", "你能运行什么代码？", "你能翻译哪些语言？",
+            "你能导出哪些类型的文档？", "可以识别哪几种图片格式？",
+            "你能做哪些事情？", "请问，你能处理什么格式的文件？", "你支持 PDF 吗？", "你会什么？你有哪些能力？"})
+    void capabilityQuestionsReturnOnlyPublicInformationEvenIfModelIsDown(String input) {
+        when(chatModel.generate(anyString(), anyList())).thenThrow(new IllegalStateException("unavailable"));
+        for (String id : List.of(FREE_AGENT_ID, WORKFLOW_AGENT_ID)) {
+            IntakeDecision decision = service.evaluate(id, input, false, "conv-1");
+            assertFalse(decision.accepted());
+            assertTrue(decision.directReply().contains(id.equals(FREE_AGENT_ID) ? "自由执行代码" : "多阶段深度核查"));
+            assertFalse(decision.directReply().contains("总控"));
+            assertFalse(decision.directReply().contains("PDF"));
+        }
+        verifyNoInteractions(chatModel);
+    }
+
+    @Test
+    void missingPublicDescriptionNeverFallsBackToInternalMetadata() {
+        when(configurationRepository.findOrchestratorProfile("blank")).thenReturn(Optional.of(
+                new AgentOrchestratorProfile("blank", "助手", " ", "private", "internal", "secret")));
+        for (String id : List.of("blank", "missing")) {
+            var decision = service.evaluate(id, "你支持哪些文件格式", false, "conv-1");
+            assertFalse(decision.accepted());
+            assertTrue(decision.directReply().contains("没有"));
+            assertFalse(decision.directReply().matches("(?s).*(private|internal|secret).*"));
+        }
+        verifyNoInteractions(chatModel);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"你好，帮我计算1+1", "运行 print(42)", "能否帮我生成柱状图？", "确认执行", "继续执行",
+            "1+1", "你能帮我生成柱状图吗？", "你能帮我算一下1+1吗？"})
+    void mixedAndShortExecutionsAreNotRejectedByAnOverzealousModel(String input) {
+        when(chatModel.generate(anyString(), anyList())).thenReturn("{\"accepted\":false}");
+        assertTrue(service.evaluate(FREE_AGENT_ID, input, false, "conv-1").accepted());
+        verifyNoInteractions(chatModel);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"你支持哪些格式？请把表格转成文本", "你好，今天的会议纪要帮我整理下", "f(3) 的结果是多少？",
+            "你能告诉我哪些客户逾期了吗？", "你能分析哪些公司出现违约？"})
+    void consultationAndGreetingsDoNotHideConcreteFollowOnRequests(String input) {
+        when(chatModel.generate(anyString(), anyList())).thenReturn("{\"accepted\":true}");
+        assertTrue(service.evaluate(FREE_AGENT_ID, input, false, "conv-1").accepted());
+        verify(chatModel).generate(anyString(), anyList());
+    }
+
+    @Test
+    void modelClassifiesAmbiguousCapabilityButDoesNotWriteTheAnswer() {
+        when(chatModel.generate(anyString(), anyList()))
+                .thenReturn("{\"accepted\":false,\"capability\":true,\"reason\":\"未经证实的格式\"}");
+        var result = service.evaluate(FREE_AGENT_ID, "说说你的特长", false, "conv-1");
+        assertFalse(result.accepted());
+        assertTrue(result.directReply().contains("自由执行代码"));
+        assertFalse(result.directReply().contains("未经证实"));
     }
 
     @Test
@@ -189,9 +241,8 @@ class WorkflowIntakeGateServiceTest {
         when(chatModel.generate(anyString(), anyList()))
                 .thenReturn("{\"accepted\": true, \"reason\": \"包含具体待分析事件\"}");
 
-        IntakeDecision decision = service.evaluate(WORKFLOW_AGENT_ID, "恒大暴雷事件影响", false, "conv-1");
+        IntakeDecision decision = service.evaluate(WORKFLOW_AGENT_ID, "恒大暴雷", false, "conv-1");
 
-        assertTrue(decision.controlledWorkflow());
         assertTrue(decision.accepted());
         assertEquals("包含具体待分析事件", decision.reason());
 
@@ -201,8 +252,10 @@ class WorkflowIntakeGateServiceTest {
         String prompt = messagesCaptor.getValue().get(0).getTextContent();
         assertTrue(prompt.contains("专职分析工作流智能体"));
         assertTrue(prompt.contains("对指定事件或主体执行多阶段深度核查与报告产出"));
-        assertTrue(prompt.contains("多阶段事件分析总控流程"));
-        assertTrue(prompt.contains("恒大暴雷事件影响"));
+        assertFalse(prompt.contains("多阶段事件分析总控流程"));
+        assertFalse(prompt.contains("demo-workflow-orchestrator"));
+        assertFalse(prompt.contains("stage_one"));
+        assertTrue(prompt.contains("恒大暴雷"));
     }
 
     @Test
@@ -210,9 +263,8 @@ class WorkflowIntakeGateServiceTest {
         when(chatModel.generate(anyString(), anyList()))
                 .thenReturn("```json\n{\"accepted\": false, \"reason\": \"泛泛询问能力无具体对象\"}\n```");
 
-        IntakeDecision decision = service.evaluate(WORKFLOW_AGENT_ID, "你能帮我做什么呀", false, "conv-1");
+        IntakeDecision decision = service.evaluate(WORKFLOW_AGENT_ID, "随便聊聊", false, "conv-1");
 
-        assertTrue(decision.controlledWorkflow());
         assertFalse(decision.accepted());
         assertEquals("泛泛询问能力无具体对象", decision.reason());
     }
@@ -229,7 +281,6 @@ class WorkflowIntakeGateServiceTest {
 
         IntakeDecision decision = service.evaluate(WORKFLOW_AGENT_ID, "霍尔木兹海峡关闭", false, "conv-1");
 
-        assertTrue(decision.controlledWorkflow());
         assertTrue(decision.accepted());
         assertTrue(decision.reason().contains("超时"));
     }
@@ -241,7 +292,6 @@ class WorkflowIntakeGateServiceTest {
 
         IntakeDecision decision = service.evaluate(WORKFLOW_AGENT_ID, "荣梓杉被捕", false, "conv-1");
 
-        assertTrue(decision.controlledWorkflow());
         assertTrue(decision.accepted());
         assertTrue(decision.reason().contains("异常"));
     }
@@ -259,7 +309,6 @@ class WorkflowIntakeGateServiceTest {
 
         IntakeDecision decision = service.evaluate(WORKFLOW_AGENT_ID, "某企业突发违约", false, "conv-1");
 
-        assertTrue(decision.controlledWorkflow());
         assertTrue(decision.accepted());
     }
 
@@ -269,7 +318,6 @@ class WorkflowIntakeGateServiceTest {
 
         IntakeDecision decision = service.evaluate(WORKFLOW_AGENT_ID, "你好", false, "conv-1");
 
-        assertFalse(decision.controlledWorkflow());
         assertTrue(decision.accepted());
         verify(configurationRepository, never()).findOrchestratorProfile(anyString());
         verifyNoInteractions(chatModel);
@@ -290,7 +338,6 @@ class WorkflowIntakeGateServiceTest {
 
         IntakeDecision decision = service.evaluate(WORKFLOW_AGENT_ID, "某企业突发违约", false, "conv-1");
 
-        assertTrue(decision.controlledWorkflow());
         assertTrue(decision.accepted());
         assertTrue(decision.reason().contains("队列已满"));
 

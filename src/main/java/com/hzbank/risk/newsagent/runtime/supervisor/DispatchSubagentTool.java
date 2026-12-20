@@ -1,25 +1,27 @@
 package com.hzbank.risk.newsagent.runtime.supervisor;
 
-import com.hzbank.risk.newsagent.util.MdcScope;
-import com.hzbank.risk.newsagent.util.MdcUtils;
-
-import com.hzbank.risk.newsagent.util.LogSupport;
-
 import com.hzbank.risk.newsagent.entity.platform.PmgAgentEntity;
 import com.hzbank.risk.newsagent.service.platform.SubagentTaskDispatcher.DispatchCommand;
 import com.hzbank.risk.newsagent.service.platform.SubagentTaskDispatcher.DispatchResult;
+import com.hzbank.risk.newsagent.service.platform.WorkflowIntakeGateService.IntakeTurn;
+import com.hzbank.risk.newsagent.util.LogSupport;
+import com.hzbank.risk.newsagent.util.MdcScope;
+import com.hzbank.risk.newsagent.util.MdcUtils;
+
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.permission.PermissionContextState;
 import io.agentscope.core.permission.PermissionDecision;
 import io.agentscope.core.tool.ToolBase;
 import io.agentscope.core.tool.ToolCallParam;
-import lombok.extern.slf4j.Slf4j;
-import reactor.core.publisher.Mono;
 
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+
+import lombok.extern.slf4j.Slf4j;
+
+import reactor.core.publisher.Mono;
 
 /**
  * 主智能体受控工具：{@code dispatch_subagent} —— 派发专职子智能体后台异步执行，支持单轮并发多次派发与三级限流排队。
@@ -28,10 +30,11 @@ import java.util.Optional;
 public final class DispatchSubagentTool extends ToolBase {
 
     private final SupervisorExecutionContext ctx;
+    private final IntakeTurn intake;
     private final Map<String, String> origin = MdcUtils.getCopyOfContextMap();
 
     /** 构造主智能体子任务派发工具，捕获当前线程 MDC 快照用于异步调用透传。 */
-    public DispatchSubagentTool(SupervisorExecutionContext ctx) {
+    public DispatchSubagentTool(SupervisorExecutionContext ctx, IntakeTurn intake) {
         super(
                 ToolBase.builder()
                         .name("dispatch_subagent")
@@ -86,6 +89,7 @@ public final class DispatchSubagentTool extends ToolBase {
                         .readOnly(false)
                         .concurrencySafe(false));
         this.ctx = ctx;
+        this.intake = intake;
     }
 
     /** 【响应式异步工具调用 | 返回 Mono】校验子智能体白名单并经调度器异步派发子任务（超限时落库为 queued）。 */
@@ -133,7 +137,7 @@ public final class DispatchSubagentTool extends ToolBase {
 
             log.info("[主智能体] 发起子任务派发 targetAgent={} titleLen={} seq={} refArtifactCount={}",
                     target.getId(), effectiveTitle.length(), seq, refArtifactIds.size());
-            DispatchResult result =
+            Optional<DispatchResult> dispatch =
                     ctx.taskDispatcher()
                             .dispatchSubagent(
                                     new DispatchCommand(
@@ -149,7 +153,12 @@ public final class DispatchSubagentTool extends ToolBase {
                                             ctx.operNo(),
                                             ctx.nodeNo(),
                                             0,
-                                            refArtifactIds));
+                                            refArtifactIds), intake);
+            if (dispatch.isEmpty()) {
+                return Mono.just(SupervisorToolSupport.success(parameter, getName(), ctx.objectMapper(),
+                        Map.of("dispatched", false, "message", intake.supervisorReply())));
+            }
+            DispatchResult result = dispatch.orElseThrow();
             ctx.recordDispatchedTask(result);
 
             Map<String, Object> payload = new LinkedHashMap<>();

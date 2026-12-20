@@ -232,6 +232,32 @@ public class ChatRepository {
         }
     }
 
+    /** 会话行已加锁。短事务预占外调窗口，避免并发重放重复上传或写意图日志。 */
+    public void claimPreparation(String id, String preparationId) {
+        jngChatConversationMapper.update(null, new LambdaUpdateWrapper<JngChatConversationEntity>()
+                .eq(JngChatConversationEntity::getId, id)
+                .set(JngChatConversationEntity::getActiveRequestId, preparationId)
+                .set(JngChatConversationEntity::getActiveSince, now()));
+    }
+
+    /** 开始消息事务前核对预占仍归本次处理，超时释放后的旧请求不得继续。 */
+    public void requirePreparation(ChatConversation conversation, String preparationId) {
+        if (preparationId == null) {
+            requireIdle(conversation);
+        } else if (!preparationId.equals(conversation.activeRequestId())) {
+            throw new ApiRequestException(HttpStatus.CONFLICT, "该生成请求已过期，请刷新对话。");
+        }
+    }
+
+    /** 预处理失败或查询短路时，只释放自己的临时占用，不能覆盖已开始的正式轮次。 */
+    public void releasePreparation(String id, String preparationId) {
+        jngChatConversationMapper.update(null, new LambdaUpdateWrapper<JngChatConversationEntity>()
+                .eq(JngChatConversationEntity::getId, id)
+                .eq(JngChatConversationEntity::getActiveRequestId, preparationId)
+                .set(JngChatConversationEntity::getActiveRequestId, null)
+                .set(JngChatConversationEntity::getActiveSince, null));
+    }
+
     /** 开始本轮对话：写入或重置用户消息并预占会话活跃请求。 */
     public void begin(
             String id, ChatMessageRequest request, String model, boolean retry, String title) {
@@ -522,6 +548,7 @@ public class ChatRepository {
                 rs.getLastViewedAt());
     }
 
+    /** 返回与会话占用、过期判断一致的本地时间。 */
     private LocalDateTime now() {
         return LocalDateTime.now();
     }

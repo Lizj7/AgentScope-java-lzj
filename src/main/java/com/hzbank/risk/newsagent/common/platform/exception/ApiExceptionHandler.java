@@ -51,6 +51,7 @@ public class ApiExceptionHandler {
                 .body(new DetailResponse(ErrorMessages.INTERNAL_ERROR + ": " + exception.getMessage()));
     }
 
+    /** 已进入 SSE 输出时不能再写入普通 JSON 响应。 */
     private boolean isSseResponse(HttpServletResponse response) {
         String contentType = response.getContentType();
         return contentType != null && contentType.contains(MediaType.TEXT_EVENT_STREAM_VALUE);
@@ -60,7 +61,8 @@ public class ApiExceptionHandler {
     /** 统一处理请求或异常并返回接口结果。 */
     @ExceptionHandler(ApiRequestException.class)
     public ResponseEntity<DetailResponse> handleApiRequestException(ApiRequestException exception) {
-        return ResponseEntity.status(exception.getStatus())
+        // 流式客户端仅 Accept: text/event-stream，异步启动前的业务错误仍按 HTTP 状态返回 JSON。
+        return ResponseEntity.status(exception.getStatus()).contentType(MediaType.APPLICATION_JSON)
                 .body(new DetailResponse(exception.getDetail()));
     }
 
@@ -68,7 +70,7 @@ public class ApiExceptionHandler {
     @ExceptionHandler(ResourceNotFoundException.class)
     public ResponseEntity<DetailResponse> handleResourceNotFoundException(
             ResourceNotFoundException exception) {
-        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).contentType(MediaType.APPLICATION_JSON)
                 .body(new DetailResponse(exception.getMessage()));
     }
 

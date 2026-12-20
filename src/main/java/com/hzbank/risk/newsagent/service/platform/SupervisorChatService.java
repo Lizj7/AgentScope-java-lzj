@@ -16,6 +16,7 @@ import com.hzbank.risk.newsagent.config.platform.PlatformProperties;
 import com.hzbank.risk.newsagent.config.platform.SupervisorProperties;
 import com.hzbank.risk.newsagent.constant.DateTimeConstant;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.ChatMessageRequest;
+import com.hzbank.risk.newsagent.dto.platform.ChatDtos.TurnInput;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.ConversationTaskBoardView;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.ConversationTaskItemView;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.ConversationView;
@@ -118,6 +119,7 @@ public class SupervisorChatService {
     private final PmgAgentMapper agentMapper;
     private final ObjectMapper objectMapper;
     private final TransactionTemplate transactions;
+    private final WorkflowIntakeGateService intakeGate;
 
     /** 活跃流式主智能体句柄表（conversationId -> HarnessAgent），支持前端点击停止立即 interrupt。 */
     private final Map<String, HarnessAgent> activeSupervisorAgents = new ConcurrentHashMap<>();
@@ -128,29 +130,20 @@ public class SupervisorChatService {
     /** 活跃流式主智能体中断标记表，用于区分用户主动停止与系统异常。 */
     private final Map<String, AtomicBoolean> activeInterruptFlags = new ConcurrentHashMap<>();
 
-    /** 同步发送消息并走主智能体 ReAct 链路（token 在 web 请求线程上由调用方提前提取）。 */
-    public ConversationView handleSync(
-            String conversationId,
-            ChatMessageRequest request,
-            String operNo,
-            String nodeNo,
-            String token,
-            Long aigcLogId) {
-        PreparedSupervisorTurn turn =
-                prepareSupervisorTurn(conversationId, request, operNo, nodeNo, token, aigcLogId);
-        return executeSupervisorTurn(turn, null);
+    /** 预占不带识别结果的主控轮次。 */
+    public PreparedSupervisorTurn prepareSupervisorTurn(
+            String id, ChatMessageRequest request, String operNo, String nodeNo, String token, Long aigcLogId) {
+        return prepareSupervisorTurn(id, new TurnInput(request, null, null, aigcLogId, null), operNo, nodeNo, token);
     }
 
-    /** 事务内预占本轮对话（写入用户消息 + PENDING 助手占位消息，首条消息自动生成精简标题）。 */
+    /** 事务内预占本轮对话，用户消息保留原文，只有主控实际输入附带识别内容。 */
     public PreparedSupervisorTurn prepareSupervisorTurn(
-            String conversationId,
-            ChatMessageRequest request,
-            String operNo,
-            String nodeNo,
-            String token,
-            Long aigcLogId) {
+            String conversationId, TurnInput input, String operNo, String nodeNo, String token) {
+        ChatMessageRequest request = input.original();
+        Long aigcLogId = input.imageLogId();
         return transactions.execute(
                 status -> {
+                    chatRepository.findUser(conversationId, operNo);
                     ChatConversation conversation = chatRepository.findInternal(conversationId, true);
                     chatRepository.expire(conversation);
                     conversation = chatRepository.findInternal(conversationId, true);
@@ -173,6 +166,7 @@ public class SupervisorChatService {
 
                     if (previous != null) {
                         if (!previous.content().equals(request.content())
+                                || !Objects.equals(previous.agentId(), request.agentId())
                                 || !previous.modelName().equals(selectedModel)) {
                             throw new ApiRequestException(HttpStatus.CONFLICT, "同一请求 ID 不能用于不同消息。");
                         }
@@ -184,8 +178,9 @@ public class SupervisorChatService {
                                     selectedModel,
                                     operNo,
                                     nodeNo,
-                                    aigcLogId,
+                                    input.executionText(),
                                     true,
+                                    null,
                                     token);
                         }
                         if (history.stream()
@@ -198,7 +193,7 @@ public class SupervisorChatService {
                         }
                     }
 
-                    chatRepository.requireIdle(conversation);
+                    chatRepository.requirePreparation(conversation, input.preparationId());
                     String title = resolveConversationTitle(conversationId, conversation, request.content());
                     String assistantMessageId =
                             chatRepository.beginWithPendingAssistant(
@@ -216,10 +211,32 @@ public class SupervisorChatService {
                             selectedModel,
                             operNo,
                             nodeNo,
-                            aigcLogId,
+                            input.executionText(),
                             false,
+                            intakeGate.startTurn(
+                                    request.content(), input.ocrText() != null,
+                                    conversationId, confirmsPendingExecution(request, history)),
                             token);
                 });
+    }
+
+    /** 只有紧邻主控明确的执行确认问题时，简短肯定答复才代表同意执行。 */
+    private boolean confirmsPendingExecution(ChatMessageRequest request, List<Message> history) {
+        if (!request.content().strip().matches("(?i)(?:好|好的|可以|是|是的|确认|同意|ok|yes)[。！!]*")) {
+            return false;
+        }
+        // history 来自已核对操作员归属并锁定的当前会话。只看紧邻的成功主控回复，不能跳过失败或其他目标。
+        return history.stream()
+                .filter(message -> !request.requestId().equals(message.requestId()))
+                .reduce((previous, last) -> last)
+                .filter(last -> MessageRoles.ASSISTANT.equals(last.role()) && last.agentId() == null
+                        && last.taskSessionId() == null && RecordStatus.SUCCEEDED.equals(last.status())
+                        && last.content() != null)
+                .map(last -> last.content().strip().matches(
+                        "(?s)(?:.*[。！？?\\n]\\s*)?(?:是否|要我|需要我|确认|可以|要不要)(?:需要|要|我|现在|立即|帮你|为您|为你){0,4}"
+                                + "(?:继续|重新)?(?:执行|派发|启动|运行|重试|生成|分析|处理|导出|计算)"
+                                + "[^。！？?\\n]{0,80}[？?]"))
+                .orElse(false);
     }
 
     /** 读取主智能体预占后的初始会话视图（供 SSE accepted 事件推送）。 */
@@ -234,6 +251,13 @@ public class SupervisorChatService {
     public ConversationView executeSupervisorTurn(
             PreparedSupervisorTurn turn, BiConsumer<String, Object> sseEmitter) {
         if (turn.duplicate()) {
+            return chatService.getConversationDetail(turn.conversationId(), turn.operNo());
+        }
+        // 快筛直答沿用本轮的 PENDING 消息，模型不可用时也能完成，不注册任何工具。
+        String directReply = turn.intake().supervisorReply();
+        if (directReply != null) {
+            transactions.executeWithoutResult(s -> chatRepository.finish(turn.conversationId(),
+                    turn.request(), turn.modelName(), directReply, null, 0, null));
             return chatService.getConversationDetail(turn.conversationId(), turn.operNo());
         }
         if (!platformProperties.isModelConfigured()) {
@@ -253,7 +277,7 @@ public class SupervisorChatService {
         String sysPrompt = contextAssembler.buildSystemPrompt(conversationId, subagents);
         List<Msg> inputMessages =
                 contextAssembler.buildInputMessages(
-                        conversationId, requestId, turn.request().content());
+                        conversationId, requestId, turn.executionText());
 
         // token 已在 web 请求线程上由 Controller 提前提取（见 PreparedSupervisorTurn.token），
         // 此处直接复用，避免在异步线程中访问 @RequestScope bean 导致 ScopeNotActiveException
@@ -277,7 +301,7 @@ public class SupervisorChatService {
                         objectMapper,
                         sseEmitter);
 
-        Toolkit toolkit = buildSupervisorToolkit(execCtx);
+        Toolkit toolkit = buildSupervisorToolkit(execCtx, turn.intake());
         Set<String> allowedTools = new LinkedHashSet<>(toolkit.getToolNames());
         StringBuilder streamedText = new StringBuilder();
         AtomicReference<String> finalResultText = new AtomicReference<>(null);
@@ -319,9 +343,13 @@ public class SupervisorChatService {
                                             lastSavedNanos, toolStarts);
                                 }
                             })
+                    // 派发被拒即终止本轮推理，不再让主控改写请求重试或自行生成产物。
+                    .takeUntil(event -> turn.intake().supervisorReply() != null)
                     .blockLast();
 
-            String output = resolveFinalOutput(finalResultText.get(), streamedText.toString(), execCtx);
+            String reply = turn.intake().supervisorReply();
+            String output = reply == null || !execCtx.dispatchedTasks().isEmpty()
+                    ? resolveFinalOutput(finalResultText.get(), streamedText.toString(), execCtx) : reply;
             if (interrupted.get()) {
                 transactions.executeWithoutResult(
                         s -> {
@@ -578,16 +606,17 @@ public class SupervisorChatService {
     }
 
     /** 装配主智能体受控工具箱（无业务 MCP、无宿主机 Shell，仅含调度/监测/受限工作区文件/时钟/联网检索）。 */
-    private Toolkit buildSupervisorToolkit(SupervisorExecutionContext ctx) {
+    private Toolkit buildSupervisorToolkit(
+            SupervisorExecutionContext ctx, WorkflowIntakeGateService.IntakeTurn intake) {
         Toolkit toolkit = new Toolkit();
-        toolkit.registerAgentTool(new DispatchSubagentTool(ctx));
+        toolkit.registerAgentTool(new DispatchSubagentTool(ctx, intake));
         toolkit.registerAgentTool(new ListConversationTasksTool(ctx));
         toolkit.registerAgentTool(new InspectTaskProgressTool(ctx));
         toolkit.registerAgentTool(new CancelTaskTool(ctx));
         toolkit.registerAgentTool(new WorkspaceListFilesTool(ctx));
         toolkit.registerAgentTool(new WorkspaceReadFileTool(ctx));
-        toolkit.registerAgentTool(new WorkspaceWriteFileTool(ctx));
-        toolkit.registerAgentTool(new WorkspaceEditFileTool(ctx));
+        toolkit.registerAgentTool(new WorkspaceWriteFileTool(ctx, intake));
+        toolkit.registerAgentTool(new WorkspaceEditFileTool(ctx, intake));
         toolkit.registerAgentTool(new GetCurrentTimeTool());
         if (supervisorProperties.isWebSearchEnabled()) {
             toolkit.registerAgentTool(new SupervisorWebSearchTool(ctx));
@@ -758,8 +787,9 @@ public class SupervisorChatService {
             String modelName,
             String operNo,
             String nodeNo,
-            Long aigcLogId,
+            String executionText,
             boolean duplicate,
+            WorkflowIntakeGateService.IntakeTurn intake,
             /** 在 web 请求线程上预提取的 token，避免异步线程访问 @RequestScope bean */
             String token) {}
 }

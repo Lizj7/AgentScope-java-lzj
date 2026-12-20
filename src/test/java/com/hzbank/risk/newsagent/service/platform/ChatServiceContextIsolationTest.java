@@ -118,6 +118,7 @@ class ChatServiceContextIsolationTest {
     private WorkflowManifestValidator workflowValidator;
     private SessionExecutionCoordinator executionCoordinator;
     private ChatService chatService;
+    private final WorkflowIntakeGateService intakeGate = mock(WorkflowIntakeGateService.class);
 
     @BeforeEach
     void setUp() {
@@ -208,6 +209,8 @@ class ChatServiceContextIsolationTest {
         when(runtimeCommandService.createSession(any(SessionCreateRequest.class), anyString(), anyString()))
                 .thenReturn(createdSession);
 
+        when(intakeGate.evaluate(anyString(), anyString(), anyBoolean(), anyString()))
+                .thenReturn(new WorkflowIntakeGateService.IntakeDecision(true, "任务", null));
         chatService =
                 new ChatService(
                         chatRepository,
@@ -221,7 +224,7 @@ class ChatServiceContextIsolationTest {
                         titleGenerateService,
                         supervisorTaskRepository,
                         configurationRepository,
-                        workflowValidator);
+                        workflowValidator, intakeGate);
         ReflectionTestUtils.setField(chatService, "executionCoordinator", executionCoordinator);
     }
 
@@ -269,7 +272,7 @@ class ChatServiceContextIsolationTest {
                                 "session-old-ok",
                                 RecordStatus.SUCCEEDED));
 
-        when(chatRepository.findUser(CONV_ID, null)).thenReturn(conversation);
+        when(chatRepository.findUser(eq(CONV_ID), any())).thenReturn(conversation);
         when(chatRepository.findInternal(eq(CONV_ID), anyBoolean())).thenReturn(conversation);
         when(chatRepository.listChatMsgByConversationId(CONV_ID)).thenReturn(history);
 
@@ -313,7 +316,7 @@ class ChatServiceContextIsolationTest {
                                 MessageRoles.USER,
                                 "其他智能体提问",
                                 "req-other",
-                                OTHER_AGENT_ID,
+                                null,
                                 null,
                                 RecordStatus.SUCCEEDED),
                         msg(
@@ -385,7 +388,7 @@ class ChatServiceContextIsolationTest {
                                 MessageRoles.USER,
                                 "请帮我计算均值",
                                 "req-ok",
-                                FREE_AGENT_ID,
+                                null,
                                 null,
                                 RecordStatus.SUCCEEDED),
                         msg(
@@ -398,7 +401,7 @@ class ChatServiceContextIsolationTest {
                                 "session-free-ok",
                                 RecordStatus.SUCCEEDED));
 
-        when(chatRepository.findUser(CONV_ID, null)).thenReturn(conversation);
+        when(chatRepository.findUser(eq(CONV_ID), any())).thenReturn(conversation);
         when(chatRepository.findInternal(eq(CONV_ID), anyBoolean())).thenReturn(conversation);
         when(chatRepository.listChatMsgByConversationId(CONV_ID)).thenReturn(history);
         when(supervisorTaskRepository.listSessionsByConversation(CONV_ID))
@@ -446,7 +449,7 @@ class ChatServiceContextIsolationTest {
                                 "session-ok-1",
                                 RecordStatus.SUCCEEDED));
 
-        when(chatRepository.findUser(CONV_ID, null)).thenReturn(conversation);
+        when(chatRepository.findUser(eq(CONV_ID), any())).thenReturn(conversation);
         when(chatRepository.findInternal(eq(CONV_ID), anyBoolean())).thenReturn(conversation);
         when(chatRepository.listChatMsgByConversationId(CONV_ID)).thenReturn(history);
         when(supervisorTaskRepository.listSessionsByConversation(CONV_ID))
@@ -474,8 +477,9 @@ class ChatServiceContextIsolationTest {
         ChatMessageRequest request =
                 new ChatMessageRequest("req-guide", "你好", WORKFLOW_AGENT_ID, "deepseek-chat", false, null);
 
-        ConversationView view =
-                chatService.recordDirectReply(CONV_ID, request, "请提供具体任务对象", "oper-1", null);
+        when(intakeGate.evaluate(WORKFLOW_AGENT_ID, "你好", false, CONV_ID))
+                .thenReturn(new WorkflowIntakeGateService.IntakeDecision(false, "问候", "请提供具体任务对象"));
+        ConversationView view = chatService.sendMessage(CONV_ID, request);
 
         assertEquals(CONV_ID, view.id());
         verify(chatRepository).begin(eq(CONV_ID), eq(request), eq("deepseek-chat"), eq(false), anyString());
@@ -508,16 +512,16 @@ class ChatServiceContextIsolationTest {
         when(chatRepository.findInternal(eq(CONV_ID), anyBoolean())).thenReturn(conversation);
         when(chatRepository.listChatMsgByConversationId(CONV_ID)).thenReturn(history);
 
+        when(chatRepository.findUser(CONV_ID, "oper-1")).thenReturn(conversation);
         ChatMessageRequest conflicting =
                 new ChatMessageRequest("req-dup", "你好", FREE_AGENT_ID, "deepseek-chat", false, null);
 
         ApiRequestException ex =
                 assertThrows(
                         ApiRequestException.class,
-                        () ->
-                                chatService.recordDirectReply(
-                                        CONV_ID, conflicting, "请提供具体任务对象", "oper-1", null));
+                        () -> chatService.sendMessage(CONV_ID, conflicting));
         assertEquals(HttpStatus.CONFLICT, ex.getStatus());
+        org.mockito.Mockito.verifyNoInteractions(intakeGate, runtimeCommandService, executionCoordinator);
         verify(chatRepository, never()).begin(anyString(), any(), anyString(), anyBoolean(), anyString());
     }
 

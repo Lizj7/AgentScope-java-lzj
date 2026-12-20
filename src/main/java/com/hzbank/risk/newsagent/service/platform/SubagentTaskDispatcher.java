@@ -101,7 +101,8 @@ public class SubagentTaskDispatcher {
     /**
      * 派发一个子智能体任务（幂等落库为 queued，并立即尝试按三级并发配额调度执行）。
      */
-    public DispatchResult dispatchSubagent(DispatchCommand cmd) {
+    public Optional<DispatchResult> dispatchSubagent(
+            DispatchCommand cmd, WorkflowIntakeGateService.IntakeTurn intake) {
         long startNanos = System.nanoTime();
         // 1. 幂等校验：同一 (conversationId, dispatchRequestId, dispatchSeq) 不重复建任务
         Optional<JngAgentSessionEntity> existing =
@@ -114,14 +115,19 @@ public class SubagentTaskDispatcher {
                     : 0;
             log.info("[任务调度] 命中幂等派发，复用已有任务 sessionId={} status={} queuePos={} seq={}",
                     session.getId(), session.getStatus(), pos, cmd.dispatchSeq());
-            return new DispatchResult(
+            return Optional.of(new DispatchResult(
                     session.getId(),
                     session.getAgentId(),
                     cmd.agentName(),
                     session.getTitle(),
                     session.getStatus(),
                     pos,
-                    true);
+                    true));
+        }
+
+        // 仅新任务需要准入。工具已经核对派发白名单，判定只使用本轮原话，不信任任务摘要和引用产物。
+        if (!intake.evaluateTarget(cmd.agentId()).accepted()) {
+            return Optional.empty();
         }
 
         // 2. 校验目标子智能体定义、SKILL 编排与工作流定义
@@ -217,14 +223,14 @@ public class SubagentTaskDispatcher {
                 queuePos,
                 cmd.referenceArtifactIds() == null ? 0 : cmd.referenceArtifactIds().size(),
                 LogSupport.costMs(startNanos));
-        return new DispatchResult(
+        return Optional.of(new DispatchResult(
                 sessionId,
                 agent.id(),
                 agent.name(),
                 current.getTitle(),
                 current.getStatus(),
                 queuePos,
-                false);
+                false));
     }
 
     /**

@@ -1,245 +1,559 @@
 package com.hzbank.risk.newsagent.controller.platform;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hzbank.risk.newsagent.common.platform.exception.ApiExceptionHandler;
+import com.hzbank.risk.newsagent.common.platform.exception.ApiRequestException;
+import com.hzbank.risk.newsagent.common.platform.exception.ResourceNotFoundException;
 import com.hzbank.risk.newsagent.config.AgentProperties;
 import com.hzbank.risk.newsagent.config.OperBaseInfo;
+import com.hzbank.risk.newsagent.config.platform.PlatformProperties;
 import com.hzbank.risk.newsagent.config.platform.SupervisorProperties;
+import com.hzbank.risk.newsagent.config.platform.WorkflowIntakeGateProperties;
 import com.hzbank.risk.newsagent.dto.platform.ChatDtos.ChatMessageRequest;
-import com.hzbank.risk.newsagent.dto.platform.ChatDtos.ConversationView;
+import com.hzbank.risk.newsagent.dto.platform.RuntimeRequests.SessionCreateRequest;
+import com.hzbank.risk.newsagent.dto.platform.SessionViews.AgentSessionView;
+import com.hzbank.risk.newsagent.entity.externalCall.RecognizeResult;
 import com.hzbank.risk.newsagent.mapper.platform.JngChatConversationMapper;
+import com.hzbank.risk.newsagent.repository.platform.ChatRepository.ChatConversation;
+import com.hzbank.risk.newsagent.repository.platform.ChatRepository.Message;
+import com.hzbank.risk.newsagent.repository.platform.ChatRepository;
 import com.hzbank.risk.newsagent.repository.platform.IntentRecognitionLogRepository;
+import com.hzbank.risk.newsagent.repository.platform.JngAigcImageParseLogRepository;
+import com.hzbank.risk.newsagent.repository.platform.RuntimeConfigurationRepository.AgentOrchestratorProfile;
+import com.hzbank.risk.newsagent.repository.platform.RuntimeConfigurationRepository;
+import com.hzbank.risk.newsagent.repository.platform.SupervisorTaskRepository;
 import com.hzbank.risk.newsagent.service.ExternalCall.ImageParseService;
+import com.hzbank.risk.newsagent.service.chat.ChatModel;
 import com.hzbank.risk.newsagent.service.platform.AgentRoutingService;
 import com.hzbank.risk.newsagent.service.platform.ChatService;
+import com.hzbank.risk.newsagent.service.platform.ConversationContext;
 import com.hzbank.risk.newsagent.service.platform.ConversationContextFactory;
 import com.hzbank.risk.newsagent.service.platform.IntentRecognitionService;
+import com.hzbank.risk.newsagent.service.platform.ModelCatalogService;
+import com.hzbank.risk.newsagent.service.platform.RuntimeCommandService;
+import com.hzbank.risk.newsagent.service.platform.SubagentTaskDispatcher;
 import com.hzbank.risk.newsagent.service.platform.SupervisorChatService;
-import com.hzbank.risk.newsagent.service.platform.SupervisorChatService.PreparedSupervisorTurn;
+import com.hzbank.risk.newsagent.service.platform.SupervisorContextAssembler;
 import com.hzbank.risk.newsagent.service.platform.SupervisorWorkspaceService;
 import com.hzbank.risk.newsagent.service.platform.WorkflowIntakeGateService;
-import com.hzbank.risk.newsagent.service.platform.WorkflowIntakeGateService.IntakeDecision;
+import com.hzbank.risk.newsagent.workflow.platform.WorkflowManifestValidator;
+
 import jakarta.servlet.AsyncContext;
 import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
-import org.springframework.core.task.TaskExecutor;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.util.List;
 import java.util.Map;
-import java.util.function.BiConsumer;
+import java.util.Optional;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.springframework.core.task.TaskExecutor;
+import org.springframework.http.HttpStatus;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+/** 真实 Controller、聊天服务和门禁，模拟数据库、模型和运行时边界。 */
 class ChatControllerIntakeDowngradeTest {
-
-    private static final String CONV_ID = "conv-intake-1";
-    private static final String WORKFLOW_AGENT_ID = "agent-risk-patrol-analyst-v2";
-
+    private static final String CONV_ID = "conv-1";
+    private static final String AGENT = "free";
     private final ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
-
-    private ChatService chatService;
-    private OperBaseInfo operBaseInfo;
-    private SupervisorProperties supervisorProperties;
-    private SupervisorChatService supervisorChatService;
-    private WorkflowIntakeGateService workflowIntakeGateService;
-    private AgentProperties agentProperties;
+    private final OperBaseInfo operator = new OperBaseInfo();
+    private final SupervisorProperties supervisorProperties = new SupervisorProperties();
+    private final AgentProperties properties = new AgentProperties();
+    private final ChatRepository chats = mock(ChatRepository.class);
+    private final ChatModel model = mock(ChatModel.class);
+    private final RuntimeCommandService runtime = mock(RuntimeCommandService.class);
+    private final RuntimeConfigurationRepository configuration = mock(RuntimeConfigurationRepository.class);
+    private final IntentRecognitionService recognition = mock(IntentRecognitionService.class);
+    private final AgentRoutingService routing = mock(AgentRoutingService.class);
+    private final SupervisorContextAssembler assembler = mock(SupervisorContextAssembler.class);
+    private final SubagentTaskDispatcher dispatcher = mock(SubagentTaskDispatcher.class);
+    private final SupervisorWorkspaceService workspace = mock(SupervisorWorkspaceService.class);
+    private final ImageParseService images = mock(ImageParseService.class);
+    private final JngAigcImageParseLogRepository imageLogs = mock(JngAigcImageParseLogRepository.class);
+    private final IntentRecognitionLogRepository logs = mock(IntentRecognitionLogRepository.class);
+    private final ConversationContextFactory contexts = mock(ConversationContextFactory.class);
+    private ChatService chat;
+    private SupervisorChatService supervisor;
+    private WorkflowIntakeGateService gate;
     private ChatController controller;
 
     @BeforeEach
     void setUp() {
-        chatService = mock(ChatService.class);
-        operBaseInfo = new OperBaseInfo();
-        operBaseInfo.setOperNo("oper-1");
-        operBaseInfo.setNodeNo("node-1");
-        operBaseInfo.setToken("tok-1");
-        supervisorProperties = new SupervisorProperties();
-        supervisorProperties.setEnabled(true);
-        supervisorChatService = mock(SupervisorChatService.class);
-        workflowIntakeGateService = mock(WorkflowIntakeGateService.class);
-        agentProperties = new AgentProperties();
-        agentProperties.setIntentRecognitionEnabled(false);
-
-        when(workflowIntakeGateService.buildGuidanceMessage(anyString()))
-                .thenAnswer(
-                        invocation ->
-                                "您好！【" + invocation.getArgument(0) + "】需要具体的任务对象才能启动处理。");
-
-        controller =
-                new ChatController(
-                        chatService,
-                        mapper,
-                        operBaseInfo,
-                        mock(ConversationContextFactory.class),
-                        mock(IntentRecognitionService.class),
-                        agentProperties,
-                        mock(AgentRoutingService.class),
-                        mock(IntentRecognitionLogRepository.class),
-                        mock(ImageParseService.class),
-                        supervisorProperties,
-                        supervisorChatService,
-                        mock(SupervisorWorkspaceService.class),
-                        mock(JngChatConversationMapper.class),
-                        workflowIntakeGateService);
+        operator.setOperNo("op");
+        operator.setNodeNo("node");
+        var conversation = mock(ChatConversation.class);
+        when(conversation.id()).thenReturn(CONV_ID);
+        when(conversation.modelName()).thenReturn("model");
+        when(chats.findUser(CONV_ID, "op")).thenReturn(conversation);
+        when(chats.findUser(CONV_ID, null)).thenReturn(conversation);
+        when(chats.findInternal(eq(CONV_ID), anyBoolean())).thenReturn(conversation);
+        var catalog = mock(ModelCatalogService.class);
+        when(catalog.catalog()).thenReturn(new ModelCatalogService.ModelCatalog("model", List.of("model")));
+        var transactions = new TransactionTemplate(mock(PlatformTransactionManager.class));
+        var tasks = mock(SupervisorTaskRepository.class);
+        var platform = new PlatformProperties();
+        when(configuration.findOrchestratorProfile(AGENT)).thenReturn(Optional.of(new AgentOrchestratorProfile(
+                AGENT, "测试助手", "支持表格汇总", "private", "internal", "hidden")));
+        gate = new WorkflowIntakeGateService(new WorkflowIntakeGateProperties(), platform,
+                configuration, model, mapper);
+        chat = spy(new ChatService(chats, null, runtime, catalog, transactions, operator, null,
+                imageLogs, null, tasks, configuration,
+                new WorkflowManifestValidator(), gate));
+        supervisor = new SupervisorChatService(platform, supervisorProperties, chats, chat, catalog, null, assembler,
+                workspace, dispatcher, tasks, null, null, null, imageLogs, null, mapper, transactions, gate);
+        when(contexts.loadContext(CONV_ID)).thenReturn(new ConversationContext());
+        controller = new ChatController(chat, mapper, operator, contexts, recognition, properties, routing,
+                logs, images, supervisorProperties,
+                supervisor, workspace, mock(JngChatConversationMapper.class));
         ReflectionTestUtils.setField(controller, "chatRuntimeExecutor", (TaskExecutor) Runnable::run);
     }
 
-    @Test
-    void syncMessageDowngradesRejectedWorkflowChitchatToSupervisorWithoutCreatingSession() {
-        ChatMessageRequest req =
-                new ChatMessageRequest("req-1", "你好", WORKFLOW_AGENT_ID, "deepseek-chat", false, null);
-        ConversationView supervisorView = emptyView();
-        when(workflowIntakeGateService.evaluate(WORKFLOW_AGENT_ID, "你好", false, CONV_ID))
-                .thenReturn(new IntakeDecision(true, false, "舆情分析智能体", "命中纯寒暄或测试短语", 1L));
-        when(supervisorChatService.handleSync(
-                        eq(CONV_ID), any(ChatMessageRequest.class), eq("oper-1"), eq("node-1"), eq("tok-1"), isNull()))
-                .thenReturn(supervisorView);
-
-        ConversationView result = controller.sendMessage(CONV_ID, req);
-
-        assertEquals(supervisorView, result);
-        ArgumentCaptor<ChatMessageRequest> reqCaptor = ArgumentCaptor.forClass(ChatMessageRequest.class);
-        verify(supervisorChatService)
-                .handleSync(eq(CONV_ID), reqCaptor.capture(), eq("oper-1"), eq("node-1"), eq("tok-1"), isNull());
-        assertNull(reqCaptor.getValue().agentId());
-        assertEquals("req-1", reqCaptor.getValue().requestId());
-        assertEquals("你好", reqCaptor.getValue().content());
-        verify(chatService, never()).prepareMessageTurn(anyString(), any(), anyString(), anyString(), any());
-        verify(chatService, never()).sendMessage(anyString(), any(), any());
-        verify(chatService, never()).recordDirectReply(anyString(), any(), anyString(), anyString(), any());
+    @AfterEach
+    void close() {
+        gate.shutdown();
     }
 
-    @Test
-    void streamMessageDowngradesRejectedWorkflowChitchatToSupervisorWithStandardSseEvents()
-            throws Exception {
-        ChatMessageRequest req =
-                new ChatMessageRequest("req-2", "你好", WORKFLOW_AGENT_ID, "deepseek-chat", false, null);
-        ConversationView initialView = emptyView();
-        ConversationView finalView = emptyView();
-        PreparedSupervisorTurn mockTurn = mock(PreparedSupervisorTurn.class);
-
-        when(workflowIntakeGateService.evaluate(WORKFLOW_AGENT_ID, "你好", false, CONV_ID))
-                .thenReturn(new IntakeDecision(true, false, "舆情分析智能体", "命中纯寒暄或测试短语", 1L));
-        when(supervisorChatService.prepareSupervisorTurn(
-                        eq(CONV_ID), any(ChatMessageRequest.class), eq("oper-1"), eq("node-1"), eq("tok-1"), isNull()))
-                .thenReturn(mockTurn);
-        when(supervisorChatService.loadInitialConversation(mockTurn)).thenReturn(initialView);
-        when(supervisorChatService.executeSupervisorTurn(eq(mockTurn), any()))
-                .thenAnswer(
-                        invocation -> {
-                            @SuppressWarnings("unchecked")
-                            BiConsumer<String, Object> emitter = invocation.getArgument(1);
-                            emitter.accept("delta", Map.of("request_id", "req-2", "text", "您好，有什么可以帮您？"));
-                            return finalView;
-                        });
-
-        StringWriter body = new StringWriter();
-        AsyncContext asyncContext = invokeStream(req, body);
-
-        ArgumentCaptor<ChatMessageRequest> reqCaptor = ArgumentCaptor.forClass(ChatMessageRequest.class);
-        verify(supervisorChatService)
-                .prepareSupervisorTurn(
-                        eq(CONV_ID), reqCaptor.capture(), eq("oper-1"), eq("node-1"), eq("tok-1"), isNull());
-        assertNull(reqCaptor.getValue().agentId());
-        assertEquals("req-2", reqCaptor.getValue().requestId());
-        verify(chatService, never()).prepareMessageTurn(anyString(), any(), anyString(), anyString(), any());
-        verify(chatService, never()).recordDirectReply(anyString(), any(), anyString(), anyString(), any());
-        verify(asyncContext).complete();
-
-        String sse = body.toString();
-        assertTrue(sse.contains("event: accepted\n"));
-        assertTrue(sse.contains("event: delta\n"));
-        assertTrue(sse.contains("您好，有什么可以帮您？"));
-        assertTrue(sse.contains("event: complete\n"));
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void explicitCapabilityNeverReturnsToSupervisorEvenOnReplay(boolean enabled) throws Exception {
+        supervisorProperties.setEnabled(enabled);
+        var req = request(AGENT, "你会什么");
+        controller.sendMessage(CONV_ID, req);
+        when(chats.listChatMsgByConversationId(CONV_ID)).thenReturn(List.of(
+                new Message("u", 1, "user", req.content(), "req", AGENT, null, "model", "succeeded", null, null),
+                new Message("a", 2, "assistant", "支持表格汇总", "req", AGENT, null, "model", "succeeded", null, null)));
+        assertTrue(stream(req).contains("支持表格汇总"));
+        verify(chats).begin(eq(CONV_ID), eq(req), eq("model"), eq(false), anyString());
+        verify(chats).finish(eq(CONV_ID), eq(req), eq("model"), contains("支持表格汇总"), isNull(), eq(0), isNull());
+        verify(configuration).findOrchestratorProfile(AGENT);
+        verifyNoInteractions(model, recognition, routing, assembler, dispatcher, workspace, runtime);
     }
 
-    @Test
-    void acceptedConcreteEventProceedsDirectlyToAgentSessionCreation() throws Exception {
-        ChatMessageRequest req =
-                new ChatMessageRequest("req-3", "恒大暴雷事件影响", WORKFLOW_AGENT_ID, "deepseek-chat", false, null);
-        ConversationView taskView = emptyView();
-        ChatService.PreparedTurn preparedTurn = mock(ChatService.PreparedTurn.class);
-
-        when(workflowIntakeGateService.evaluate(WORKFLOW_AGENT_ID, "恒大暴雷事件影响", false, CONV_ID))
-                .thenReturn(new IntakeDecision(true, true, "舆情分析智能体", "包含具体事件", 120L));
-        when(chatService.sendMessage(CONV_ID, req, null)).thenReturn(taskView);
-        when(chatService.prepareMessageTurn(CONV_ID, req, "oper-1", "node-1", null)).thenReturn(preparedTurn);
-        when(chatService.loadInitialConversation(preparedTurn)).thenReturn(taskView);
-        when(chatService.completeMessageTurn(eq(preparedTurn), any())).thenReturn(taskView);
-
-        assertEquals(taskView, controller.sendMessage(CONV_ID, req));
-        verify(chatService).sendMessage(CONV_ID, req, null);
-
-        StringWriter body = new StringWriter();
-        AsyncContext asyncContext = invokeStream(req, body);
-        verify(chatService).prepareMessageTurn(CONV_ID, req, "oper-1", "node-1", null);
-        verify(asyncContext).complete();
-        verifyNoInteractions(supervisorChatService);
-        assertTrue(body.toString().contains("event: accepted\n"));
-        assertTrue(body.toString().contains("event: complete\n"));
-    }
-
-    @Test
-    void whenSupervisorDisabledRejectedWorkflowInputReturnsDirectGuidanceInSyncAndStream()
-            throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void intentAndFallbackCheckResolvedTargetExactlyOnce(boolean intent) throws Exception {
         supervisorProperties.setEnabled(false);
-        ChatMessageRequest req =
-                new ChatMessageRequest("req-4", "你好", WORKFLOW_AGENT_ID, "deepseek-chat", false, null);
-        ConversationView guidanceView = emptyView();
+        properties.setIntentRecognitionEnabled(intent);
+        when(recognition.recognizeIntent(anyString(), any())).thenReturn(new IntentRecognitionService.IntentResult(
+                IntentRecognitionService.IntentType.GENERAL_CHAT, 1, "test"));
+        when(routing.getAgentByIntent(intent ? "GENERAL_CHAT" : "PLATFORM")).thenReturn(Optional.of(AGENT));
+        var req = request(null, "你支持哪些文件格式？");
+        if (intent) {
+            stream(req);
+        } else {
+            controller.sendMessage(CONV_ID, req);
+        }
+        verify(configuration).findOrchestratorProfile(AGENT);
+        verify(chats).finish(eq(CONV_ID), eq(request(AGENT, req.content())), eq("model"),
+                contains("支持表格汇总"), isNull(), eq(0), isNull());
+        verifyNoInteractions(model, assembler, dispatcher, workspace, runtime);
+    }
 
-        when(workflowIntakeGateService.evaluate(WORKFLOW_AGENT_ID, "你好", false, CONV_ID))
-                .thenReturn(new IntakeDecision(true, false, "舆情分析智能体", "命中纯寒暄或测试短语", 1L));
-        when(chatService.recordDirectReply(eq(CONV_ID), eq(req), anyString(), eq("oper-1"), isNull()))
-                .thenReturn(guidanceView);
+    @ParameterizedTest
+    @ValueSource(strings = {"你好", "你会什么"})
+    void supervisorCompletesPendingPairWithoutConfiguredModelOrTools(String text) throws Exception {
+        var req = request(null, text);
+        stream(req);
+        verify(chats).beginWithPendingAssistant(eq(CONV_ID), eq(req), eq("model"), eq(false), anyString());
+        verify(chats).finish(eq(CONV_ID), eq(req), eq("model"), anyString(), isNull(), eq(0), isNull());
+        verify(chats, never()).begin(anyString(), any(), anyString(), anyBoolean(), anyString());
+        verifyNoInteractions(model, assembler, dispatcher, workspace, runtime);
+    }
 
-        ConversationView syncResult = controller.sendMessage(CONV_ID, req);
-        assertEquals(guidanceView, syncResult);
+    @ParameterizedTest
+    @ValueSource(strings = {"需要我现在执行吗？", "是否要重试？", "是否继续分析恒大暴雷？", "需要我生成报告吗？"})
+    void shortConsentOnlyConfirmsAnImmediateExecutionQuestion(String question) {
+        when(chats.listChatMsgByConversationId(CONV_ID)).thenReturn(List.of(
+                new Message("a", 1, "assistant", question, "prev", null,
+                        null, "model", "succeeded", null, null)));
+        var turn = supervisor.prepareSupervisorTurn(CONV_ID, request(null, "好的"), "op", "node", null, null);
+        assertNull(turn.intake().supervisorReply());
+        assertTrue(turn.intake().evaluateTarget(AGENT).accepted());
+        assertFalse(gate.evaluate(AGENT, "好的", false, CONV_ID).accepted());
+        verifyNoInteractions(model);
+    }
 
-        StringWriter body = new StringWriter();
-        AsyncContext asyncContext = invokeStream(req, body);
-        verify(asyncContext).complete();
-        assertTrue(body.toString().contains("event: accepted\n"));
-        assertTrue(body.toString().contains("event: complete\n"));
+    @ParameterizedTest
+    @ValueSource(strings = {"是否要重试？", "是否继续分析恒大暴雷？", "需要我生成报告吗？"})
+    void noConsentForStaleFailedOrOtherTargetQuestions(String question) {
+        var previous = new Message("a", 1, "assistant", question, "prev", null,
+                null, "model", "succeeded", null, null);
+        for (var last : List.of(
+                new Message("b", 2, "assistant", question, "next", null, null, "model", "failed", null, null),
+                new Message("b", 2, "assistant", question, "next", AGENT, null, "model", "succeeded", null, null),
+                new Message("b", 2, "assistant", "是否继续聊天？", "next", null, null, "model", "succeeded", null, null),
+                new Message("b", 2, "assistant", question, "next", null, "task", "model", "succeeded", null, null),
+                new Message("b", 2, "assistant", "还有问题吗？", "next", null, null, "model", "succeeded", null, null))) {
+            when(chats.listChatMsgByConversationId(CONV_ID)).thenReturn(List.of(previous, last));
+            var turn = supervisor.prepareSupervisorTurn(CONV_ID, request(null, "好的"), "op", "node", null, null);
+            assertFalse(turn.intake().evaluateTarget(AGENT).accepted());
+        }
+    }
 
-        verify(chatService, never()).prepareMessageTurn(anyString(), any(), anyString(), anyString(), any());
-        verify(chatService, never()).sendMessage(anyString(), any(), any());
-        verifyNoInteractions(supervisorChatService);
+    @ParameterizedTest
+    @ValueSource(strings = {"你能生成哪些文件格式？", "你能分析哪些文件？", "你能运行什么代码？", "你能导出哪些类型的文档？"})
+    void scopeQuestionNeverCreatesSessionInSyncOrStream(String text) throws Exception {
+        stubSession();
+        when(model.generate(anyString(), anyList())).thenThrow(new IllegalStateException("offline"));
+        controller.sendMessage(CONV_ID, request(AGENT, text));
+        var sse = new ChatMessageRequest("stream", text, AGENT, "model", false, null);
+        stream(sse);
+        for (var req : List.of(request(AGENT, text), sse)) {
+            verify(chats).finish(eq(CONV_ID), eq(req), eq("model"), contains("支持表格汇总"), isNull(), eq(0), isNull());
+        }
+        verifyNoInteractions(model, runtime, dispatcher, assembler, workspace);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void ownershipIsRequiredBeforeOcrOrRouting(boolean sse) throws Exception {
+        setupImage();
+        setupRouting();
+        when(chats.findUser(CONV_ID, "op")).thenThrow(new ApiRequestException(HttpStatus.NOT_FOUND, "拒绝访问"));
+        var req = attachment(null, "请分析附件");
+        if (sse) {
+            assertThrows(ApiRequestException.class, () -> invokeStream(req, new StringWriter()));
+        } else {
+            assertThrows(ApiRequestException.class, () -> controller.sendMessage(CONV_ID, req));
+        }
+        verify(chat, never()).loadLocalFile(anyString());
+        verifyNoInteractions(images, imageLogs, contexts, recognition, logs, routing, model, runtime, dispatcher);
     }
 
     @Test
-    void attachmentRequestPassesHasAttachmentsTrueToIntakeGate() {
-        ChatMessageRequest req =
-                new ChatMessageRequest(
-                        "req-5", "新会话", WORKFLOW_AGENT_ID, "deepseek-chat", false, "/tmp/demo.png");
-        ConversationView taskView = emptyView();
-        when(chatService.loadLocalFile("/tmp/demo.png")).thenThrow(new RuntimeException("skip ocr in unit test"));
-        when(workflowIntakeGateService.evaluate(eq(WORKFLOW_AGENT_ID), anyString(), eq(true), eq(CONV_ID)))
-                .thenReturn(new IntakeDecision(true, true, "舆情分析智能体", "包含附件直接放行", 0L));
-        when(chatService.sendMessage(CONV_ID, req, null)).thenReturn(taskView);
+    void successfulOcrRetainsUserInstructionAndOnlyEnrichesExecution() throws Exception {
+        setupImage();
+        stubSession();
+        var req = attachment(AGENT, "请只分析附件中的第二列");
+        stream(req);
+        verify(chats).begin(eq(CONV_ID), eq(req), eq("model"), eq(false), anyString());
+        var creation = ArgumentCaptor.forClass(SessionCreateRequest.class);
+        verify(runtime).createSession(creation.capture(), eq("op"), eq("node"));
+        assertEquals(req.content(), creation.getValue().rawInputText());
+        assertTrue(creation.getValue().inputText().contains(req.content()));
+        assertTrue(creation.getValue().inputText().contains("首轮识别"));
+        verifyNoInteractions(model);
+    }
 
-        ConversationView result = controller.sendMessage(CONV_ID, req);
+    @Test
+    void supervisorKeepsRawInputSeparateFromOcr() {
+        setupImage();
+        var req = attachment(null, "请只分析附件中的第二列");
+        controller.sendMessage(CONV_ID, req);
+        verify(chats).beginWithPendingAssistant(eq(CONV_ID), eq(req), eq("model"), eq(false), anyString());
+    }
 
-        assertEquals(taskView, result);
-        verify(workflowIntakeGateService).evaluate(WORKFLOW_AGENT_ID, "新会话", true, CONV_ID);
-        verify(workflowIntakeGateService, never()).evaluate(eq(WORKFLOW_AGENT_ID), anyString(), eq(false), eq(CONV_ID));
-        verify(chatService).sendMessage(CONV_ID, req, null);
-        verifyNoInteractions(supervisorChatService);
+    @Test
+    void sameRequestReplaysWithoutOcrOrRoutingAndRejectsChangedPayload() throws Exception {
+        setupImage();
+        setupRouting();
+        stubSession();
+        var req = attachment(null, "请只分析附件中的第二列");
+        controller.sendMessage(CONV_ID, req);
+        when(chats.listChatMsgByConversationId(CONV_ID)).thenReturn(List.of(
+                new Message("u", 1, "user", req.content(), "req", null, null, "model", "succeeded", null, null),
+                new Message("a", 2, "assistant", "已完成", "req", AGENT, null, "model", "succeeded", null, null)));
+        when(imageLogs.findFilePathsByConversationAndRequestIds(eq(CONV_ID), anyList()))
+                .thenReturn(Map.of("req", "image.png"));
+        stream(req);
+        controller.sendMessage(CONV_ID, req);
+        for (var changed : List.of(request(null, req.content()), attachment(AGENT, req.content()),
+                attachment(null, "改为分析第一列"),
+                new ChatMessageRequest("req", req.content(), null, "other-model", false, "image.png"),
+                new ChatMessageRequest("req", req.content(), null, "model", false, "other.png"))) {
+            var error = assertThrows(ApiRequestException.class, () -> controller.sendMessage(CONV_ID, changed));
+            assertEquals(HttpStatus.CONFLICT, error.getStatus());
+            assertEquals(HttpStatus.CONFLICT,
+                    assertThrows(ApiRequestException.class,
+                            () -> invokeStream(changed, new StringWriter())).getStatus());
+        }
+        verify(images).recognizeWithLogId(any(), anyString(), eq(CONV_ID), eq("op"), eq("node"));
+        verify(recognition).recognizeIntent(contains(req.content()), any());
+        verify(logs).save(any());
+        verify(routing).getAgentByIntent("GENERAL_CHAT");
+        verify(runtime).createSession(any(), anyString(), anyString());
+        verify(chats).begin(eq(CONV_ID), eq(req), eq("model"), eq(false), anyString());
+    }
+
+    @Test
+    void originalAutoTargetIsNotTheRoutedTargetOnReplay() {
+        setupRouting();
+        var req = request(null, "你会什么");
+        controller.sendMessage(CONV_ID, req);
+        var original = ArgumentCaptor.forClass(ChatMessageRequest.class);
+        verify(chats).begin(eq(CONV_ID), original.capture(), eq("model"), eq(false), anyString());
+        when(chats.listChatMsgByConversationId(CONV_ID)).thenReturn(List.of(
+                new Message("u", 1, "user", req.content(), "req", original.getValue().agentId(),
+                        null, "model", "succeeded", null, null)));
+        controller.sendMessage(CONV_ID, req);
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ApiRequestException.class,
+                () -> controller.sendMessage(CONV_ID, request(AGENT, req.content()))).getStatus());
+        verify(recognition).recognizeIntent(anyString(), any());
+        verify(logs).save(any());
+        verifyNoInteractions(runtime, dispatcher);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"新会话", "你好", "请分析附件"})
+    void unreadableOrEmptyImageCannotGrantAdmission(String text) {
+        setupImage();
+        stubSession();
+        when(images.recognizeWithLogId(any(), anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(new RecognizeResult(" ", 1L));
+        var req = attachment(AGENT, text);
+        assertEquals(HttpStatus.UNPROCESSABLE_ENTITY, assertThrows(ApiRequestException.class,
+                () -> controller.sendMessage(CONV_ID, req)).getStatus());
+        var missing = new ChatMessageRequest("other", text, AGENT, "model", false, "/missing/attachment.png");
+        assertThrows(ApiRequestException.class, () -> controller.sendMessage(CONV_ID, missing));
+        verifyNoInteractions(runtime, assembler, dispatcher, workspace, model);
+    }
+
+    @Test
+    void failedLatestAttachmentReusesBoundOcrAndTargetWithoutRouting() throws Exception {
+        setupRouting();
+        stubSession();
+        var req = attachment(null, "请只分析附件中的第二列");
+        when(chats.listChatMsgByConversationId(CONV_ID)).thenReturn(List.of(
+                new Message("u", 1, "user", req.content(), "req", null, null, "model", "failed", null, null),
+                new Message("a", 2, "assistant", "", "req", AGENT, null, "model", "failed", null, null)));
+        when(imageLogs.findFilePathsByConversationAndRequestIds(eq(CONV_ID), anyList()))
+                .thenReturn(Map.of("req", "image.png"));
+        when(imageLogs.requireRecognizedText(CONV_ID, "req", "image.png")).thenReturn("首轮识别");
+        stream(req);
+        verify(chats).begin(eq(CONV_ID), eq(req), eq("model"), eq(true), anyString());
+        var creation = ArgumentCaptor.forClass(SessionCreateRequest.class);
+        verify(runtime).createSession(creation.capture(), eq("op"), eq("node"));
+        assertEquals(AGENT, creation.getValue().agentId());
+        assertEquals(req.content(), creation.getValue().rawInputText());
+        assertTrue(creation.getValue().inputText().contains("首轮识别"));
+        verifyNoInteractions(recognition, images, routing, logs, model);
+    }
+
+    @Test
+    void invalidImageInStreamReportsErrorAndReleasesPreparation() throws Exception {
+        setupRouting();
+        var body = new StringWriter();
+        verify(invokeStream(attachment(null, "你好"), body)).complete();
+        assertTrue(body.toString().contains("event: error"));
+        assertFalse(body.toString().contains("event: accepted"));
+        var claim = ArgumentCaptor.forClass(String.class);
+        verify(chats).claimPreparation(eq(CONV_ID), claim.capture());
+        verify(chats).releasePreparation(CONV_ID, claim.getValue());
+        verifyNoInteractions(recognition, images, routing, logs, model, runtime, dispatcher);
+    }
+
+    @Test
+    void progressQueryWithActiveTaskShortCircuitsOnBothTransports() throws Exception {
+        setupRouting();
+        var context = new ConversationContext();
+        context.setActiveTaskSessionId("active");
+        when(contexts.loadContext(CONV_ID)).thenReturn(context);
+        when(recognition.recognizeIntent(anyString(), any())).thenReturn(new IntentRecognitionService.IntentResult(
+                IntentRecognitionService.IntentType.FOLLOWUP_QUERY, 1, "progress"));
+        controller.sendMessage(CONV_ID, request(null, "任务进度如何？"));
+        stream(new ChatMessageRequest("stream", "进度如何？", null, "model", false, null));
+        verify(chats, times(2)).releasePreparation(eq(CONV_ID), anyString());
+        verify(chats, never()).begin(anyString(), any(), anyString(), anyBoolean(), anyString());
+        verifyNoInteractions(routing, runtime, dispatcher, workspace, model);
+    }
+
+    @Test
+    void capabilityOverridesMisclassifiedFollowupOnBothTransports() throws Exception {
+        setupRouting();
+        var context = new ConversationContext();
+        context.setActiveTaskSessionId("active");
+        when(contexts.loadContext(CONV_ID)).thenReturn(context);
+        when(recognition.recognizeIntent(anyString(), any())).thenReturn(new IntentRecognitionService.IntentResult(
+                IntentRecognitionService.IntentType.FOLLOWUP_QUERY, 1, "misclassified"));
+        when(routing.getAgentByIntent("FOLLOWUP_QUERY")).thenReturn(Optional.of(AGENT));
+        var req = request(null, "你会什么");
+        controller.sendMessage(CONV_ID, req);
+        stream(new ChatMessageRequest("stream", req.content(), null, "model", false, null));
+        verify(chats, times(2)).finish(eq(CONV_ID), any(), eq("model"),
+                contains("支持表格汇总"), isNull(), eq(0), isNull());
+        verifyNoInteractions(runtime, dispatcher, workspace);
+    }
+
+    @Test
+    void ssePreflightRejectsConflictsAndUnauthorizedRequestsBeforeStartingStream() throws Exception {
+        var mvc = MockMvcBuilders.standaloneSetup(controller).setControllerAdvice(new ApiExceptionHandler()).build();
+        when(chats.listChatMsgByConversationId(CONV_ID)).thenReturn(List.of(
+                new Message("u", 1, "user", "你好", "req", AGENT, null, "model", "succeeded", null, null)));
+        String message = """
+                {"agent_id":"free","request_id":"req","content":"你会什么","model_name":"model","file_path":"image.png"}
+                """;
+        String url = "/api/v1/conversations/conv-1/messages/stream";
+        mvc.perform(post(url).accept("text/event-stream").contentType("application/json").content(message))
+                .andExpect(status().isConflict())
+                .andExpect(r -> assertTrue(r.getResponse().getContentAsString().contains("detail")));
+        when(chats.findUser(CONV_ID, "op")).thenThrow(new ResourceNotFoundException("拒绝访问"));
+        mvc.perform(post(url).accept("text/event-stream").contentType("application/json").content(message))
+                .andExpect(status().isNotFound());
+        verifyNoInteractions(images, contexts, recognition, logs, routing, model, runtime, dispatcher);
+    }
+
+    @Test
+    void missingOperatorCannotStartAnyConversationBoundRequest() {
+        operator.setOperNo(null);
+        var sessions = new SessionQueryController(null, operator, gate, chats);
+        sessions.setCommandService(runtime);
+        var request = attachment(AGENT, "分析图片");
+        assertThrows(ApiRequestException.class, () -> controller.sendMessage(CONV_ID, request));
+        assertThrows(ApiRequestException.class, () -> invokeStream(request, new StringWriter()));
+        assertThrows(ApiRequestException.class, () -> sessions.createSession(
+                new SessionCreateRequest(AGENT, "计算1+1", "model", null, CONV_ID)));
+        verifyNoInteractions(chats, images, configuration, contexts, recognition, logs, routing, model, runtime);
+    }
+
+    @Test
+    void preparedConversationOnlyAdmitsItsCurrentOwner() {
+        var repository = new ChatRepository(null, null);
+        var conversation = mock(ChatConversation.class);
+        when(conversation.activeRequestId()).thenReturn("current");
+        repository.requirePreparation(conversation, "current");
+        for (String token : new String[] {"expired", null}) {
+            var failure = assertThrows(ApiRequestException.class,
+                    () -> repository.requirePreparation(conversation, token));
+            assertEquals(HttpStatus.CONFLICT, failure.getStatus());
+        }
+    }
+
+    @Test
+    void snakeCaseHttpPayloadUsesOriginalQuestionForStandaloneAndChat() throws Exception {
+        var sessions = new SessionQueryController(null, operator, gate, chats);
+        sessions.setCommandService(runtime);
+        var mvc = MockMvcBuilders.standaloneSetup(sessions, controller)
+                .setControllerAdvice(new ApiExceptionHandler()).build();
+        mvc.perform(post("/api/v1/sessions").contentType("application/json").content("""
+                {"agent_id":"free","input_text":"执行脚本","raw_input_text":"你会什么","conversation_id":"conv-1"}
+                """)).andExpect(status().isUnprocessableEntity())
+                .andExpect(result -> assertTrue(result.getResponse().getContentAsString(
+                        java.nio.charset.StandardCharsets.UTF_8).contains("支持表格汇总")));
+        mvc.perform(post("/api/v1/conversations/conv-1/messages").contentType("application/json").content("""
+                {"agent_id":"free","request_id":"req","content":"你会什么","model_name":"model"}
+                """)).andExpect(status().isOk());
+        verifyNoInteractions(runtime, dispatcher);
+    }
+
+    @Test
+    void concreteRequestCreatesOnlyOneSession() throws Exception {
+        stubSession();
+        when(model.generate(anyString(), anyList())).thenReturn("{\"accepted\":true}");
+        stream(request(AGENT, "恒大暴雷"));
+        verify(model).generate(anyString(), anyList());
+        verify(runtime).createSession(
+                new SessionCreateRequest(AGENT, "恒大暴雷", "model", "恒大暴雷", CONV_ID), "op", "node");
+        verifyNoInteractions(assembler, dispatcher);
+    }
+
+    private void stubSession() {
+        var task = mock(AgentSessionView.class);
+        when(task.id()).thenReturn("session");
+        when(task.status()).thenReturn("running");
+        when(runtime.createSession(any(), eq("op"), eq("node"))).thenReturn(task);
+    }
+
+    private void setupImage() {
+        doReturn(new MockMultipartFile("upload", "image.png", "image/png", new byte[] {1}))
+                .when(chat).loadLocalFile("image.png");
+        when(images.recognizeWithLogId(any(), anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(new RecognizeResult("首轮识别", 1L), new RecognizeResult("漂移识别", 2L));
+    }
+
+    private void setupRouting() {
+        supervisorProperties.setEnabled(false);
+        properties.setIntentRecognitionEnabled(true);
+        when(recognition.recognizeIntent(anyString(), any())).thenReturn(new IntentRecognitionService.IntentResult(
+                IntentRecognitionService.IntentType.GENERAL_CHAT, 1, "test"));
+        when(routing.getAgentByIntent("GENERAL_CHAT")).thenReturn(Optional.of(AGENT), Optional.of("drift"));
+    }
+
+    private ChatMessageRequest attachment(String agent, String text) {
+        return new ChatMessageRequest("req", text, agent, "model", false, "image.png");
+    }
+
+    @Test
+    void unauthorizedConversationStopsBeforeProfileOrReply() {
+        when(chats.findUser(CONV_ID, "op")).thenThrow(new ApiRequestException(HttpStatus.NOT_FOUND, "拒绝访问"));
+        assertThrows(ApiRequestException.class, () -> controller.sendMessage(CONV_ID, request(AGENT, "你会什么")));
+        verifyNoInteractions(configuration, model, runtime, dispatcher);
+        verify(chats, never()).begin(anyString(), any(), anyString(), anyBoolean(), anyString());
+    }
+
+    @Test
+    void failedTurnCanRetryInPlace() {
+        var req = request(AGENT, "计算 6*7");
+        when(chats.listChatMsgByConversationId(CONV_ID)).thenReturn(List.of(new Message(
+                "u", 1, "user", req.content(), "req", AGENT, null, "model", "failed", null, null)));
+        var task = mock(AgentSessionView.class);
+        when(task.id()).thenReturn("task");
+        when(task.status()).thenReturn("running");
+        when(runtime.createSession(any(), eq("op"), eq("node"))).thenReturn(task);
+        controller.sendMessage(CONV_ID, req);
+        verify(chats).begin(eq(CONV_ID), eq(req), eq("model"), eq(true), anyString());
+        verify(chats).finish(eq(CONV_ID), eq(req), eq("model"), anyString(), isNull(), eq(0), eq("task"));
+        verifyNoInteractions(model, dispatcher);
+    }
+
+    @Test
+    void standaloneCreationRejectsBeforeRuntimeAndPrefersOriginalInput() {
+        var sessions = new SessionQueryController(null, operator, gate, chats);
+        sessions.setCommandService(runtime);
+        var failure = assertThrows(ApiRequestException.class, () -> sessions.createSession(
+                new SessionCreateRequest(AGENT, "运行脚本", "model", "你会什么", CONV_ID)));
+        assertEquals(HttpStatus.UNPROCESSABLE_ENTITY, failure.getStatus());
+        assertTrue(failure.getMessage().contains("支持表格汇总"));
+        verify(chats).findUser(CONV_ID, "op");
+        verifyNoInteractions(model, runtime, dispatcher);
+    }
+
+    private ChatMessageRequest request(String agent, String text) {
+        return new ChatMessageRequest("req", text, agent, "model", false, null);
+    }
+
+    private String stream(ChatMessageRequest req) throws Exception {
+        var body = new StringWriter();
+        verify(invokeStream(req, body)).complete();
+        String sse = body.toString();
+        assertTrue(sse.startsWith("event: accepted\n"), sse);
+        assertTrue(sse.contains("event: complete\n"), sse);
+        assertFalse(sse.contains("event: error"));
+        assertFalse(sse.contains("task_dispatched"));
+        return sse;
     }
 
     private AsyncContext invokeStream(ChatMessageRequest req, StringWriter body) throws Exception {
@@ -252,25 +566,4 @@ class ChatControllerIntakeDowngradeTest {
         return asyncContext;
     }
 
-    private ConversationView emptyView() {
-        return new ConversationView(
-                CONV_ID,
-                "测试对话",
-                "deepseek-chat",
-                "idle",
-                null,
-                null,
-                null,
-                null,
-                List.of(),
-                0,
-                true,
-                false,
-                null,
-                false,
-                0,
-                0,
-                0,
-                0);
-    }
 }

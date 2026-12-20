@@ -33,6 +33,7 @@
 | 任务耗时与进度（Item 11） | 多 Run 首次启动时间与 PC 进度展示 | ✅ 已完成 | 恢复后按首次启动时间计算耗时，兼容历史会话，移除重复的后台进度列表 |
 | 日志与链路追踪（Item 12） | 全链路 MDC 透传与中文交易日志补全 | ✅ 已完成 | 跨线程池/Reactor/心跳/MCP 全链路透传 `[risk-agent,traceId,spanId]` 与 `[operNo\|convId\|sessionId\|runId\|jobId]`，补齐 9 大交易节点中文主线日志与耗时，消除 5 秒空转 INFO 刷屏与 `SandboxRenewResponse@xxx` 脏日志 |
 | 邮件交互（Item 13） | PC 工作区产物统一「发邮件」按钮与默认勾选 | ✅ 已完成 | 移除产物每行重复「发邮件」按钮，在「工作区产物」顶栏「收起」左侧放置统一「发邮件」按钮，弹窗升级为对齐手机端的多选并默认勾选 `.pdf`/`.xlsx`/`.xls`、排除 `.md`（0 后端改动，0 新增依赖） |
+| 聊天与任务准入 | 自由模式与受控工作流共用任务准入 | 分支验证通过，待审查 | 同步、SSE、意图路由、主控派发和独立建会话均在任务写入前检查，寒暄与纯能力咨询直接回复 |
 
 ---
 
@@ -464,14 +465,9 @@
 
 #### 核心方案
 1. **对话上下文严格隔离（`ChatService` / `ChatLimits`）**：
-   - **受控工作流智能体**（绑定声明 `workflow` 清单的总控 SKILL）：`input` 严格仅传当轮用户原话（`request.content()`），不拼接历史消息与 `summary`；
+   - **受控工作流智能体**（绑定声明 `workflow` 清单的总控 SKILL）：`input` 仅传本轮原话和有效附件的识别结果，不拼接历史消息与 `summary`；
    - **自由模式智能体**：仅保留同 `agentId` 的成功成对消息，按 `requestId` 剔除关联 `cancelled`/`stopped`/`failed` 任务的消息对与主智能体静态任务看板，移除跨智能体 `summary`，字符上限收紧为 `FREE_AGENT_MAX_HISTORY_CHARACTERS = 3000`。
-2. **入口前置轻量准入门禁与降级（`WorkflowIntakeGateService` / `ChatController` / `RuntimeConfigurationRepository`）**：
-   - 仅作用于显式 `@agentId` 且绑定受控 `workflow` 清单的智能体；附件输入与超过 `max-llm-check-chars`（默认 120 字）的长文本零额外延迟直通；
-   - **第一层（零耗时确定性快筛）**：拦截空白、纯标点与常见纯寒暄/测试短语；
-   - **第二层（轻量通用 LLM 判定，零领域硬编码、严格 fail-open）**：动态读取智能体名称、说明与总控 SKILL 简介，宁宽勿严；使用固定 4 线程 + 容量 64 的有界守护线程池执行短超时（默认 3000 ms）判定，超时 `cancel(true)`、队列满拒绝、异常或非法 JSON 均严格 fail-open 放行，容器关闭时 `shutdownNow` 释放线程；
-   - **请求级总控画像缓存**：通过 `RuntimeConfigurationRepository.openOrchestratorProfileScope()` 在同步/流式单次请求作用域内复用 `findOrchestratorProfile` 结果，避免门禁与任务构造重复查库；
-   - **拦截降级**：`platform.supervisor.enabled=true` 时移除 `agentId` 自动降级转交主智能体回复（同步走 `handleSync`，流式走 `streamWithSupervisor` 推送标准 SSE 事件），不创建 `jng_agent_session`、不拉起沙箱；`supervisor` 关闭时通过 `ChatService.recordDirectReply`（带 `content`/`agentId`/`modelName` 幂等校验）直接落库礼貌引导回复。
+2. 初版仅检查显式选择的受控工作流，主控开启时将被拦截的消息交回主控。这部分已由下节的共享准入替代。保留请求级总控画像缓存，供准入与任务上下文隔离复用。
 
 #### 涉及文件
 - **后端生产代码（相对 `src/main/java/com/hzbank/risk/newsagent/`）**：
@@ -491,9 +487,45 @@
 #### 内网待执行 SQL
 无（零 DDL，不改动任何 SKILL、前端或门禁四件套）。
 
-#### 已知事项
-1. 流式接口在进入 `evaluate` 或 `recordDirectReply` 阶段抛出未捕获异常（如 409 对话忙、DB 异常）时，沿用基线外层异常处理逻辑直接关闭 SSE 连接，未推送 `error` 事件，后续可与 `prepareMessageTurn` 统一补齐；
-2. 入口门禁仅拦截显式 `@agentId`；当 `supervisor` 关闭且意图识别开启时，由意图路由自动选中的工作流智能体会绕过前置门禁（上下文隔离仍对其生效）。
+### （十六）所有子智能体共用新任务准入
+
+#### 功能和执行顺序
+- 同步 `/messages` 与 SSE `/messages/stream` 共用 `ChatController.processMessage`。先由 `ChatService.inspectIncoming` 校验操作员与对话归属、原请求身份和并发状态，再读附件、加载意图上下文和写识别日志。需要 OCR 或自动路由时，在短事务内用 `active_request_id` 和 `active_since` 临时占用会话，外调不持有行锁。消息事务校验并接管占用，失败或查询短路只释放自己的临时占用。
+- `TurnInput` 区分原请求与服务端衍生信息。用户消息保留原话和显式目标，助手消息记录实际路由目标。附件路径、识别文本及本轮请求 ID 通过已有图片日志关联。直连 `rawInputText` 为原话，任务输入附加识别内容。仅自由模式可补充同目标已成功的历史。主控收到原话和识别结果，派发工具仍负责编写子任务摘要。
+- 已保存请求重放按会话、请求 ID、正文、显式目标、指定模型及原始附件路径核对。一致则复用已有视图，不重复识别、留痕或派发。不同内容复用同键返回 409。仅最新失败轮次允许原位重试，复用已绑定的识别结果与助手消息实际目标。已有会话重试、人工检查点、异步恢复和调试 `/runs` 不创建新子任务，保持原有处理方式。
+- 自由模式和受控工作流均先按完整语句区分寒暄、无对象输入、询问能力范围与要求执行具体操作。明确咨询只引用目标公开名称和说明，缺少说明时如实提示，未指定目标时引导选择，不探测环境、不显示内部提示或判定理由。直答完成一对消息，不创建任务卡、任务会话、队列项、沙箱或归档产物，不回流主控。SSE 返回 `accepted`、`complete`。主控关闭时显式选择、意图路由和默认目标同样适用。
+- 无显式目标且开启主控时，明确的寒暄或能力咨询在注册工具前直答。简短同意仅在当前用户同一会话中，紧邻成功的主控执行确认问题时有效。`dispatch_subagent` 先查目标白名单及已有派发键，再对新任务按用户原话判定。工具改写或引用不能充当用户请求。写入或编辑主控文档前复用本轮准入状态。拒绝后不能再次派发或写入文件。
+- 无主控且意图为 `FOLLOWUP_QUERY` 时，仅已有可跟进任务且明确询问进度、无新附件的消息在两种入口直接返回当前视图。误分为跟进的能力咨询继续按目标公开说明直答。
+- 独立 `POST /api/v1/sessions` 绑定对话时先核验归属，使用 `raw_input_text`，缺省使用 `input_text`。拒绝返回 HTTP 422 及公开答复，不写聊天消息。通过后保留 201。聊天和独立建会话请求兼容 snake_case 和现有驼峰字段。
+
+#### 修复前后证据
+在 `0b48e3e` 上先加回归，四类专项共 108 项，25 失败、1 错误。修复后补充反例、HTTP 协商与写文件工具测试，四类专项共 124 项全部通过。下表为模拟模型、仓储、工具及运行时边界的观察结果。
+
+| 检查项 | 修复前 | 修复后与测试位置 |
+| --- | --- | --- |
+| 能力范围与执行 | “你能生成哪些文件格式？”“你能分析哪些文件？”“你能运行什么代码？”会触发任务，“请分析一下”被当作明确执行 | `WorkflowIntakeGateServiceTest`、`ChatControllerIntakeDowngradeTest.scopeQuestionNeverCreatesSessionInSyncOrStream` 与 `SubagentIntakeDispatchTest` 验证模型不可用时仍直答，派发改写不建任务。含具体对象的问句、混合请求、短算式与“恒大暴雷”有放行对照 |
+| 确认和时序 | “是否要重试？”“是否继续分析恒大暴雷？”“需要我生成报告吗？”之后的“好的”被拦 | `shortConsentOnlyConfirmsAnImmediateExecutionQuestion`、`noConsentForStaleFailedOrOtherTargetQuestions` 覆盖上述确认及失败、过时、其他目标和普通聊天反例 |
+| 归属及错误响应 | 两种入口在拒绝前已读图、做意图识别或留痕。流式客户端仅接受 SSE 时预检异常还会触发内容协商错误 | `ownershipIsRequiredBeforeOcrOrRouting` 验证拒绝前无上述调用。`ssePreflightRejectsConflictsAndUnauthorizedRequestsBeforeStartingStream` 用真实请求头验证流建立前返回 409 或 404 JSON |
+| 附件和重放 | OCR 覆盖用户约束，重放发生识别或目标漂移，缺失附件也可能建任务 | `successfulOcrRetainsUserInstructionAndOnlyEnrichesExecution`、`sameRequestReplaysWithoutOcrOrRoutingAndRejectsChangedPayload`、`failedLatestAttachmentReusesBoundOcrAndTargetWithoutRouting` 验证原文与识别结果分离、跨入口重放只有一次识别和建任务、异载荷拒绝、失败原位重试 |
+| 其他入口 | 跟进短路在两个入口行为不同，主控可能先写文件，独立接口 snake_case 原话未生效 | `progressQueryWithActiveTaskShortCircuitsOnBothTransports`、`capabilityOverridesMisclassifiedFollowupOnBothTransports`、`rejectionBeforeWorkspaceWritePreventsArchiveAndSubsequentDispatch` 及 MockMvc 双接口用例通过 |
+
+#### 涉及文件
+以下 Java 路径分别相对 `src/main/java/com/hzbank/risk/newsagent/` 与 `src/test/java/com/hzbank/risk/newsagent/`。
+- 新增生产文件 `common/platform/constant/IntakeMessages.java`。
+- 修改生产文件 `common/platform/exception/ApiExceptionHandler.java`、`config/platform/WorkflowIntakeGateProperties.java`、`controller/platform/{ChatController,SessionQueryController}.java`、`dto/platform/{ChatDtos,RuntimeRequests}.java`、`repository/platform/{ChatRepository,JngAigcImageParseLogRepository}.java`、`runtime/supervisor/{DispatchSubagentTool,WorkspaceEditFileTool,WorkspaceWriteFileTool}.java`、`service/platform/{WorkflowIntakeGateService,ChatService,SupervisorChatService,SubagentTaskDispatcher}.java`。
+- 新增测试 `service/platform/SubagentIntakeDispatchTest.java`。
+- 修改测试 `controller/platform/{ChatControllerDetailTest,ChatControllerIntakeDowngradeTest}.java`、`service/platform/{ChatServiceContextIsolationTest,WorkflowIntakeGateServiceTest,AsyncServiceJobEngineTest}.java`。
+- 发布说明 `docs/release-1218/README.md`。
+
+#### 配置与限制
+- 沿用上一节 `platform.workflow-intake-gate` 的三个配置项及环境变量。默认开启，关闭时跳过准入，仍校验归属、附件和幂等。工作流核心门禁、SKILL、前端、依赖和本地配置均未改动。
+- 未命中快筛的短文本交轻量模型判定。超过配置长度、超时、队列满、异常或响应非法时沿用原策略放行。少见措辞可能被误判，能力回复取决于目标公开说明。主控处理不确定请求时，工具调用之前已发出的流式文本无法撤回。
+- 空白正文仍由 `@NotBlank` 拒绝。只有成功读取、有非空识别结果且有日志 ID 的附件可作为执行依据。无效附件同步返回 422，已建立的流发送 `error` 后结束。附件身份比较原始路径，不比较文件字节。重放必须携带原路径。旧版已丢失的原话或原始目标无法回填，重放不匹配时返回 409。停用的普通问答开关 `web_search_enabled` 不参与当前智能体链路的幂等判定。
+- 外调预占期间并发请求返回 409，异常退出沿用会话过期回收机制。预处理失败、查询短路等未保存消息的请求没有可复用的消息对，重新提交仍可能产生识别留痕。
+- 真实 Docker OpenSandbox 由独立隔离测试覆盖。应用端到端、真实模型及业务库待独立复审后验证。本轮未操作用户会话或业务数据。
+
+#### 内网待执行 SQL
+无。无需 DDL、数据迁移或种子脚本。
 
 ---
 
@@ -557,10 +589,10 @@ platform:
     enable-updown-name-reverse-lookup: true    # 渠道 C 无客户号的关联企业是否按企业名反查客户号
     single-call-timeout-ms: 30000              # 单次远端 Lucene 或关联图谱调用超时保护（毫秒）
     preview-sample-limit: 15                   # 回传给模型的精简摘要代表客户样例条数上限
-  # 受控工作流智能体入口前置轻量准入门禁（Item 14，绑定 WorkflowIntakeGateProperties，均有默认值）
+  # 所有子智能体新任务准入（兼容 Item 14，绑定 WorkflowIntakeGateProperties，均有默认值）
   workflow-intake-gate:
-    enabled: true                              # 门禁总开关（仅作用于显式 @ 受控工作流智能体）
-    max-llm-check-chars: 120                   # 超过该字数的短文本直通不做轻量 LLM 判定
+    enabled: true                              # 门禁总开关（含自由模式、工作流、路由与主控派发）
+    max-llm-check-chars: 120                   # 超过该字数跳过轻量 LLM 判定
     llm-timeout-ms: 3000                       # 轻量 LLM 判定超时阈值（毫秒），超时按 fail-open 放行
 ```
 
@@ -593,12 +625,13 @@ platform:
 
 ## 六、本地验证基线
 
-- **Java 17 平台 `mvn verify -DrunOpenSandboxLive=true`** 构建成功，250 项通过，0 失败，0 错误，0 跳过，含真实 Docker OpenSandbox 隔离与非 ASCII 中文标签实测；Item 14 全部 6 个新增及修改生产 Java 类 Checkstyle 0 违规。
+- **Java 17 平台 `mvn verify -DrunOpenSandboxLive=true`** 构建成功，334 项通过，0 失败，0 错误，0 跳过，含真实 Docker OpenSandbox 隔离与非 ASCII 中文标签实测。共享准入改动的 16 个生产类和 6 个测试类均通过 Checkstyle 10.26.1。
 - **Java 17 独立 MCP `mvn -f risk-news-mcp/pom.xml verify`**：`BUILD SUCCESS`（**2 项测试：2 通过，0 失败，0 错误，0 跳过**）
 - **前端 `web/` 回归**：
   - `pnpm test` 共 24 项通过，0 失败，0 跳过（`asyncJobUtils.test.js`、`taskMailSelection.test.js` 和 `waitingAsyncJobComposables.test.js`）。
   - `pnpm build`：`vite build --mode production` 构建成功（0 构建错误）
 - **专项测试覆盖**：
+  - 共享准入相关测试共 124 项通过，含 `WorkflowIntakeGateServiceTest` 71 项、`ChatControllerIntakeDowngradeTest` 38 项、`SubagentIntakeDispatchTest` 9 项、`ChatServiceContextIsolationTest` 6 项。
   - `Stage4V2SeedWorkflowValidationTest`：3/3 通过（v2 YAML 合法性、5 个新版本校验和与资产复制、受控工具仅对 v2 挂载不对 v1/普通聊天挂载、v2 阶段四两节约束与 SKILL 资产零误报）
   - `Stage4ScreeningHarnessE2ETest`：3/3 通过
   - `CustomerScreeningServiceTest`：11/11 通过

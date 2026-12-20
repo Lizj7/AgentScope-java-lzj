@@ -57,7 +57,7 @@ class ChatControllerDetailTest {
         OperBaseInfo operator = new OperBaseInfo();
         operator.setOperNo("user");
         ChatController controller = new ChatController(
-                service, mapper, operator, null, null, null, null, null, null, null, null, null, null, null);
+                service, mapper, operator, null, null, null, null, null, null, null, null, null, null);
 
         assertEvents(mobile, controller.getMobileConversationDetail("chat"));
         assertEvents(desktop, controller.getConversationDetail("chat"));
