@@ -1,5 +1,9 @@
 package com.hzbank.risk.newsagent.service.platform;
 
+import com.hzbank.risk.newsagent.util.MdcScope;
+import com.hzbank.risk.newsagent.util.SessionTraceCache;
+import com.hzbank.risk.newsagent.util.MdcUtils;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hzbank.risk.newsagent.common.platform.constant.RecordStatus;
 import com.hzbank.risk.newsagent.config.platform.PlatformProperties;
@@ -74,7 +78,7 @@ public class AsyncServiceJobDispatcher {
         if (!dispatching.compareAndSet(false, true)) {
             return;
         }
-        try {
+        try (MdcScope ignored = MdcScope.newTask()) {
             dispatchAvailable();
         } finally {
             dispatching.set(false);
@@ -89,13 +93,24 @@ public class AsyncServiceJobDispatcher {
             if (job == null) {
                 return;
             }
-            try {
-                executor.execute(() -> execute(job));
+            String trace = SessionTraceCache.resolve(job.getSessionId());
+            try (MdcScope ignored = jobScope(job, trace)) {
+                executor.execute(() -> {
+                    try (MdcScope task = jobScope(job, trace)) {
+                        execute(job);
+                    }
+                });
             } catch (RejectedExecutionException full) {
                 jobs.requeue(job);
                 return;
             }
         }
+    }
+
+    /** 作业认领后立即隔离轮询或事件源的上下文。 */
+    private MdcScope jobScope(JngAsyncServiceJobEntity job, String trace) {
+        return MdcScope.withTaskContext(trace, null, null, null,
+                job.getSessionId(), job.getRunId(), job.getId());
     }
 
     /** 【asyncServiceJobExecutor】外部调用全程不持有事务，不占用模型槽位或沙箱。 */
@@ -111,6 +126,9 @@ public class AsyncServiceJobDispatcher {
             heartbeat = scheduler.scheduleAtFixedRate(execution::heartbeat,
                     Instant.now().plusSeconds(1), Duration.ofSeconds(1));
             var session = sessions.selectById(job.getSessionId());
+            MdcScope.putId(MdcUtils.OPER_NO, session.getOperNo());
+            MdcScope.putId(MdcUtils.CONV_ID, session.getConversationId());
+            execution.snapshot = MdcUtils.getCopyOfContextMap();
             execution.workDir = materializer.resolveTaskWorkDir(
                     session.getConversationId(), job.getSessionId(), session.getOperNo());
             var handler = registry.require(job.getToolName());
@@ -155,6 +173,8 @@ public class AsyncServiceJobDispatcher {
         private volatile boolean cancelled;
         private Path workDir;
         private int ticks;
+        // 定时器先启动，读取会话后原子发布含操作员和对话标识的完整快照。
+        private volatile Map<String, String> snapshot = MdcUtils.getCopyOfContextMap();
 
         /** 返回作业 ID。 */
         @Override
@@ -196,14 +216,16 @@ public class AsyncServiceJobDispatcher {
 
         /** 【心跳调度器】每秒检测取消，每三分之一租期续约一次。 */
         private void heartbeat() {
-            try {
-                int seconds = properties.getRuntimeLeaseSeconds();
-                boolean renew = ++ticks % Math.max(1, seconds / 3) == 0;
-                if (renew ? !jobs.renew(job, seconds) : isCancelled()) {
-                    cancel();
+            try (MdcScope ignored = MdcScope.withSnapshot(snapshot)) {
+                try {
+                    int seconds = properties.getRuntimeLeaseSeconds();
+                    boolean renew = ++ticks % Math.max(1, seconds / 3) == 0;
+                    if (renew ? !jobs.renew(job, seconds) : isCancelled()) {
+                        cancel();
+                    }
+                } catch (RuntimeException unavailable) {
+                    log.warn("Unable to check async lease for {}", jobId());
                 }
-            } catch (RuntimeException unavailable) {
-                log.warn("Unable to check async lease for {}", jobId());
             }
         }
 

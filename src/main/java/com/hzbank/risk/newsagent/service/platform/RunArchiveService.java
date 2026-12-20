@@ -1,5 +1,9 @@
 package com.hzbank.risk.newsagent.service.platform;
 
+import com.hzbank.risk.newsagent.util.MdcScope;
+import com.hzbank.risk.newsagent.util.SessionTraceCache;
+import com.hzbank.risk.newsagent.util.MdcUtils;
+
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -132,6 +136,18 @@ public class RunArchiveService {
         if (sessionId == null || sessionId.isBlank()) {
             return;
         }
+        var parent = MdcUtils.getCopyOfContextMap();
+        boolean sameRun = sessionId.equals(parent.get(MdcUtils.SESSION_ID))
+                && runId != null && runId.equals(parent.get(MdcUtils.RUN_ID));
+        String job = sameRun ? parent.get(MdcUtils.JOB_ID) : null;
+        try (MdcScope ignored = MdcScope.withTaskContext(SessionTraceCache.resolve(sessionId),
+                null, operNo, conversationId, sessionId, runId, job)) {
+            archiveRun(sessionId, runId, operNo, conversationId);
+        }
+    }
+
+    /** 在已绑定本次会话的作用域内执行归档与去重。 */
+    private void archiveRun(String sessionId, String runId, String operNo, String conversationId) {
         String normalizedRunId = runId == null || runId.isBlank() ? null : runId.trim();
         String dedupKey = normalizedRunId == null ? sessionId : sessionId + ":" + normalizedRunId;
         if (!archivingRuns.add(dedupKey)) {
@@ -146,6 +162,7 @@ public class RunArchiveService {
             }
             String resolvedConversationId = conversationId == null || conversationId.isBlank()
                     ? lookupConversationId(sessionId) : conversationId;
+            MdcScope.putId(MdcUtils.CONV_ID, resolvedConversationId);
             // 1. 聚合查询会话、阶段产物与跨运行的推理事件（锁外只读，避免拉长数据库锁持有时间）
             List<AgentSessionSummaryProjection> sessions = sessionMapper.findSummaryById(sessionId, null);
             AgentSessionSummaryProjection sessionSummary = sessions.isEmpty() ? null : sessions.get(0);

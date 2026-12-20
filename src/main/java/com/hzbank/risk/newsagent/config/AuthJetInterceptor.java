@@ -1,5 +1,8 @@
 package com.hzbank.risk.newsagent.config;
 
+import com.hzbank.risk.newsagent.util.MdcScope;
+import com.hzbank.risk.newsagent.util.MdcUtils;
+
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.StrUtil;
 import com.alibaba.fastjson2.JSONObject;
@@ -28,7 +31,7 @@ import java.util.List;
 public class AuthJetInterceptor implements AsyncHandlerInterceptor {
 
     private static final List<String> OPEN_API_WHITE_LIST = CollUtil.newArrayList(
-            "swagger-ui", "api-docs", "favicon.ico", "doc.html", "webjars","/actuator/health"
+            "swagger-ui", "api-docs", "favicon.ico", "doc.html", "webjars", "/actuator/health"
     );
 
     private static final List<String> WHITE_LIST = CollUtil.newArrayList(
@@ -53,6 +56,7 @@ public class AuthJetInterceptor implements AsyncHandlerInterceptor {
     @Value("${platform.local-default-node-no:000000}")
     private String localDefaultNodeNo;
 
+    /** 在请求作用域内完成认证和操作员绑定。 */
     @Override
     public boolean preHandle(@NotNull HttpServletRequest request, @NotNull HttpServletResponse response,
                              @NotNull Object handler) {
@@ -64,6 +68,7 @@ public class AuthJetInterceptor implements AsyncHandlerInterceptor {
         }
         // 登入
         login(request);
+        MdcScope.putId(MdcUtils.OPER_NO, operBaseInfo.getOperNo());
         return true;
     }
 

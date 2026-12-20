@@ -31,6 +31,7 @@ public class ResponseBodyAdviceController implements ResponseBodyAdvice<Object> 
 
     private static final String TRACE_ID = "trace-id";
 
+    /** 仅处理统一响应体。 */
     @Override
     public boolean supports(MethodParameter methodParameter,
                             @NotNull Class<? extends HttpMessageConverter<?>> converterType) {
@@ -38,6 +39,7 @@ public class ResponseBodyAdviceController implements ResponseBodyAdvice<Object> 
         return methodParameter.getParameterType() == ResultObject.class;
     }
 
+    /** 补齐错误码并覆盖同名追踪头，避免重复响应头。 */
     @Override
     public Object beforeBodyWrite(Object object, @NotNull MethodParameter methodParameter, @NotNull MediaType mediaType,
                                   @NotNull Class<? extends HttpMessageConverter<?>> converterType,
@@ -53,7 +55,7 @@ public class ResponseBodyAdviceController implements ResponseBodyAdvice<Object> 
         // 链路跟踪需要的 traceId ，增加头 trace-id ，值 MdcUtils.getTraceId()
         String traceId = MdcUtils.getTraceId();
         if (StrUtil.isNotBlank(traceId)) {
-            serverHttpResponse.getHeaders().add(TRACE_ID, traceId);
+            serverHttpResponse.getHeaders().set(TRACE_ID, traceId);
         }
         return object;
     }

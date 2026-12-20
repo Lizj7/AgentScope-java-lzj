@@ -1,5 +1,7 @@
 package com.hzbank.risk.newsagent.service.platform;
 
+import com.hzbank.risk.newsagent.util.SessionTraceCache;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -149,6 +151,7 @@ public class RuntimeCommandService {
                 sessionCommandRepository.checkpoint(
                         locked, created.runId(), request.inputText(), request.conversationId(), null);
         // 事务提交后再投递至异步执行器，避免未提交读导致的脏读问题
+        SessionTraceCache.remember(created.sessionId());
         runAfterTransactionCommit(() -> executionCoordinator.submitCheckpointAsync(checkpoint));
         return sessionQueryRepository.findById(created.sessionId()).orElseThrow();
     }
@@ -172,6 +175,7 @@ public class RuntimeCommandService {
         }
         requireCheckpoint(session);
         if (journalService.retryAsyncJob(sessionId)) {
+            SessionTraceCache.remember(sessionId);
             return sessionQueryRepository.findById(sessionId).orElseThrow();
         }
         AgentDefinition agent =
@@ -188,6 +192,7 @@ public class RuntimeCommandService {
                 sessionCommandRepository.startRecoveryRun(session, agent.modelName(), prompt);
         RuntimeCheckpoint checkpoint =
                 sessionCommandRepository.checkpoint(session, runId, prompt, conversationId, null);
+        SessionTraceCache.remember(sessionId);
         runAfterTransactionCommit(() -> executionCoordinator.submitCheckpointAsync(checkpoint));
         return sessionQueryRepository.findById(sessionId).orElseThrow();
     }
@@ -271,6 +276,7 @@ public class RuntimeCommandService {
                         updatedWorkflowState,
                         session.bindingSnapshotJson(),
                         resume.externalResult());
+        SessionTraceCache.remember(sessionId);
         runAfterTransactionCommit(() -> executionCoordinator.submitCheckpointAsync(checkpoint));
         return sessionQueryRepository.findById(sessionId).orElseThrow();
     }

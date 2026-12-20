@@ -1,5 +1,7 @@
 package com.hzbank.risk.newsagent.runtime;
 
+import com.hzbank.risk.newsagent.util.MdcUtils;
+
 import com.hzbank.risk.newsagent.common.platform.constant.ErrorMessages;
 import com.hzbank.risk.newsagent.common.platform.constant.McpTransports;
 import com.hzbank.risk.newsagent.common.platform.constant.RuntimeLimits;
@@ -120,6 +122,9 @@ public class McpClientFactory {
                 throw new IllegalStateException(
                         ErrorMessages.MCP + binding.name() + ErrorMessages.HAS_NO_HTTP_URL);
             }
+            // 客户端回调可能运行在 SDK 自有线程，建连时固定本次运行的追踪标识。
+            String trace = MdcUtils.getTraceId() == null ? MdcUtils.newTraceId() : MdcUtils.getTraceId();
+            String span = MdcUtils.getSpanId() == null ? MdcUtils.newSpanId() : MdcUtils.getSpanId();
             builder.streamableHttpTransport(expand(binding.url()))
                     .headers(resolveReferences(binding.headerEnvironmentReferences()))
                     // per-request 动态注入三级 ID：customizer 闭包直接捕获 final 参数，
@@ -129,6 +134,10 @@ public class McpClientFactory {
                     // 此处 header 保留供直连场景使用。
                     .httpRequestCustomizer(
                             (reqBuilder, method, uri, body, ctx) -> {
+                                reqBuilder.setHeader("traceparent", MdcUtils.getTraceparent(trace, span));
+                                reqBuilder.setHeader("X-B3-TraceId", trace);
+                                reqBuilder.setHeader("X-B3-SpanId", span);
+                                reqBuilder.setHeader("X-B3-Sampled", "1");
                                 if (conversationId != null) {
                                     reqBuilder.header(HEADER_CONVERSATION_ID, conversationId);
                                 }

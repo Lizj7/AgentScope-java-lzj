@@ -24,6 +24,7 @@ public class NasArchiveExecutorConfiguration {
     @Bean("nasArchiveExecutor")
     public TaskExecutor nasArchiveExecutor() {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setTaskDecorator(new ContextPropagatingTaskDecorator());
         executor.setCorePoolSize(5);
         executor.setMaxPoolSize(10);
         executor.setQueueCapacity(200);
@@ -31,7 +32,8 @@ public class NasArchiveExecutorConfiguration {
         executor.setWaitForTasksToCompleteOnShutdown(true);
         executor.setAwaitTerminationSeconds(30);
         // 队列满时静默丢弃：归档属尽力而为的旁路能力，不可反噬主流程
-        executor.setRejectedExecutionHandler((r, ex) -> log.warn("[NAS-ARCHIVE] queue full, dropping one archive task"));
+        executor.setRejectedExecutionHandler(
+                (r, ex) -> log.warn("[NAS-ARCHIVE] queue full, dropping one archive task"));
         executor.initialize();
         return executor;
     }

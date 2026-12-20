@@ -1,7 +1,6 @@
 package com.hzbank.risk.newsagent.util;
 
 import cn.hutool.core.map.MapUtil;
-import com.hzbank.risk.newsagent.constant.CommonConstant;
 import org.slf4j.MDC;
 
 import java.util.Map;
@@ -14,9 +13,38 @@ import java.util.Map;
 @SuppressWarnings("unused")
 public class MdcUtils {
 
-    private final static String TRACE_ID = "traceId";
+    public static final String TRACE_ID = "traceId";
 
-    private final static String SPAN_ID = "spanId";
+    public static final String SPAN_ID = "spanId";
+
+    public static final String OPER_NO = "operNo";
+    public static final String CONV_ID = "convId";
+    public static final String SESSION_ID = "sessionId";
+    public static final String RUN_ID = "runId";
+    public static final String JOB_ID = "jobId";
+
+    /** 生成 128 位链路标识。 */
+    public static String newTraceId() {
+        return java.util.UUID.randomUUID().toString().replace("-", "");
+    }
+
+    /** 生成 64 位执行段标识。 */
+    public static String newSpanId() {
+        return newTraceId().substring(0, LENGTH);
+    }
+
+    /** 在当前作用域内补全追踪标识并同步 B3 键。 */
+    public static String ensureTraceIds() {
+        if (getTraceId() == null || getTraceId().isBlank()) {
+            putTraceId(newTraceId());
+        }
+        if (getSpanId() == null || getSpanId().isBlank()) {
+            putSpanId(newSpanId());
+        }
+        put("X-B3-TraceId", getTraceId());
+        put("X-B3-SpanId", getSpanId());
+        return getTraceId();
+    }
 
     private static final int LENGTH = 16;
 
@@ -72,7 +100,7 @@ public class MdcUtils {
      * @param key key
      */
     public static void remove(String key) {
-        MDC.remove(SPAN_ID);
+        MDC.remove(key);
     }
 
     /**
@@ -96,6 +124,8 @@ public class MdcUtils {
     public static void setContextMap(Map<String, String> contextMap) {
         if (MapUtil.isNotEmpty(contextMap)) {
             MDC.setContextMap(contextMap);
+        } else {
+            MDC.clear();
         }
     }
 
@@ -118,26 +148,13 @@ public class MdcUtils {
     /**
      * 根据 traceId 和 spanId 生成 traceparent
      * <p>
-     * traceId存在两种情况，16位或32位，故两种拼接形式
-     * traceparent = "00-".concat(traceId).concat(spanId).concat("-").concat(spanId).concat("-01");
-     * traceparent = "00-".concat(traceId).concat("-").concat(spanId).concat("-01");
-     * traceparent: 00-e19410db69f3dd07362b56a9aabe80f9-dc3f5c22e64f6e82-01
-     * 00是版本号
-     * 01是采样率100%
-     *
+     * 64 位 B3 标识按 W3C 约定左侧补零，避免切换 span 时改变链路标识。
      * @param traceId traceId
      * @param spanId  spanId
      * @return traceparent
      */
     public static String getTraceparent(String traceId, String spanId) {
-        String traceparent;
-        if (traceId.length() == LENGTH) {
-            traceparent = "00-".concat(traceId).concat(spanId).concat(CommonConstant.HYPHEN).concat(spanId)
-                    .concat("-01");
-        } else {
-            traceparent = "00-".concat(traceId).concat(CommonConstant.HYPHEN).concat(spanId).concat("-01");
-        }
-        return traceparent;
+        String padded = traceId.length() == LENGTH ? "0000000000000000" + traceId : traceId;
+        return "00-" + padded + "-" + spanId + "-01";
     }
-
 }

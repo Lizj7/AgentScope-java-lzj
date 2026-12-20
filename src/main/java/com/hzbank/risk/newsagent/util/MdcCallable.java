@@ -13,40 +13,41 @@ public class MdcCallable<V> implements Callable<V> {
 
     private final Map<String, String> contextMap;
 
+    /** 构造时捕获提交者上下文。 */
     private MdcCallable(MdcCallableBuilder<V> mdcCallableBuilder) {
         this.callable = mdcCallableBuilder.callable;
         // 获取父线程的上下文
         this.contextMap = MdcUtils.getCopyOfContextMap();
     }
 
+    /** 带上下文的任务构造器。 */
     public static class MdcCallableBuilder<V> {
 
         private Callable<V> callable;
 
+        /** 绑定待执行任务。 */
         public MdcCallableBuilder<V> callable(Callable<V> callable) {
             this.callable = callable;
             return this;
         }
 
+        /** 捕获当前线程快照并生成包装任务。 */
         public MdcCallable<V> build() {
             return new MdcCallable<>(this);
         }
 
     }
 
+    /** 创建任务构造器。 */
     public static <V> MdcCallable.MdcCallableBuilder<V> builder() {
         return new MdcCallable.MdcCallableBuilder<>();
     }
 
+    /** 异步执行期间应用提交者快照，退出时还原。 */
     @Override
     public V call() throws Exception {
-        try {
-            // 子线程设置父线程的上下文
-            MdcUtils.setContextMap(contextMap);
+        try (MdcScope ignored = MdcScope.withSnapshot(contextMap)) {
             return callable.call();
-        } finally {
-            // 清空子线程的上下文，防止内存溢出
-            MdcUtils.clear();
         }
     }
 

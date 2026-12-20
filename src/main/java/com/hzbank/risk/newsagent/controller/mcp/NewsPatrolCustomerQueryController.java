@@ -1,5 +1,8 @@
 package com.hzbank.risk.newsagent.controller.mcp;
 
+import com.hzbank.risk.newsagent.util.MdcScope;
+import com.hzbank.risk.newsagent.util.MdcUtils;
+
 import cn.hutool.core.map.MapUtil;
 import cn.hutool.core.util.StrUtil;
 import com.hzbank.risk.newsagent.aop.annotation.McpToolInvoke;
@@ -123,39 +126,42 @@ public class NewsPatrolCustomerQueryController {
 
         // 2. 优先从 NAS 归档读取已生成的 PDF；未命中时实时渲染
         String sessionId = newsPatrolService.findCustomerSessionIdByUid(uid);
-        byte[] pdfBytes = loadArchivedPdfBytes(sessionId);
-        if (pdfBytes == null || pdfBytes.length == 0) {
-            List<BsgNewsPatrolReportEntity> reports = newsPatrolService.listReportsByUid(uid);
-            BsgNewsPatrolReportEntity report = reports.isEmpty() ? null : reports.get(0);
-            List<BsgNewsPatrolCustomersEntity> customers = loadAllCustomers(uid);
-            // 空名单无法从明细反查会话，改用报表自身的会话 ID。
-            if (StrUtil.isBlank(sessionId) && report != null) {
-                sessionId = report.getSessionId();
+        try (MdcScope ignored = MdcScope.callback(null, sessionId, null)) {
+            byte[] pdfBytes = loadArchivedPdfBytes(sessionId);
+            if (pdfBytes == null || pdfBytes.length == 0) {
+                List<BsgNewsPatrolReportEntity> reports = newsPatrolService.listReportsByUid(uid);
+                BsgNewsPatrolReportEntity report = reports.isEmpty() ? null : reports.get(0);
+                List<BsgNewsPatrolCustomersEntity> customers = loadAllCustomers(uid);
+                // 空名单无法从明细反查会话，改用报表自身的会话 ID。
+                if (StrUtil.isBlank(sessionId) && report != null) {
+                    sessionId = report.getSessionId();
+                    MdcScope.putId(MdcUtils.SESSION_ID, sessionId);
+                }
+                pdfBytes = patrolReportPdfService.renderFromEntities(
+                        report, customers, nameBase + "排查报告", pusherResolver.resolveBySessionId(sessionId));
             }
-            pdfBytes = patrolReportPdfService.renderFromEntities(
-                    report, customers, nameBase + "排查报告", pusherResolver.resolveBySessionId(sessionId));
-        }
 
-        if (type == 1) {
-            String url = AigcFileUploadUtils.upload(pdfBytes, fileName, sessionId);
-            log.info("[riskPatrol] exportCustomers(PDF) 移动端上传完成 uid={} bytes={} url={}",
-                    uid, pdfBytes.length, url);
-            return ResultObject.success(url);
-        }
+            if (type == 1) {
+                String url = AigcFileUploadUtils.upload(pdfBytes, fileName, sessionId);
+                log.info("[riskPatrol] exportCustomers(PDF) 移动端上传完成 uid={} bytes={}",
+                        uid, pdfBytes.length);
+                return ResultObject.success(url);
+            }
 
-        String encodedName = URLEncoder.encode(fileName, StandardCharsets.UTF_8).replace("+", "%20");
-        response.setContentType("application/pdf");
-        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
-        response.setHeader("Content-Disposition", "attachment;filename=" + encodedName);
-        response.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
-        response.setContentLength(pdfBytes.length);
-        try (OutputStream outputStream = response.getOutputStream()) {
-            outputStream.write(pdfBytes);
-            outputStream.flush();
+            String encodedName = URLEncoder.encode(fileName, StandardCharsets.UTF_8).replace("+", "%20");
+            response.setContentType("application/pdf");
+            response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+            response.setHeader("Content-Disposition", "attachment;filename=" + encodedName);
+            response.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
+            response.setContentLength(pdfBytes.length);
+            try (OutputStream outputStream = response.getOutputStream()) {
+                outputStream.write(pdfBytes);
+                outputStream.flush();
+            }
+            log.info("[riskPatrol] exportCustomers(PDF) PC端导出完成 uid={} fileName={} bytes={}",
+                    uid, fileName, pdfBytes.length);
+            return null;
         }
-        log.info("[riskPatrol] exportCustomers(PDF) PC端导出完成 uid={} fileName={} bytes={}",
-                uid, fileName, pdfBytes.length);
-        return null;
     }
 
     /** 尝试读取该会话已受控归档至 NAS 的 REPORT_PDF 文件字节流。 */
@@ -230,10 +236,14 @@ public class NewsPatrolCustomerQueryController {
     public ResultObject<List<NewsPatrolCustomerUidView>> listUidsByConversation(
             @RequestBody Map<String, String> body) {
         String conversationId = body == null ? null : body.get("conversationId");
-        log.info("[riskPatrol] listUidsByConversation 收到请求 conversationId={}", conversationId);
-        List<NewsPatrolCustomerUidView> list = newsPatrolService.listPatrolCustomerUidsByConversation(conversationId);
-        log.info("[riskPatrol] listUidsByConversation 返回 conversationId={} hitCount={}", conversationId, list.size());
-        return ResultObject.success(list);
+        try (MdcScope ignored = MdcScope.callback(conversationId, null, null)) {
+            log.info("[riskPatrol] listUidsByConversation 收到请求 conversationId={}", conversationId);
+            List<NewsPatrolCustomerUidView> list =
+                    newsPatrolService.listPatrolCustomerUidsByConversation(conversationId);
+            log.info("[riskPatrol] listUidsByConversation 返回 conversationId={} hitCount={}",
+                    conversationId, list.size());
+            return ResultObject.success(list);
+        }
     }
 
     /** 按 uid 获取压缩后的排查报告短标题（≤ 16 字）。 */

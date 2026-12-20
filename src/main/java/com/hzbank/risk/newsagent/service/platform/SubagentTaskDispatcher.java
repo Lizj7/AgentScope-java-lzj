@@ -1,5 +1,8 @@
 package com.hzbank.risk.newsagent.service.platform;
 
+import com.hzbank.risk.newsagent.util.MdcScope;
+import com.hzbank.risk.newsagent.util.SessionTraceCache;
+
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.hzbank.risk.newsagent.common.platform.constant.ErrorMessages;
 import com.hzbank.risk.newsagent.common.platform.constant.RecordStatus;
@@ -181,6 +184,7 @@ public class SubagentTaskDispatcher {
                                         agent.id(),
                                         cmd.dispatchSeq());
                             }
+                            SessionTraceCache.remember(created.sessionId());
                             return created.sessionId();
                         });
 
@@ -275,6 +279,13 @@ public class SubagentTaskDispatcher {
      */
     @Scheduled(fixedDelayString = "${platform.supervisor.concurrency.poll-interval-ms:5000}")
     public void pollQueuedTasks() {
+        try (MdcScope ignored = MdcScope.newTask()) {
+            scanScheduledQueue();
+        }
+    }
+
+    /** 定时轮询任务队列并统计投递数。 */
+    private void scanScheduledQueue() {
         long startNanos = System.nanoTime();
         try {
             int dispatched = tryDispatchPending("scheduled");
@@ -294,7 +305,9 @@ public class SubagentTaskDispatcher {
      * 任务至 {@code running}，随后在锁外投递执行器；若本副本线程池满载则退回 {@code queued} 交由其他副本执行。
      */
     public int tryDispatchPending() {
-        return tryDispatchPending("event");
+        try (MdcScope ignored = MdcScope.newTask()) {
+            return tryDispatchPending("event");
+        }
     }
 
     /** 带触发源标识的调度入口，便于日志区分"事件驱动补位"与"定时兜底扫描"两种来源。 */
@@ -308,24 +321,28 @@ public class SubagentTaskDispatcher {
         }
         int dispatched = 0;
         for (PromotedCandidate candidate : promoted) {
-            try {
-                boolean accepted =
-                        launchPromotedSession(candidate.sessionId(), candidate.conversationId());
-                if (accepted) {
-                    dispatched++;
-                }
-            } catch (RuntimeException e) {
-                log.error(
-                        "[DISPATCHER] 启动已提升子任务失败，回滚至 queued 等待其他副本接手 sessionId={}",
-                        candidate.sessionId(),
-                        e);
+            try (MdcScope ignored = MdcScope.withTaskContext(
+                    SessionTraceCache.resolve(candidate.sessionId()), null, candidate.operNo(),
+                    candidate.conversationId(), candidate.sessionId(), null, null)) {
                 try {
-                    supervisorTaskRepository.revertRunningToQueued(candidate.sessionId());
-                } catch (RuntimeException revertEx) {
-                    log.warn(
-                            "[DISPATCHER] 回滚子任务至 queued 失败 sessionId={}",
+                    boolean accepted =
+                            launchPromotedSession(candidate.sessionId(), candidate.conversationId());
+                    if (accepted) {
+                        dispatched++;
+                    }
+                } catch (RuntimeException e) {
+                    log.error(
+                            "[DISPATCHER] 启动已提升子任务失败，回滚至 queued 等待其他副本接手 sessionId={}",
                             candidate.sessionId(),
-                            revertEx);
+                            e);
+                    try {
+                        supervisorTaskRepository.revertRunningToQueued(candidate.sessionId());
+                    } catch (RuntimeException revertEx) {
+                        log.warn(
+                                "[DISPATCHER] 回滚子任务至 queued 失败 sessionId={}",
+                                candidate.sessionId(),
+                                revertEx);
+                    }
                 }
             }
         }
@@ -381,7 +398,7 @@ public class SubagentTaskDispatcher {
                                         candidate.getId())) {
                                     continue;
                                 }
-                                promoted.add(new PromotedCandidate(candidate.getId(), convId));
+                                promoted.add(new PromotedCandidate(candidate.getId(), convId, operNo));
                                 globalRunning++;
                                 if (operNo != null && !operNo.isBlank()) {
                                     operatorRunningCache.merge(operNo, 1L, Long::sum);
@@ -451,7 +468,7 @@ public class SubagentTaskDispatcher {
     }
 
     /** 锁内提升成功的候选任务摘要。 */
-    private record PromotedCandidate(String sessionId, String conversationId) {}
+    private record PromotedCandidate(String sessionId, String conversationId, String operNo) {}
 
     /** 校验引用产物归属当前操作员与对话后，将其受控拷贝至新任务的 input/ 目录。 */
     private void stageReferenceArtifacts(

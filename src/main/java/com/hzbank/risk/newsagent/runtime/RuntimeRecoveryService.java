@@ -1,5 +1,8 @@
 package com.hzbank.risk.newsagent.runtime;
 
+import com.hzbank.risk.newsagent.util.MdcScope;
+import com.hzbank.risk.newsagent.util.SessionTraceCache;
+
 import com.hzbank.risk.newsagent.common.platform.constant.ErrorMessages;
 import com.hzbank.risk.newsagent.common.platform.constant.RecordStatus;
 import com.hzbank.risk.newsagent.config.platform.PlatformProperties;
@@ -114,12 +117,22 @@ public class RuntimeRecoveryService {
      * @return 本轮成功回收的超时会话数
      */
     public int recoverExpiredExecutions() {
+        try (MdcScope ignored = MdcScope.newTask()) {
+            return recoverSessions();
+        }
+    }
+
+    /** 回收调度轮次内的超时作业和会话。 */
+    private int recoverSessions() {
         int recovered = 0;
         try {
             var expiredJobs = asyncJobs.recoverExpired();
             recovered = expiredJobs.size();
             for (String sessionId : expiredJobs) {
-                eventPublisher.publishEvent(new SubagentSlotReleasedEvent(sessionId, RecordStatus.FAILED));
+                try (MdcScope ignored = MdcScope.withTaskContext(SessionTraceCache.resolve(sessionId),
+                        null, null, null, sessionId, null, null)) {
+                    eventPublisher.publishEvent(new SubagentSlotReleasedEvent(sessionId, RecordStatus.FAILED));
+                }
             }
         } catch (DataAccessException exception) {
             LOGGER.warn("[RECOVERY] Unable to scan expired async jobs", exception);
@@ -168,8 +181,11 @@ public class RuntimeRecoveryService {
                     || expired.getSandboxId().isBlank()) {
                 continue;
             }
-            if (openSandboxLifecycleManager.killSandboxQuietly(expired.getSandboxId())) {
-                killedSandboxes++;
+            try (MdcScope ignored = MdcScope.withTaskContext(SessionTraceCache.resolve(expired.getId()),
+                    null, null, null, expired.getId(), null, null)) {
+                if (openSandboxLifecycleManager.killSandboxQuietly(expired.getSandboxId())) {
+                    killedSandboxes++;
+                }
             }
         }
         LOGGER.info(

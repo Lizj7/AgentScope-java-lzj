@@ -6,7 +6,7 @@
     <property name="APP_NAME" value="risk-agent"/>
     <property name="LOG_HOME" value="${user.dir}/logs/"/>
     <property name="TRACE_ENCODE_PATTERN"
-              value="%d{yyyy-MM-dd HH:mm:ss.SSS} [${APP_NAME},%X{traceId:-},%X{spanId:-}] [%thread] %-5level %logger{80} - %msg%n"/>
+              value="%d{yyyy-MM-dd HH:mm:ss.SSS} [${APP_NAME},%X{traceId:-},%X{spanId:-}] [%thread] [%X{operNo:--}|%X{convId:--}|%X{sessionId:--}|%X{runId:--}|%X{jobId:--}] %-5level %logger{60} - %msg%n"/>
 
     <!-- 控制台输出，仅限本地 -->
     <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">

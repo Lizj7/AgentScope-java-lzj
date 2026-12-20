@@ -1,5 +1,9 @@
 package com.hzbank.risk.newsagent.runtime;
 
+import com.hzbank.risk.newsagent.util.MdcScope;
+import com.hzbank.risk.newsagent.util.SessionTraceCache;
+import com.hzbank.risk.newsagent.util.MdcUtils;
+
 import com.hzbank.risk.newsagent.common.platform.constant.RecordStatus;
 import com.hzbank.risk.newsagent.common.platform.constant.RuntimeLimits;
 import com.hzbank.risk.newsagent.config.platform.PlatformProperties;
@@ -123,6 +127,21 @@ public class SessionExecutionCoordinator {
      * @return true 表示已成功投递至本地执行器；false 表示未认领或已安全退回队列
      */
     public boolean submitCheckpointAsync(RuntimeCheckpoint checkpoint, boolean requeueOnReject) {
+        String trace = SessionTraceCache.resolve(checkpoint.sessionId());
+        try (MdcScope ignored = checkpointScope(checkpoint, trace)) {
+            return claimAndSubmit(checkpoint, requeueOnReject, trace);
+        }
+    }
+
+    /** 新执行与续租分别拥有独立 span，复用本次认领时的链路。 */
+    private MdcScope checkpointScope(RuntimeCheckpoint checkpoint, String trace) {
+        String job = checkpoint.externalResult() == null ? null : checkpoint.externalResult().asyncJobId();
+        return MdcScope.withTaskContext(trace, null, checkpoint.operNo(), checkpoint.conversationId(),
+                checkpoint.sessionId(), checkpoint.runId(), job);
+    }
+
+    /** 认领后向 agentRuntimeExecutor 异步提交，拒绝时依原策略处理。 */
+    private boolean claimAndSubmit(RuntimeCheckpoint checkpoint, boolean requeueOnReject, String trace) {
         if (!journalService.claimExecution(checkpoint)) {
             LOGGER.warn(
                     "Ignoring an execution that was already claimed for session {} and run {}",
@@ -143,7 +162,11 @@ public class SessionExecutionCoordinator {
             return false;
         }
         try {
-            executor.execute(() -> runCheckpointExecution(checkpoint));
+            executor.execute(() -> {
+                try (MdcScope ignored = checkpointScope(checkpoint, trace)) {
+                    runCheckpointExecution(checkpoint);
+                }
+            });
             return true;
         } catch (RuntimeException exception) {
             activeExecutions.remove(checkpoint.sessionId());
@@ -200,9 +223,14 @@ public class SessionExecutionCoordinator {
         // fail 分支固定为 FAILED。在 finally 中据此触发 NAS 归档（releaseExecutionSlot 之前，operNo/conversationId 仍有效）。
         String terminalStatus = null;
         try {
+            String trace = MdcUtils.getTraceId();
             heartbeat =
                     heartbeatScheduler.scheduleAtFixedRate(
-                            () -> renewExecutionLease(checkpoint), computeHeartbeatInterval());
+                            () -> {
+                                try (MdcScope ignored = checkpointScope(checkpoint, trace)) {
+                                    renewExecutionLease(checkpoint);
+                                }
+                            }, computeHeartbeatInterval());
             // agent 构建完成后立即注册到活跃槽位（替换占位符），使 stop() 可调用 agent.interrupt()；
             // 槽位在 finally 中移除，执行结束后 stop() 自然返回 false。
             RuntimeResult result =

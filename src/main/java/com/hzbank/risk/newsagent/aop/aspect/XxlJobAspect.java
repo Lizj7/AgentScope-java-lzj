@@ -1,13 +1,14 @@
 package com.hzbank.risk.newsagent.aop.aspect;
 
-import com.hzbank.risk.newsagent.util.MdcUtils;
+import com.hzbank.risk.newsagent.util.MdcScope;
 import com.xxl.job.core.handler.annotation.XxlJob;
 import io.micrometer.tracing.Span;
 import io.micrometer.tracing.TraceContext;
 import io.micrometer.tracing.Tracer;
 import lombok.RequiredArgsConstructor;
 import org.aspectj.lang.annotation.Aspect;
-import org.aspectj.lang.annotation.Before;
+import org.aspectj.lang.annotation.Around;
+import org.aspectj.lang.ProceedingJoinPoint;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -21,19 +22,18 @@ public class XxlJobAspect {
 
     private final Tracer tracer;
 
-    private static final String ZIPKIN_TRACE_ID = "X-B3-TraceId";
-
-    private static final String ZIPKIN_SPAN_ID = "X-B3-SpanId";
-
-    @Before(value = "@annotation(xxlJob)")
-    public void xxlJobBefore(XxlJob xxlJob) {
+    /** XXL-Job 调度线程复用，任务退出时归还外层 MDC 并结束 span。 */
+    @Around(value = "@annotation(xxlJob)")
+    public Object runJob(ProceedingJoinPoint joinPoint, XxlJob xxlJob) throws Throwable {
         Span span = tracer.nextSpan();
-        TraceContext traceContext = span.context();
-        MdcUtils.putTraceId(traceContext.traceId());
-        MdcUtils.putSpanId(traceContext.spanId());
-        MdcUtils.put(ZIPKIN_TRACE_ID, traceContext.traceId());
-        MdcUtils.put(ZIPKIN_SPAN_ID, traceContext.spanId());
-        span.end();
+        try {
+            TraceContext context = span.context();
+            try (MdcScope ignored = MdcScope.withTaskContext(
+                    context.traceId(), context.spanId(), null, null, null, null, null)) {
+                return joinPoint.proceed();
+            }
+        } finally {
+            span.end();
+        }
     }
-
 }

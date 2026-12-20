@@ -1,5 +1,7 @@
 package com.hzbank.risk.newsagent.aop.aspect;
 
+import com.hzbank.risk.newsagent.util.MdcScope;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hzbank.risk.newsagent.aop.annotation.McpToolInvoke;
 import com.hzbank.risk.newsagent.entity.platform.JngMcpInvokeRecordEntity;
@@ -46,6 +48,7 @@ public class McpToolInvokeAspect {
 
     private final ObjectMapper objectMapper;
 
+    /** 在 MCP 调用及审计写入期间绑定三级标识。 */
     @Around("@annotation(mcpToolInvoke)")
     public Object around(ProceedingJoinPoint joinPoint, McpToolInvoke mcpToolInvoke) throws Throwable {
         long startMs = System.currentTimeMillis();
@@ -60,33 +63,35 @@ public class McpToolInvokeAspect {
         }
         String conversationId = headerValue(attributes, McpClientFactory.HEADER_CONVERSATION_ID);
         String runId = headerValue(attributes, McpClientFactory.HEADER_AGENT_RUN_ID);
-        String urlPath = attributes == null ? null : attributes.getRequest().getRequestURI();
-        String methodName = methodSignatureOf(joinPoint);
-        String requestBodyJson = serializeArgs(args);
+        try (MdcScope ignored = MdcScope.callback(conversationId, sessionId, runId)) {
+            String urlPath = attributes == null ? null : attributes.getRequest().getRequestURI();
+            String methodName = methodSignatureOf(joinPoint);
+            String requestBodyJson = serializeArgs(args);
 
-        Object result = null;
-        boolean success = false;
-        String errorMessage = null;
-        try {
-            result = joinPoint.proceed();
-            success = true;
-            return result;
-        } catch (Throwable throwable) {
-            errorMessage = throwable.getMessage();
-            throw throwable;
-        } finally {
-            saveQuietly(
-                    buildRecord(
-                            conversationId,
-                            sessionId,
-                            runId,
-                            methodName,
-                            urlPath,
-                            requestBodyJson,
-                            serializeBody(result),
-                            success,
-                            errorMessage,
-                            startMs));
+            Object result = null;
+            boolean success = false;
+            String errorMessage = null;
+            try {
+                result = joinPoint.proceed();
+                success = true;
+                return result;
+            } catch (Throwable throwable) {
+                errorMessage = throwable.getMessage();
+                throw throwable;
+            } finally {
+                saveQuietly(
+                        buildRecord(
+                                conversationId,
+                                sessionId,
+                                runId,
+                                methodName,
+                                urlPath,
+                                requestBodyJson,
+                                serializeBody(result),
+                                success,
+                                errorMessage,
+                                startMs));
+            }
         }
     }
 
@@ -213,6 +218,7 @@ public class McpToolInvokeAspect {
         return truncate(json, BODY_MAX_LEN);
     }
 
+    /** 按字段容量截断持久化文本。 */
     private static String truncate(String s, int maxLen) {
         if (s == null) {
             return null;

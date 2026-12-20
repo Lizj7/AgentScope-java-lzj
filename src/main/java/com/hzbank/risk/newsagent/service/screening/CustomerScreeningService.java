@@ -53,7 +53,8 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import com.hzbank.risk.newsagent.util.MdcThreadPoolExecutor;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadFactory;
@@ -146,8 +147,8 @@ public class CustomerScreeningService {
         long timeoutMs = Math.max(10L, screeningProperties.getSingleCallTimeoutMs());
         int callPoolSize = Math.max(4, concurrency * 2);
         Semaphore semaphore = new Semaphore(concurrency);
-        ExecutorService workerPool = Executors.newFixedThreadPool(concurrency, daemonFactory("screening-worker-"));
-        ExecutorService callPool = Executors.newFixedThreadPool(callPoolSize, daemonFactory("screening-call-"));
+        ExecutorService workerPool = screeningPool(concurrency, "screening-worker-");
+        ExecutorService callPool = screeningPool(callPoolSize, "screening-call-");
 
         try {
             Map<String, Optional<LookupResult>> lookupCache = new ConcurrentHashMap<>();
@@ -1392,6 +1393,12 @@ public class CustomerScreeningService {
         String simple = ex.getClass().getSimpleName();
         String msg = ex.getMessage();
         return StrUtil.isBlank(msg) ? simple : simple + "(" + truncate(msg.trim(), 60) + ")";
+    }
+
+    /** 保留固定池、无界队列和守护线程配置，按提交时快照透传排查作业上下文。 */
+    private static ExecutorService screeningPool(int size, String prefix) {
+        return new MdcThreadPoolExecutor(size, size, 0L, TimeUnit.MILLISECONDS,
+                new LinkedBlockingQueue<>(), daemonFactory(prefix));
     }
 
     /** 创建后台守护线程工厂，避免任务结束后阻塞 JVM 退出。 */
