@@ -124,7 +124,23 @@ FROM `jng_runtime_lock`
 WHERE `lock_key` IN ('subagent_dispatch', 'expired_recovery', 'async_job_dispatch', 'async_job_recovery')
 ORDER BY `lock_key`;
 
--- 1.7 对照核查 v1 与 v2 舆情排查智能体的 SKILL 绑定及 MCP 白名单（验证前 3 阶段一致、v2 移除旧阶段四 MCP 工具）
+-- 1.7 Item 8 无新增 DDL。发版后新装或重跑 scripts/sql/intranet_seed_stage4_service_v2.sql。
+-- 执行前：确认版本号 2 未被其他版本占用。事件理解与传导的版本号 1 应分别有 5、10 项原始资产。
+-- 执行后：5 个版本号 2 的 ID 对照 README 第二章（十一），状态均为 published，正文校验均为 1。
+-- 事件理解与传导的版本号 2 应分别有 5、10 项资产，且资产校验通过数应等于资产数。
+SELECT s.name AS skill_name, v.id AS version_id, v.version_no, v.status,
+       v.checksum = SHA2(v.markdown, 256) AS markdown_ok,
+       (SELECT COUNT(*) FROM pmg_skill_asset a WHERE a.skill_version_id = v.id) AS asset_count,
+       (SELECT COUNT(*) FROM pmg_skill_asset a WHERE a.skill_version_id = v.id
+          AND a.checksum = SHA2(a.content, 256)) AS valid_assets
+FROM pmg_skill s
+JOIN pmg_skill_version v ON v.skill_id = s.id
+WHERE s.name IN ('risk-patrol-orchestrator-v2', 'risk-news-truth-verification', 'risk-event-analyze',
+                 'risk-transmission-analysis', 'risk-final-report-and-save-v2')
+  AND v.version_no IN (1, 2)
+ORDER BY s.name, v.version_no;
+
+-- 执行前后对照：v1 原绑定不变，v2 五条启用绑定均为 version_no = 2，仅保留 bd_search 白名单。
 SELECT
     a.id AS agent_id,
     a.name AS agent_name,
@@ -135,7 +151,7 @@ SELECT
 FROM pmg_agent a
 JOIN pmg_agent_skill_binding b ON b.agent_id = a.id AND b.enabled = 1
 JOIN pmg_skill s ON s.id = b.skill_id
-JOIN pmg_skill_version sv ON sv.id = b.skill_version_id
+JOIN pmg_skill_version sv ON sv.id = b.skill_version_id AND sv.skill_id = b.skill_id
 WHERE a.id IN ('agent-risk-patrol-analyst', 'agent-risk-patrol-analyst-v2')
 ORDER BY a.id, b.binding_role DESC, s.name;
 
@@ -176,7 +192,7 @@ LIMIT 10;
 --
 -- 注意（遵循 AGENTS.md 已发布 SKILL 不可变原则）：
 --   - 方式 A（推荐，合规首选）：若内网已有历史任务引用了当前版本的 binding_snapshot，
---     请在 SKILL 工作台基于当前 risk-event-analyze 版本克隆新建草稿版本（如 v2），
+--     请在 SKILL 工作台基于当前 risk-event-analyze 版本克隆新建草稿版本（先核对第 1.7 节，避免版本号冲突），
 --     上传 scripts/validate_output.py（可直接使用下方 SQL 中 content 还原的文件），
 --     发布新版本并将 agent-risk-patrol-analyst 的绑定切换至新版本，旧任务快照保持不可变。
 --   - 方式 B（仅限初始化漏导补录）：若经 1.3 SQL 确认内网库当前绑定的是初始 v1

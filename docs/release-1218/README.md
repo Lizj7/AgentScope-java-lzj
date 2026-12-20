@@ -3,7 +3,7 @@
 - **基线版本**：`5538780`（分支 `sync/20261218`，2026-12-18 内网同步大版本）
 - **数据库 DDL 变更**：**有（3 项必执行 DDL）** — ① 将 `jng_agent_stage_result.content_markdown` 从 `TEXT`（64 KB）扩容至 `MEDIUMTEXT`（16 MB）；② **V0014**（`scripts/sql/migrations/V0014__async_service_job.sql`）补充 `jng_agent_session.status` 注释、写入 `jng_runtime_lock` 哨兵行（`async_job_dispatch`/`async_job_recovery`）并新建 `jng_async_service_job` 表；③ **V0015**（`scripts/sql/migrations/V0015__patrol_customer_relation_and_path.sql`）为 `bsg_news_patrol_customers` 新增可空列 `relation_desc varchar(255)` 与 `conduction_path varchar(1000)`（均须在部署新版后端前按序执行，详见 [sync-20261218-intranet.sql](./sync-20261218-intranet.sql)）
 - **前端代码变更**：**有（M3 + Item 9）** — M3 新增 `waiting_async_job` 状态展示、轮询续拉与阶段四后端异步排查实时步骤进度条；Item 9 重构 PC 双视图任务看板（含一键宽屏与 4 态筛选）、升级手机端全屏独立工作台为任务看板、统一双端「模型思考过程」默认折叠并修复手机端 `waiting_async_job` 轮询/状态漏接（纯前端改造，0 后端改动，0 新增 npm 依赖）
-- **已发布 SKILL 与智能体变更**：**原 v1 零改动，独立新增可回滚 v2** — 保留全部既有 v1 智能体与 v1 SKILL 不可变快照；发版后通过独立幂等脚本 `scripts/sql/intranet_seed_stage4_service_v2.sql` 新增 `舆情风险排查（阶段四Service化）`（`agent-risk-patrol-analyst-v2`）与独立 v2 总控/阶段四 SKILL（前 3 阶段与 v1 100% 一致，随时可切回 v1 零成本回滚）
+- **已发布 SKILL 与智能体变更**：保留原 v1 智能体、已发布版本和历史快照。新版 `scripts/sql/intranet_seed_stage4_service_v2.sql` 支持首次安装和已有 v2 重入，将 `agent-risk-patrol-analyst-v2` 的 5 条绑定切换至 `version_no = 2`，可切回 v1。
 - **配套 SQL 与独立资产文件**：
   - [sync-20261218-intranet.sql](./sync-20261218-intranet.sql)：与分支 `sync/20261218` 对应的内网执行 SQL 总清单（含只读核查、必执行 DDL `content_markdown` + V0014 + V0015、发版后独立 v2 种子导入指引、缺失资产指引与上线后回归核验）
   - [intranet-sql-checklist.sql](./intranet-sql-checklist.sql)：内网只读核查 SQL（含 V0014/V0015、v1/v2 绑定与 MCP 白名单对照、异步作业流水查询）及阶段二缺失 `scripts/validate_output.py`（`sast-event-valid-py-v1`）补齐 SQL
@@ -28,6 +28,8 @@
 | 报表导出 | 排查报告 PDF 新模板重构与关联关系/传导路径扩展 | ✅ 已完成 | A4 横排、双字重思源宋体真粗体、页眉居中藏青「风险部预警监测中心」、经办人反查推送人、去二章且排查名单换页、PDF 10 列 & Excel 11 列（含关联关系/传导路径） |
 | 沙箱兼容 | OpenSandbox 元数据标签合规清洗修复 | ✅ 已完成 | 兼容中文/全角等非 ASCII 智能体展示名（如 v2 `舆情风险排查（阶段四Service化）`），避免 OpenSandbox 创建沙箱报 `400 INVALID_METADATA_LABEL` |
 | 前端体验 | PC 与手机端任务看板重构 + 「模型思考过程」默认隐藏（Item 9） | ✅ 已完成 | PC 双视图看板（宽屏展开 + 4 态筛选 + 卡片快捷操作与产物芯片）、手机端全屏工作台任务看板、双端 CoT 默认收起与切换重置，修复手机端 `waiting_async_job` 轮询与误显「已终止」缺陷（0 后端改动，0 新增依赖） |
+| 运行时（Item 8） | 多 Run 时间线与阶段四回执 | ✅ 已完成 | 保留异步及人工恢复前的思考和进度，修复过程归档，补全分布统计与工具路径提示 |
+| v2 编排（Item 8） | 四阶段 SKILL 耗时优化 | ✅ 已完成 | 交接已核验来源与传导依据，减少重复搜索、串行读取和恢复后反复查文件 |
 
 ---
 
@@ -281,13 +283,13 @@
 
 #### 4. M4：独立可回滚 v2 舆情智能体配置、v2 SKILL 与全量回归收口
 - **核心能力**：
-  - 新增独立幂等种子脚本 `scripts/sql/intranet_seed_stage4_service_v2.sql`：
+  - 以下为 M4 初始版本。新版脚本在初始化后执行第七节，最终绑定见本章（十一）。
     - 新增独立智能体 **`agent-risk-patrol-analyst-v2`**（显示名称 `舆情风险排查（阶段四Service化）`），前 3 阶段自动继承现网 v1 舆情智能体（`risk-patrol-analyst`）当前绑定的 SKILL 版本与模型参数；
     - 新增独立不可变 v2 总控 SKILL（`skill-risk-patrol-orch-v2` / `risk-patrol-orchestrator-v2` / `sver-risk-patrol-orch-v2`）：仅使用现有 `workflow` 语法（零 `builtin_tools` 扩展），前 3 阶段与 v1 100% 一致，仅第 4 阶段 `final_report_and_save` 的 `exit_requires.tools` 声明 `[ExecuteCustomerScreening, SavePatrolReport]`；
     - 新增独立不可变 v2 阶段四 SKILL（`skill-risk-patrol-save-v2` / `risk-final-report-and-save-v2` / `sver-risk-patrol-save-v2`）：清晰 3 步流程（`ExecuteCustomerScreening` → `SavePatrolReport` → `PublishStageResult`），严格对齐最新两节式 PDF 模板（仅撰写 `1. 舆情事件概述` 与 `2. 舆情事件解析`）并严禁手抄客户名单；
     - 权限层彻底隔离：v2 仅绑定 `risk-common-mcp` 的 `["bd_search"]`，移除 `lookup_customer_by_name` 与 `public-opinion-analyzer-mcp` 全部 6 个旧阶段四工具；原 v1 智能体与全部 v1 SKILL **零改动**。
   - 幂等补齐 `scripts/sql/intranet_schema_upgrade.sql` 中的 `V0014`；追加整合 `docs/release-1218/` 全部交接文档与 SQL 清单；
-  - 新增 `Stage4V2SeedWorkflowValidationTest.java` 自动化校验 v2 YAML 合法性、前 3 阶段一致性、受控工具仅对 v2 挂载（v1 与普通聊天不挂载）、v2 阶段四正文约束及全量 SKILL 资产零误报。
+  - 新增 `Stage4V2SeedWorkflowValidationTest.java` 自动化校验 v2 YAML 合法性、阶段流转与发布要求、受控工具仅对 v2 挂载（v1 与普通聊天不挂载）、v2 阶段四正文约束及全量 SKILL 资产零误报。
 - **涉及文件**：
   - 新增：`scripts/sql/intranet_seed_stage4_service_v2.sql`
   - 新增测试：`src/test/java/com/hzbank/risk/newsagent/runtime/screening/Stage4V2SeedWorkflowValidationTest.java`
@@ -348,6 +350,46 @@
 
 ---
 
+### （十）多 Run 时间线、过程归档和阶段四回执（Item 8）
+
+#### 功能说明
+1. 会话详情与分析过程 Markdown 按运行创建时间、运行 ID 和事件序号汇总。保留最新运行、人工或异步挂起及成功的运行。失败、中断或停止的历史运行仅在本会话产生阶段结果时保留，排除无产出的重试片段。
+2. SQL 先按事件类型过滤，再取最新记录并还原为时间升序。会话详情最多 2000 条，含思考、文本、工具、异步进度与门禁审计。归档最多 4000 条思考与文本增量。恢复后仍能看到窗口内的前序过程，对话详情按 Run 分别合并文本块。
+3. `ExecuteCustomerScreening` 回执在 `summary_json` 增加 `tier_summary`（直接、间接、传导）、`industry_distribution`、`branch_distribution`。行业和机构按金额、户数降序列前十，其余合并为“其他”。全量核验数据的分组合计与总额一致，样例补充 `industry_agg`。
+4. 只读恢复时 `read_file`、`list_files`、`grep_files`、`glob_files` 的根目录是 `work/`。启用卸载时 `task_read_json_page` 也使用不带 `work/` 的相对路径。`SavePatrolReport` 和 `PublishStageResult` 的文件引用保留 `work/`。官方脚本通过单条 `execute` 直接运行，省略 `working_directory` 或仅填 `.`，禁止追加 `; echo`、管道或 `||`。
+
+#### 涉及文件
+- 后端（`src/main/java/com/hzbank/risk/newsagent/`）修改 `mapper/platform/JngAgentRunEventMapper.java`、`repository/platform/SessionQueryRepository.java`、`service/platform/RunArchiveService.java`、`service/screening/CustomerScreeningService.java`、`runtime/AgentScopeRuntime.java`。
+- Mapper 修改 `src/main/resources/mapper/platform/JngAgentRunEventMapper.xml`。
+- 测试（`src/test/java/com/hzbank/risk/newsagent/`）新增 `service/platform/SessionTimelineEventsTest.java`，修改 `service/platform/RunArchiveMarkdownTest.java`、`service/screening/CustomerScreeningServiceTest.java`、`runtime/AgentScopeRuntimeSandboxSpecTest.java`。
+
+#### 内网待执行 SQL
+无新增 DDL。复用现有运行会话和事件序号索引。
+
+---
+
+### （十一）v2 智能体四阶段 SKILL 耗时优化（Item 8）
+
+#### 功能说明
+仅为 `agent-risk-patrol-analyst-v2` 切换以下 5 条固定绑定。各版本均为新发布的 `version_no = 2`，保留 v1 绑定、原版本及历史任务快照。只有 v2 专用总控与阶段四 SKILL 更新默认版本指针。
+
+| 阶段 | 新版本 ID | 执行要求 |
+|---|---|---|
+| 总控 | `sver-risk-patrol-orch-v2-r2` | 阶段一仍强制 `bd_search`，阶段二按需补核，四阶段都必须发布产物，阶段四仍强制排查与保存 |
+| 真实性核验 | `sver-news-truth-verify-v2` | 一轮并行搜索 2~3 次，通过 `verified_sources` 交接来源、日期、URL 和关键事实 |
+| 事件理解 | `sver-event-anayalize-v2` | 并行读参考资料和取时间，复用来源，仅在硬事实缺口时一轮补搜至多 2 次，交接锚点与量化依据 |
+| 传导分析 | `sver-transmission-v2` | 按锚点并行读取输入、规则和对应模板，禁止业务 MCP，交接核心链路 |
+| 报告落库 | `sver-risk-patrol-save-v2-r2` | 恢复后结合 `previous_stage_results` 和排查回执撰写两节正文，依次保存、发布、回复，缺字段时再定向读取 |
+
+#### 涉及文件
+- 修改 `scripts/sql/intranet_seed_stage4_service_v2.sql`、`src/test/java/com/hzbank/risk/newsagent/runtime/screening/Stage4V2SeedWorkflowValidationTest.java`。
+- 更新本目录 `README.md`、`intranet-sql-checklist.sql` 和 `sync-20261218-intranet.sql`。
+
+#### 内网待执行 SQL
+无新增 DDL。部署本次后端后，新装或已有旧版 v2 的环境均在同一连接执行新版 `scripts/sql/intranet_seed_stage4_service_v2.sql`。先按 [核查清单第 1.7 节](./intranet-sql-checklist.sql) 确认版本号 2 未被其他发布占用，事件理解和传导分析的初始版本分别具备 5 项和 10 项原始资产。若版本冲突或资产缺失，先核对发布记录，禁止覆盖已发布版本。执行后确认 `patrol_r2_ready = 1`，再核对绑定、校验和与资产数。
+
+---
+
 ## 三、SQL 执行顺序与内网缺失 `.py` 资产说明
 
 - **数据库表结构与发版严格执行顺序**：
@@ -363,7 +405,7 @@
      - 前端同步发版以支持 `waiting_async_job` 状态轮询与实时进度条；
      - 独立 MCP（`risk-news-mcp`）同步发版以兼容新可选字段 `relationDesc` / `conductionPath`。
   4. **【发版后独立种子 ④】执行 `scripts/sql/intranet_seed_stage4_service_v2.sql`**：
-     - 幂等新增独立 v2 智能体 `agent-risk-patrol-analyst-v2`（`舆情风险排查（阶段四Service化）`）与独立 v2 总控/阶段四 SKILL；
+     - 首次安装和旧版 v2 升级均执行新版种子，按第二章（十一）核验 5 个不可变版本和 15 项复制资产；
      - **对原 v1 智能体（`agent-risk-patrol-analyst`）与全部 v1 SKILL 零改动**，不影响现网在途任务，随时可一键切回 v1。
   - 同时，运行代码已将 `findNextEventSequence`/`findNextStageSequence`/`findNextMessageSequence` 改为 `ORDER BY sequence_no DESC LIMIT 1 FOR UPDATE` 当前读，消除 TiDB `REPEATABLE-READ` 并发序号冲突；并在 `StageArtifactResolver` 中增加 8 MB UTF-8 极端体积保护。
 - **内网缺失 `.py` 资产（必须上线前核查！）**：
@@ -376,7 +418,7 @@
     - `checksum`: `e4e96fbfdf9077d639d708d8d83573d5cc6feadcac06203dc50a64136161df02`
   - **上线前动作**：
     1. 先执行 [intranet-sql-checklist.sql](./intranet-sql-checklist.sql) 第一节的只读查询 SQL，核实内网库当前绑定版本是否缺 `scripts/validate_output.py`；
-    2. **方式 A（推荐，遵循不可变版本规范）**：若已有历史任务快照引用了当前版本，在前端 SKILL 工作台基于当前 `risk-event-analyze` 版本克隆新版本，上传本目录下的 [risk-event-analyze-validate_output.py](./risk-event-analyze-validate_output.py) 到 `scripts/validate_output.py`，发布并切换智能体绑定；
+    2. **方式 A（推荐，遵循不可变版本规范）**：若已有历史任务快照引用了当前版本，先核对第 1.7 节版本号与资产。若初始资产不完整，暂停执行 Item 8 种子并协调适配，克隆版本不会补齐初始版本的资产。在前端 SKILL 工作台基于当前 `risk-event-analyze` 版本克隆新版本，上传本目录下的 [risk-event-analyze-validate_output.py](./risk-event-analyze-validate_output.py) 到 `scripts/validate_output.py`，发布并切换智能体绑定；
     3. **方式 B（仅限初始化漏导补录）**：若确认当前仍是初始 `sver-event-anayalize-v1` 且确实漏导该行资产，经 DBA 审批后取消注释并执行 [intranet-sql-checklist.sql](./intranet-sql-checklist.sql) 第二节中的 `INSERT` 语句，再执行复核查询。
   - ⚠️ **重要提醒**：第 2 步默认开启 `platform.sandbox.strict-asset-check: true`。如果内网未补齐阶段二 `scripts/validate_output.py`，发版后发起舆情排查任务会在启动阶段 **Fail-Fast 立即报错阻断**（并写入 `SKILL_ASSET_CHECK_FAILED` 事件），不会再白跑数分钟到阶段二。
 
@@ -419,14 +461,14 @@ platform:
 2. **部署新包**：保持内网现有 `application.yml` / `sit` / `lp` 的 `workspace-root` 与 `mount-path` 不变；升级全部平台后端副本、前端静态资源与独立 MCP（`risk-news-mcp`）。
 3. **导入独立可回滚 v2 智能体**：执行 `scripts/sql/intranet_seed_stage4_service_v2.sql`，再执行 [intranet-sql-checklist.sql](./intranet-sql-checklist.sql) 第 1.7 节对照 SQL，确认：
    - v1（`agent-risk-patrol-analyst`）与 v2（`agent-risk-patrol-analyst-v2`）并存且 v1 零改动；
-   - v2 前 3 阶段 SKILL 版本与 v1 完全一致，仅总控与阶段四为 v2；
+   - v2 已启用的 5 条绑定均指向第二章（十一）所列版本，`version_no = 2`，正文校验通过；
    - v2 MCP 绑定仅保留 `risk-common-mcp` 的 `["bd_search"]`。
 4. **独立灰度验证 v2**：
    - 在聊天框通过 **`@舆情风险排查（阶段四Service化）`**（或会话 API 指定 `agent_id = agent-risk-patrol-analyst-v2`）发起一笔回归舆情排查任务；
    - 核查页面与数据库（SQL 见 [sync-20261218-intranet.sql](./sync-20261218-intranet.sql) 第五节）：
-     - 前 3 阶段行为与 v1 一致，无 `SKILL_ASSET_CHECK_FAILED` / `SANDBOX_SCRIPT_GUARD_BLOCKED` / 首阶段 `WORKFLOW_GATE_REJECTED`；
+     - 阶段一交接来源，阶段二按需补核，阶段二、三使用官方脚本校验，无 `SKILL_ASSET_CHECK_FAILED` / `SANDBOX_SCRIPT_GUARD_BLOCKED` / 首阶段 `WORKFLOW_GATE_REJECTED`；
      - 进入阶段四后触发 `ExecuteCustomerScreening`，会话切换为 `waiting_async_job` 且前端实时展示 A/B/C/D 步骤进度条；
-     - 异步排查完成后自动恢复并执行 `SavePatrolReport` → `PublishStageResult`，`jng_async_service_job` 记录 `status = completed` 与 `result_sha256`；
+     - 异步排查完成后核对会话和对话详情中的跨 Run 思考块与异步进度，确认自动恢复并执行 `SavePatrolReport` → `PublishStageResult`，`jng_async_service_job` 记录 `status = completed` 与 `result_sha256`；
      - 下载归档 PDF 与 Excel，核实 A4 横排 10 列 PDF（两节分析总结 + 换页排查名单含关联关系）与 11 列 Excel（含关联关系与传导路径）数据与 `work/screening_result.json` 100% 一致。
 5. **（可选）主智能体默认切流**：验证通过后，如需主智能体（Super-Agent）默认派发 v2，在配置中心 `platform.supervisor.allowed-subagents` 中追加或替换为 `agent-risk-patrol-analyst-v2` 即可。
 
@@ -439,15 +481,16 @@ platform:
 
 ## 六、本地验证基线
 
-- **Java 17 平台 `mvn verify -DrunOpenSandboxLive=true`**：`BUILD SUCCESS`（**190 项测试：190 通过，0 失败，0 错误，0 跳过**；含真实 Docker OpenSandbox 隔离与非 ASCII 中文标签实测）
+- **Java 17 平台 `mvn verify -DrunOpenSandboxLive=true`**：`BUILD SUCCESS`（**196 项测试：196 通过，0 失败，0 错误，0 跳过**；含真实 Docker OpenSandbox 隔离与非 ASCII 中文标签实测）
 - **Java 17 独立 MCP `mvn -f risk-news-mcp/pom.xml verify`**：`BUILD SUCCESS`（**2 项测试：2 通过，0 失败，0 错误，0 跳过**）
 - **前端 `web/` 回归**：
   - `pnpm test`：**10 项测试：10 通过，0 失败，0 跳过**（`asyncJobUtils.test.js` + `waitingAsyncJobComposables.test.js`）
   - `pnpm build`：`vite build --mode production` 构建成功（0 构建错误）
 - **专项测试覆盖**：
-  - `Stage4V2SeedWorkflowValidationTest`：3/3 通过（v2 YAML 合法性、前 3 阶段一致、受控工具仅对 v2 挂载不对 v1/普通聊天挂载、v2 阶段四两节约束与 SKILL 资产零误报）
+  - `Stage4V2SeedWorkflowValidationTest`：3/3 通过（v2 YAML 合法性、5 个新版本校验和与资产复制、受控工具仅对 v2 挂载不对 v1/普通聊天挂载、v2 阶段四两节约束与 SKILL 资产零误报）
   - `Stage4ScreeningHarnessE2ETest`：3/3 通过
-  - `CustomerScreeningServiceTest`：10/10 通过
+  - `CustomerScreeningServiceTest`：11/11 通过
+  - `SessionTimelineEventsTest`：4/4 通过（含最新事件截取及顺序还原）
   - `SavePatrolReportToolTest`：7/7 通过
   - `ScreeningAdaptersTest`：2/2 通过
   - `AsyncServiceRuntimeTest`：6/6 通过

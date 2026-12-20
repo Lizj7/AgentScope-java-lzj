@@ -42,16 +42,19 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.sql.DriverManager;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -68,7 +71,7 @@ class Stage4V2SeedWorkflowValidationTest {
     private static final Path V2_SEED_SQL = Path.of("scripts/sql/intranet_seed_stage4_service_v2.sql");
 
     private static final Pattern INSERT_SKILL_VERSION_PREFIX = Pattern.compile(
-            "INSERT\\s+(?:IGNORE\\s+)?INTO\\s+`pmg_skill_version`\\s*\\([^)]+\\)\\s*VALUES\\s*\\(");
+            "INSERT\\s+(?:IGNORE\\s+)?INTO\\s+`pmg_skill_version`\\s*\\([^)]+\\)\\s*(?:VALUES\\s*\\(|SELECT\\s+)");
 
     private static final Pattern INSERT_SKILL_ASSET_PREFIX = Pattern.compile(
             "INSERT\\s+(?:IGNORE\\s+)?INTO\\s+`pmg_skill_asset`\\s*\\([^)]+\\)\\s*VALUES\\s*\\(");
@@ -87,16 +90,22 @@ class Stage4V2SeedWorkflowValidationTest {
     }
 
     @Test
-    void v2WorkflowMatchesV1FirstThreeStagesAndOnlyChangesStage4ExitTools() throws Exception {
+    void v2RequiresSearchOnlyInVerificationAndKeepsAllStageOutputs() throws Exception {
         Map<String, SkillVersionRow> v1Versions = extractSkillVersions(V1_SEED_SQL);
         Map<String, SkillVersionRow> v2Versions = extractSkillVersions(V2_SEED_SQL);
 
         SkillVersionRow v1Orch = v1Versions.get("sver-risk-patrol-orch-v1");
-        SkillVersionRow v2Orch = v2Versions.get("sver-risk-patrol-orch-v2");
+        SkillVersionRow v2Orch = v2Versions.get("sver-risk-patrol-orch-v2-r2");
         assertNotNull(v1Orch, "v1 orchestrator seed must exist");
         assertNotNull(v2Orch, "v2 orchestrator seed must exist");
 
-        // 校验 v2 所有 SKILL 正文 SHA-256 精确一致
+        assertEquals(Set.of("sver-risk-patrol-orch-v2-r2", "sver-news-truth-verify-v2", "sver-event-anayalize-v2",
+                        "sver-transmission-v2", "sver-risk-patrol-save-v2-r2"),
+                v2Versions.values().stream().filter(row -> row.versionNo() == 2)
+                        .map(SkillVersionRow::versionId).collect(java.util.stream.Collectors.toSet()));
+        assertEquals(7, v2Versions.size());
+        assertTrue(java.util.Collections.disjoint(v1Versions.keySet(), v2Versions.keySet()));
+        // 包括为历史快照保留的两个初始版本。
         for (SkillVersionRow row : v2Versions.values()) {
             assertEquals(sha256Hex(row.markdown()), row.checksum(),
                     "checksum mismatch for " + row.versionId());
@@ -128,8 +137,12 @@ class Stage4V2SeedWorkflowValidationTest {
                 List.of("news_truth_verification", "event_analyze", "transmission", "final_report_and_save"),
                 traversed);
 
-        // 前 3 阶段编码、流转与准出要求 100% 与 v1 一致
-        for (String stageCode : List.of("news_truth_verification", "event_analyze", "transmission")) {
+        assertTrue(v2Spec.stages().values().stream().allMatch(stage -> stage.exitRequires().stageOutput()));
+        assertEquals(List.of("bd_search"), v2Spec.stages().get("news_truth_verification").exitRequires().tools());
+        assertEquals(List.of("bd_search"), v1Spec.stages().get("event_analyze").exitRequires().tools());
+        assertTrue(v2Spec.stages().get("event_analyze").exitRequires().tools().isEmpty());
+        assertTrue(v2Spec.stages().get("transmission").exitRequires().tools().isEmpty());
+        for (String stageCode : List.of("news_truth_verification", "transmission")) {
             assertEquals(v1Spec.stages().get(stageCode), v2Spec.stages().get(stageCode),
                     "Stage " + stageCode + " must stay identical to v1");
         }
@@ -152,7 +165,7 @@ class Stage4V2SeedWorkflowValidationTest {
         Map<String, SkillVersionRow> v2Versions = extractSkillVersions(V2_SEED_SQL);
 
         WorkflowSpec v1Spec = validator.parse(v1Versions.get("sver-risk-patrol-orch-v1").markdown());
-        WorkflowSpec v2Spec = validator.parse(v2Versions.get("sver-risk-patrol-orch-v2").markdown());
+        WorkflowSpec v2Spec = validator.parse(v2Versions.get("sver-risk-patrol-orch-v2-r2").markdown());
         AsyncServiceJobRegistry registry = createRealStage4Registry();
 
         // 1. Registry 层挂载验证
@@ -201,11 +214,10 @@ class Stage4V2SeedWorkflowValidationTest {
     @Test
     void v2Stage4SkillInstructionsAssetIntegrityAndRollbackIsolation() throws Exception {
         String v2Sql = Files.readString(V2_SEED_SQL, StandardCharsets.UTF_8);
-        Map<String, SkillVersionRow> v1Versions = extractSkillVersions(V1_SEED_SQL);
         Map<String, SkillVersionRow> v2Versions = extractSkillVersions(V2_SEED_SQL);
-        Map<String, List<SkillAsset>> v1AssetsByVersion = extractSkillAssets(V1_SEED_SQL);
+        var assets = copyAssetsInH2(v2Sql);
 
-        SkillVersionRow saveV2 = v2Versions.get("sver-risk-patrol-save-v2");
+        SkillVersionRow saveV2 = v2Versions.get("sver-risk-patrol-save-v2-r2");
         assertNotNull(saveV2, "v2 Stage 4 skill must exist");
         String saveMd = saveV2.markdown();
 
@@ -226,48 +238,125 @@ class Stage4V2SeedWorkflowValidationTest {
         assertTrue(saveMd.contains("work/transmission_output.json"));
         assertTrue(saveMd.contains("work/screening_result.json"));
         assertTrue(saveMd.contains("screening_result_file_ref"));
+        assertFalse(saveMd.contains("task_read_json_page"));
+        assertTrue(saveMd.contains("仅保存和发布的文件引用保留 `work/` 前缀"));
         assertTrue(saveMd.contains("artifact_file_ref"));
 
-        // 3. v2 种子 SQL 绝不含 UPDATE/DELETE，确保原 v1 零改动，且 MCP 权限彻底收敛为 ["bd_search"]
-        assertFalse(Pattern.compile("(?im)^\\s*(UPDATE|DELETE|TRUNCATE|DROP)\\b").matcher(v2Sql).find(),
-                "v2 seed SQL must be strictly additive and rollback-safe");
+        // 3. 仅允许定向切换 v2 智能体与其两个专用 SKILL。
+        assertFalse(Pattern.compile("(?im)^\\s*(DELETE|TRUNCATE|DROP|REPLACE)\\b").matcher(v2Sql).find());
+        List<String> updates = Pattern.compile("(?ims)^UPDATE\\s+[^;]+;").matcher(v2Sql).results()
+                .map(java.util.regex.MatchResult::group).toList();
+        assertEquals(2, updates.size());
+        assertTrue(updates.get(0).startsWith("UPDATE `pmg_agent_skill_binding` b"));
+        assertTrue(updates.get(0).contains("WHERE b.`agent_id` = 'agent-risk-patrol-analyst-v2' AND"));
+        assertTrue(updates.get(1).startsWith("UPDATE `pmg_skill` s"));
+        assertTrue(updates.get(1).contains("WHERE s.`id` IN ('skill-risk-patrol-orch-v2', 'skill-risk-patrol-save-v2') AND"));
         assertTrue(v2Sql.contains("'agent-risk-patrol-analyst-v2'"));
         assertTrue(v2Sql.contains("'舆情风险排查（阶段四Service化）'"));
         assertTrue(v2Sql.contains("'bind-patrol-v2-mcp-common', 'agent-risk-patrol-analyst-v2', m.`id`, 1, '[\"bd_search\"]'"));
 
-        // 4. 真实 SkillAssetIntegrityValidator 校验 v2 完整 5 个 SKILL 包（复用 v1 前 3 阶段及 15 条资产）零误报
+        String truth = v2Versions.get("sver-news-truth-verify-v2").markdown();
+        assertFalse(truth.contains("recency"));
+        for (String required : List.of("1 轮并行", "2~3", "3~5", "≤25", "verified_sources",
+                "title", "date", "source_level", "url", "key_fact")) {
+            assertTrue(truth.contains(required), required);
+        }
+        String event = v2Versions.get("sver-event-anayalize-v2").markdown();
+        assertTrue(event.contains("verified_sources") && event.contains("0~2") && event.contains("get_current_time"));
+        String transmission = v2Versions.get("sver-transmission-v2").markdown();
+        assertTrue(transmission.contains("data.anchor") && transmission.contains("core_chains"));
+        assertTrue(transmission.contains("不调用任何外部业务 MCP 工具"));
+        for (String md : List.of(v2Versions.get("sver-risk-patrol-orch-v2-r2").markdown(), event, transmission)) {
+            assertTrue(md.contains("禁止读取 `validate_output.py` 源码"));
+            assertTrue(md.contains("; echo") && md.contains("working_directory"));
+        }
+        for (String field : List.of("tier_summary", "industry_distribution", "branch_distribution",
+                "sample_records", "previous_stage_results", "ReadStageResult")) {
+            assertTrue(saveMd.contains(field), field);
+        }
+
+        // 4. 真实 SkillAssetIntegrityValidator 校验五个优化版本及复制出的全部资产。
         List<SkillPackage> v2Skills = List.of(
-                new SkillPackage(
-                        "skill-risk-patrol-orch-v2", "sver-risk-patrol-orch-v2", 1,
-                        "risk-patrol-orchestrator-v2", "v2 orch", "orchestrator",
-                        v2Versions.get("sver-risk-patrol-orch-v2").markdown(),
-                        v2Versions.get("sver-risk-patrol-orch-v2").checksum(),
-                        List.of()),
-                new SkillPackage(
-                        "skill-news-truth-verify", "sver-news-truth-verify-v1", 1,
-                        "risk-news-truth-verification", "truth", "capability",
-                        v1Versions.get("sver-news-truth-verify-v1").markdown(),
-                        v1Versions.get("sver-news-truth-verify-v1").checksum(),
-                        v1AssetsByVersion.getOrDefault("sver-news-truth-verify-v1", List.of())),
-                new SkillPackage(
-                        "skill-event-anayalize", "sver-event-anayalize-v1", 1,
-                        "risk-event-analyze", "event", "capability",
-                        v1Versions.get("sver-event-anayalize-v1").markdown(),
-                        v1Versions.get("sver-event-anayalize-v1").checksum(),
-                        v1AssetsByVersion.getOrDefault("sver-event-anayalize-v1", List.of())),
-                new SkillPackage(
-                        "skill-transmission-analysis", "sver-transmission-v1", 1,
-                        "risk-transmission-analysis", "trans", "capability",
-                        v1Versions.get("sver-transmission-v1").markdown(),
-                        v1Versions.get("sver-transmission-v1").checksum(),
-                        v1AssetsByVersion.getOrDefault("sver-transmission-v1", List.of())),
-                new SkillPackage(
-                        "skill-risk-patrol-save-v2", "sver-risk-patrol-save-v2", 1,
-                        "risk-final-report-and-save-v2", "save v2", "capability",
-                        saveV2.markdown(), saveV2.checksum(), List.of()));
+                skill(v2Versions, "sver-risk-patrol-orch-v2-r2", "risk-patrol-orchestrator-v2", List.of()),
+                skill(v2Versions, "sver-news-truth-verify-v2", "risk-news-truth-verification", List.of()),
+                skill(v2Versions, "sver-event-anayalize-v2", "risk-event-analyze", assets.get("sver-event-anayalize-v2")),
+                skill(v2Versions, "sver-transmission-v2", "risk-transmission-analysis", assets.get("sver-transmission-v2")),
+                skill(v2Versions, "sver-risk-patrol-save-v2-r2", "risk-final-report-and-save-v2", List.of()));
 
         List<String> assetErrors = SkillAssetIntegrityValidator.validate(v2Skills, null, "/home/app/nas-data/workspace");
         assertTrue(assetErrors.isEmpty(), "Expected zero SKILL asset errors for v2 bundle, got: " + assetErrors);
+    }
+
+    private static SkillPackage skill(Map<String, SkillVersionRow> versions, String id, String name,
+            List<SkillAsset> assets) {
+        var row = versions.get(id);
+        String role = name.equals("risk-patrol-orchestrator-v2") ? "orchestrator" : "capability";
+        return new SkillPackage(row.skillId(), id, row.versionNo(), name, name, role,
+                row.markdown(), row.checksum(), assets);
+    }
+
+    /** 使用实际 v1 附件正文执行种子中的 INSERT SELECT，按路径逐字节核验复制结果。 */
+    private static Map<String, List<SkillAsset>> copyAssetsInH2(String sql) throws Exception {
+        var source = extractSkillAssets(V1_SEED_SQL);
+        Map<String, List<SkillAsset>> copies = new LinkedHashMap<>();
+        try (var db = DriverManager.getConnection("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL");
+                var statement = db.createStatement()) {
+            statement.execute("""
+                    CREATE TABLE pmg_skill_version(id varchar PRIMARY KEY, skill_id varchar, version_no int);
+                    CREATE TABLE pmg_skill_asset(id varchar PRIMARY KEY, skill_version_id varchar, resource_type varchar,
+                        relative_path varchar, content varchar, media_type varchar, size_bytes int, checksum varchar,
+                        created_at timestamp, updated_at timestamp, object_key varchar, UNIQUE(skill_version_id, relative_path));
+                    """);
+            var versions = extractSkillVersions(V1_SEED_SQL);
+            versions.putAll(extractSkillVersions(V2_SEED_SQL));
+            try (var version = db.prepareStatement("INSERT INTO pmg_skill_version VALUES (?,?,?)");
+                    var asset = db.prepareStatement("""
+                            INSERT INTO pmg_skill_asset(id,skill_version_id,relative_path,content,media_type,size_bytes,checksum)
+                            VALUES (UUID(),?,?,?,?,?,?)
+                            """)) {
+                for (var entry : source.entrySet()) {
+                    String id = entry.getKey();
+                    for (String versionId : List.of(id, id.replace("-v1", "-v2"))) {
+                        var row = versions.get(versionId);
+                        version.setString(1, row.versionId());
+                        version.setString(2, row.skillId());
+                        version.setInt(3, row.versionNo());
+                        version.executeUpdate();
+                    }
+                    for (var item : entry.getValue()) {
+                        asset.setString(1, id);
+                        asset.setString(2, item.relativePath());
+                        asset.setString(3, new String(item.bytes(), StandardCharsets.UTF_8));
+                        asset.setString(4, item.mediaType());
+                        asset.setInt(5, item.bytes().length);
+                        asset.setString(6, item.checksum());
+                        asset.executeUpdate();
+                    }
+                }
+            }
+            int start = sql.indexOf("INSERT IGNORE INTO `pmg_skill_asset`");
+            String copy = sql.substring(start, sql.indexOf(';', start));
+            assertEquals(15, statement.executeUpdate(copy));
+            assertEquals(0, statement.executeUpdate(copy));
+            try (var rows = statement.executeQuery("SELECT * FROM pmg_skill_asset WHERE skill_version_id LIKE '%-v2'")) {
+                while (rows.next()) {
+                    String id = rows.getString("skill_version_id");
+                    String path = rows.getString("relative_path");
+                    var original = source.get(id.replace("-v2", "-v1")).stream()
+                            .filter(a -> a.relativePath().equals(path)).findFirst().orElseThrow();
+                    var content = rows.getString("content").getBytes(StandardCharsets.UTF_8);
+                    assertArrayEquals(original.bytes(), content);
+                    assertEquals(content.length, rows.getInt("size_bytes"));
+                    assertEquals(original.checksum(), rows.getString("checksum"));
+                    assertEquals(original.mediaType(), rows.getString("media_type"));
+                    copies.computeIfAbsent(id, ignored -> new ArrayList<>())
+                            .add(new SkillAsset(path, content, original.checksum(), original.mediaType()));
+                }
+            }
+        }
+        assertEquals(5, copies.get("sver-event-anayalize-v2").size());
+        assertEquals(10, copies.get("sver-transmission-v2").size());
+        return copies;
     }
 
     private Set<String> inspectMountedToolsInRuntime(
@@ -325,6 +414,16 @@ class Stage4V2SeedWorkflowValidationTest {
             int versionNo = Integer.parseInt(fields.get(2));
             String markdown = fields.get(3);
             String checksum = fields.get(4);
+            assertEquals("published", fields.get(5));
+            if (sqlPath.equals(V2_SEED_SQL) && "s.`id`".equals(skillId)) {
+                // 共享能力由 SELECT 按内部名解析，名称必须和新正文、原始种子三方一致。
+                String name = markdown.lines().skip(1).findFirst().orElseThrow().substring("name: ".length());
+                int from = content.indexOf("\nFROM ", matcher.end());
+                assertTrue(content.startsWith("\nFROM `pmg_skill` s WHERE s.`name` = '" + name + "';", from));
+                SkillVersionRow original = extractSkillVersions(V1_SEED_SQL).get(versionId.replace("-v2", "-v1"));
+                assertTrue(original.markdown().startsWith("---\nname: " + name + "\n"));
+                skillId = original.skillId();
+            }
             rows.put(versionId, new SkillVersionRow(versionId, skillId, versionNo, markdown, checksum));
         }
         return rows;

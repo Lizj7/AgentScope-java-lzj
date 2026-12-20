@@ -16,7 +16,7 @@
 --      前端含 waiting_async_job 轮询与实时步骤进度展示；独立 MCP risk-news-mcp 同步发版）。
 --   5. 【独立可回滚种子 / 发版后执行】scripts/sql/intranet_seed_stage4_service_v2.sql：
 --      独立新增「舆情风险排查（阶段四Service化）」（agent-risk-patrol-analyst-v2）及 v2 总控/阶段四 SKILL，
---      前 3 阶段与现网 v1 完全一致、不改动任何原 v1 记录，随时可切回原 v1 零成本回滚。
+--      已有旧版 v2 也须重跑新版种子，5 条绑定切换至 version_no = 2，原 v1 不变。
 --   6. 【按需执行 DML】若只读核查发现阶段二 risk-event-analyze 缺失
 --      scripts/validate_output.py（sast-event-valid-py-v1），按第四节方式 A（推荐）或方式 B 补齐。
 --
@@ -226,10 +226,11 @@ FROM `bsg_news_patrol_customers`;
 --   scripts/sql/intranet_seed_stage4_service_v2.sql
 --
 -- 说明：
---   - 仅新增独立智能体 agent-risk-patrol-analyst-v2（舆情风险排查（阶段四Service化））
---     及独立 SKILL（risk-patrol-orchestrator-v2 / risk-final-report-and-save-v2）；
---   - 前 3 阶段自动继承现网 v1 舆情智能体当前启用版本，仅第 4 阶段改用
---     ExecuteCustomerScreening + SavePatrolReport；
+--   - Item 8 不新增 DDL。新装与旧版 v2 升级均执行新版种子，使用同一连接。
+--   - 先按 intranet-sql-checklist.sql 第 1.7 节核对版本号 2 无冲突和初始资产完整性。
+--   - 执行后应返回 patrol_r2_ready = 1。核对 agent-risk-patrol-analyst-v2 的 5 个固定绑定
+--     均为 version_no = 2，事件理解与传导分析资产分别为 5、10 项，正文校验通过。
+--   - 阶段一核验来源，阶段二按需补核，阶段四仍依次使用 ExecuteCustomerScreening 和 SavePatrolReport。
 --   - v2 仅绑定 risk-common-mcp 的 ["bd_search"]，权限层彻底移除旧阶段四 6 个业务 MCP 工具；
 --   - 原 v1 舆情智能体（agent-risk-patrol-analyst）及全部 v1 SKILL 零改动，随时可切回 v1 回滚。
 -- ============================================================================
