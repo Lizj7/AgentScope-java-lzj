@@ -195,7 +195,7 @@
 2. **元数据与推送人反查**：去掉原报告元数据中的编号，新增基于经办人（`jng_agent_session.oper_no`）反查推送人姓名的机制（`PatrolPusherResolver` + `OperNameLookup` / `OperService`）；无姓名或查询失败时显示有效工号，空工号或 `default` 时读取 `platform.pdf.default-pusher`，未配置时显示 `-`。
 3. **章节精简与强制分页**：移除原第二章「风险传导分析」，保留核心分析总结与排查名单；「三、排查名单」强制新起一页展示。
 4. **PDF 10 列与 Excel 11 列扩展**：
-   - 排查报告 PDF 名单表扩展为 **10 列**（新增「关联关系」列，取自 `relation_desc`）；
+   - 排查报告 PDF 名单表扩展为 **10 列**（新增「关联关系」列，取自 `relation_desc`）。排查名单 10 列表头与数据全部左对齐，与 Excel 保持一致（本次对齐调整内网 SQL：无）；
    - 排查名单 Excel 扩展为 **11 列**且全列左对齐（新增「关联关系」与「传导路径」列，分别取自 `relation_desc` 与 `conduction_path`）。
 5. **上下游字段与落库兼容**：`bsg_news_patrol_customers` 表、`news_save_data` 独立 MCP Schema、平台控制器及 `NewsPatrolServiceImpl` 同步支持可选字段 `relationDesc`（`relation_desc varchar(255)`）与 `conductionPath`（`conduction_path varchar(1000)`）。写入时自动去首尾空白、空白写 `NULL`、超长按 Unicode 码点截断；历史行不回填，展示空值统一显示 `-`，已有 NAS 归档不重写。
 

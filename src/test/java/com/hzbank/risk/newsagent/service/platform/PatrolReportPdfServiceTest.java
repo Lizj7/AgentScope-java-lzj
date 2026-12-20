@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -20,6 +21,29 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PatrolReportPdfServiceTest {
 
     private static final String HEADERS = "序号 客户名称 客户号 传导类型 关联关系 条线 所属机构 业务品种 用信余额（元） 担保方式";
+
+    @Test
+    void leftAlignsAllPatrolHeadersDataAndEmptyListTip() {
+        var service = new PatrolReportPdfService();
+        var customer = new BsgNewsPatrolCustomersEntity();
+        customer.setConductionType("直接");
+        customer.setUsedAmt(new BigDecimal("12500.50"));
+        String xhtml = service.buildXhtml("排查报告", "张晓宁", "2026-12-20", "", "",
+                List.of(customer, new BsgNewsPatrolCustomersEntity()));
+
+        assertTrue(xhtml.contains(
+                ".data-table th, .data-table td, .patrol-list-section .empty-tip { text-align: left; }"));
+        String table = xhtml.substring(xhtml.indexOf("<table class=\"data-table\">"), xhtml.lastIndexOf("</table>"));
+        // 只匹配无属性的单元格，避免列级 class、style 或 align 覆盖统一的左对齐规则。
+        var headers = Pattern.compile("<th>([^<]*)</th>").matcher(table).results().map(m -> m.group(1)).toList();
+        assertEquals(List.of(HEADERS.split(" ")), headers);
+        var cells = Pattern.compile("<td>([^<]*)</td>").matcher(table).results().map(m -> m.group(1)).toList();
+        assertEquals(List.of("1", "-", "-", "直接", "-", "-", "-", "-", "12500.50", "-",
+                "2", "-", "-", "-", "-", "-", "-", "-", "-", "-"), cells);
+
+        String empty = service.buildXhtml("排查报告", "张晓宁", "2026-12-20", "", "", List.of());
+        assertTrue(empty.contains("<p class=\"empty-tip\">本次排查未命中行内有效用信客户。</p>"));
+    }
 
     @Test
     void rendersChinesePdfUsingBundledClasspathFont() throws Exception {

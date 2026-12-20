@@ -105,8 +105,7 @@ public class PatrolReportPdfService {
             }
             th { background: #EEF2F6; font-size: 9.5pt; font-weight: bold; text-align: left; }
             .even td { background: #FAFBFC; }
-            .col-center { text-align: center; }
-            .col-right { text-align: right; }
+            .data-table th, .data-table td, .patrol-list-section .empty-tip { text-align: left; }
             .empty-tip { color: #555555; margin: 0; }
             """;
 
@@ -228,7 +227,7 @@ public class PatrolReportPdfService {
     }
 
     /** 组装符合 XHTML 规范的横向公文 HTML 字符串。 */
-    private String buildXhtml(
+    String buildXhtml(
             String reportTitle,
             String pusherName,
             String warningDate,
@@ -294,24 +293,24 @@ public class PatrolReportPdfService {
                         <col style="width: 10%" /><col style="width: 10%" /><col style="width: 8%" />
                     </colgroup>
                     <thead><tr>
-                        <th class="col-center">序号</th><th>客户名称</th><th>客户号</th>
-                        <th class="col-center">传导类型</th><th>关联关系</th><th>条线</th>
-                        <th>所属机构</th><th>业务品种</th><th class="col-right">用信余额（元）</th><th>担保方式</th>
+                        <th>序号</th><th>客户名称</th><th>客户号</th>
+                        <th>传导类型</th><th>关联关系</th><th>条线</th>
+                        <th>所属机构</th><th>业务品种</th><th>用信余额（元）</th><th>担保方式</th>
                     </tr></thead><tbody>
                     """);
             int idx = 1;
             for (BsgNewsPatrolCustomersEntity c : customers) {
                 String usedAmt = formatUsedAmt(c);
                 sb.append(idx % 2 == 0 ? "<tr class=\"even\">" : "<tr>");
-                sb.append("<td class=\"col-center\">").append(idx++).append("</td>");
+                sb.append("<td>").append(idx++).append("</td>");
                 sb.append("<td>").append(escapeXml(orDash(c.getCustomerName()))).append("</td>");
                 sb.append("<td>").append(escapeXml(orDash(c.getCustomerCode()))).append("</td>");
-                sb.append("<td class=\"col-center\">").append(escapeXml(orDash(c.getConductionType()))).append("</td>");
+                sb.append("<td>").append(escapeXml(orDash(c.getConductionType()))).append("</td>");
                 sb.append("<td>").append(escapeXml(orDash(c.getRelationDesc()))).append("</td>");
                 sb.append("<td>").append(escapeXml(orDash(c.getBizLine()))).append("</td>");
                 sb.append("<td>").append(escapeXml(orDash(c.getNodeName()))).append("</td>");
                 sb.append("<td>").append(escapeXml(orDash(c.getBusiType()))).append("</td>");
-                sb.append("<td class=\"col-right\">").append(escapeXml(usedAmt)).append("</td>");
+                sb.append("<td>").append(escapeXml(usedAmt)).append("</td>");
                 sb.append("<td>").append(escapeXml(orDash(c.getGuarMode()))).append("</td>");
                 sb.append("</tr>\n");
             }
