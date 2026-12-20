@@ -146,6 +146,14 @@ INSERT IGNORE INTO `jng_runtime_lock` (`lock_key`, `owner_instance`) VALUES
     ('expired_recovery', 'init');
 
 
+-- ----------------------------------------------------------------------------
+-- 6. jng_agent_stage_result：
+--    - 将 content_markdown 从 text（64KB）扩容为 mediumtext（16MB），避免阶段二/三水合完整 JSON 后超长截断
+-- ----------------------------------------------------------------------------
+ALTER TABLE `jng_agent_stage_result`
+    MODIFY COLUMN `content_markdown` mediumtext NOT NULL COMMENT '阶段报告 Markdown 正文';
+
+
 -- ============================================================================
 -- 二、存量数据回填与状态归一化（幂等 DML）
 -- ============================================================================
@@ -171,6 +179,7 @@ WHERE `read_status` IS NULL OR `read_status` <> 0;
 -- SHOW CREATE TABLE `jng_chat_message_task`;
 -- SHOW CREATE TABLE `jng_task_artifact`;
 -- SHOW CREATE TABLE `jng_runtime_lock`;
+-- SHOW CREATE TABLE `jng_agent_stage_result`;
 -- SELECT * FROM `jng_runtime_lock`;
 -- SELECT COUNT(*) AS total_sessions, SUM(conversation_id IS NOT NULL) AS linked_sessions FROM `jng_agent_session`;
 -- SELECT read_status, is_archived, COUNT(*) AS cnt FROM `jng_chat_conversation` GROUP BY read_status, is_archived;

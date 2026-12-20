@@ -2,8 +2,9 @@
 -- docs/release-1218/intranet-sql-checklist.sql
 -- 适用版本：1218 内网大版本（基线 commit 5538780）之后的运行时治理与整改升级
 -- 数据库变更说明：
---   - 本次整改（上下文治理 + 第 1 步门禁整改 + 第 2 步沙箱路径和脚本整改）
---     无 DDL 表结构变更，无需 ALTER/CREATE TABLE，无需修改历史迁移。
+--   - 前置整改（上下文治理 + 第 1 步门禁 + 第 2 步沙箱路径和脚本）无 DDL 变更；
+--   - 后续联调新增必执行 DDL（jng_agent_stage_result.content_markdown 扩容为 mediumtext），
+--     请统一按同目录 docs/release-1218/sync-20261218-intranet.sql 顺序执行。
 --   - 本文件用于：
 --       1) 只读核查内网库各已绑定 SKILL 版本的资产完整性（重点排查阶段二缺失 .py）；
 --       2) 提供内网初始化漏导的阶段二 scripts/validate_output.py（sast-event-valid-py-v1）
@@ -71,7 +72,7 @@ GROUP BY s.name, sv.id, sv.version_no;
 
 -- 1.4 核查已执行过的失败/慢任务是否存在 SKILL 资产或门禁拒绝记录（替换为目标 run_id）
 SELECT
-    seq_no,
+    sequence_no,
     event_type,
     created_at,
     payload_json
@@ -85,7 +86,7 @@ WHERE run_id = '<替换为内网run_id>'
       'MODEL_CALL_END',
       'CONTEXT_COMPACTED'
   )
-ORDER BY seq_no;
+ORDER BY sequence_no;
 
 -- ============================================================================
 -- 二、阶段二缺失 scripts/validate_output.py 资产补齐方案

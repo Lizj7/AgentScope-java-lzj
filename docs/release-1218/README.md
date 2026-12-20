@@ -1,10 +1,11 @@
 # 1218 内网大版本后续整改与上线说明
 
 - **基线版本**：`5538780`（分支 `sync/20261218`，2026-12-18 内网同步大版本）
-- **数据库 DDL 变更**：**无**（无建表、改表、加列或历史迁移变更）
+- **数据库 DDL 变更**：**有（1 项必执行扩容）** — 将 `jng_agent_stage_result.content_markdown` 从 `TEXT`（64 KB）扩容至 `MEDIUMTEXT`（16 MB），详见 [sync-20261218-intranet.sql](./sync-20261218-intranet.sql)
 - **前端代码变更**：**无**（复用前端已有的 `ERROR` / `DENIED` 工具状态展示）
 - **已发布 SKILL 正文变更**：**无**（全部通过运行时展示渲染与资产校验兼容，保留不可变快照）
 - **配套 SQL 与独立资产文件**：
+  - [sync-20261218-intranet.sql](./sync-20261218-intranet.sql)：与分支 `sync/20261218` 对应的内网执行 SQL 总清单（含只读核查、必执行 DDL、缺失资产指引与上线后回归核验）
   - [intranet-sql-checklist.sql](./intranet-sql-checklist.sql)：内网只读核查 SQL 及阶段二缺失 `scripts/validate_output.py`（`sast-event-valid-py-v1`）补齐 SQL
   - [risk-event-analyze-validate_output.py](./risk-event-analyze-validate_output.py)：从 `scripts/sql/intranet_seed_agents_v1.sql` 原样还原并通过字节数（`11756`）与 SHA-256 校验的独立脚本文件，供内网工作台发新版时直接上传
 
@@ -20,6 +21,7 @@
 | 第 1 步 | 门禁机制整改 | ✅ 已完成（未提交） | 首阶段漏调 `UpdateStage` 错位补搜、门禁拒绝返回 `SUCCESS`、拒绝后偷跑下一阶段业务、终态未校验 `exit_requires` |
 | 第 2 步 | 沙箱路径和脚本整改（方案 A） | ✅ 已完成（未提交） | `/workspace` 与 `/home/app/nas-data/workspace` 冲突导致阶段二反复试探重写 JSON、缺失校验脚本未启动前发现、模型自写临时校验脚本替代官方脚本 |
 | 第 3 步 | 阶段产物复用 | ✅ 已完成（未提交） | 阶段二、三落盘 JSON 后发布时重复生成导致耗时与数据漂移；支持 `artifact_file_ref` 零重复复用、兼容降级与唯一已校验文件自动兜底 |
+| 联调修复 | SDK 回执解包、并发序号、正文扩容与重试恢复 | ✅ 已完成（未提交） | 修复 JSON 包装的 `Exit code: 0`/`Error:` 误判、TiDB `REPEATABLE-READ` 并发事件序号冲突、`content_markdown` 64 KB 截断、重试检查点残留 pending tool call 及 `conversationId` 丢失 |
 | 第 4 步 | 阶段四 Service 化 | ⏳ 待规划 | 固定客户查询、传导匹配、去重与名单生成逻辑，保障结果一致性 |
 
 ---
@@ -168,7 +170,9 @@
 
 ## 三、SQL 与内网缺失 `.py` 资产说明
 
-- **数据库表结构**：本次全部整改**无 DDL 变更**，无需执行建表/改表 SQL。
+- **数据库表结构（必执行 DDL）**：
+  - 本次 `sync/20261218` 升级须在部署新包前执行 [sync-20261218-intranet.sql](./sync-20261218-intranet.sql) 中的 `ALTER TABLE jng_agent_stage_result MODIFY COLUMN content_markdown mediumtext NOT NULL ...`，解决阶段三产物 JSON 水合落库超 `TEXT`（64 KB）上限问题；同步已更新 `scripts/sql/tidb_schema.sql` 与 `scripts/sql/intranet_schema_upgrade.sql`。
+  - 同时，运行代码已将 `findNextEventSequence`/`findNextStageSequence`/`findNextMessageSequence` 改为 `ORDER BY sequence_no DESC LIMIT 1 FOR UPDATE` 当前读，消除 TiDB `REPEATABLE-READ` 并发序号冲突；并在 `StageArtifactResolver` 中增加 8 MB UTF-8 极端体积保护。
 - **内网缺失 `.py` 资产（必须上线前核查！）**：
   - 在样本 `run-20261218-d1e5537178d0` 中，模型在阶段二提示找不到 `scripts/validate_output.py`（阶段三存在）。
   - 仓库 `scripts/sql/intranet_seed_agents_v1.sql` 第 85 行实际包含该文件：

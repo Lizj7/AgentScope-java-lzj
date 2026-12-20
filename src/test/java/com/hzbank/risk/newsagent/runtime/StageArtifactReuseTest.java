@@ -493,6 +493,26 @@ class StageArtifactReuseTest {
     }
 
     @Test
+    void hydratesLargeJsonPastTextLimitAndDegradesOverMediumTextSafetyThreshold() throws Exception {
+        String largePayload = "{\"blob\":\"" + "a".repeat(150_000) + "\"}";
+        Path path = Files.writeString(temp.resolve(FILE), largePayload);
+        var large = StageArtifactResolver.resolveAndRead(work, ROOT, FILE, mapper);
+        String hydrated = StageArtifactResolver.hydrateMarkdown(BODY, large);
+        assertTrue(hydrated.contains("```json\n"));
+        assertTrue(hydrated.contains("a".repeat(150_000)));
+
+        String hugePayload = "{\"blob\":\"" + "b".repeat(StageArtifactResolver.MAX_HYDRATED_MARKDOWN_UTF8_BYTES + 16)
+                + "\"}";
+        Files.writeString(path, hugePayload);
+        var huge = StageArtifactResolver.resolveAndRead(work, ROOT, FILE, mapper);
+        String degraded = StageArtifactResolver.hydrateMarkdown(BODY, huge);
+        assertTrue(degraded.startsWith(BODY));
+        assertTrue(degraded.contains(FILE));
+        assertTrue(degraded.contains(huge.sha256()));
+        assertFalse(degraded.contains("```json\n"));
+    }
+
+    @Test
     void publishCheckpointClosesCurrentToolResultWithoutMutatingLiveState() throws Exception {
         Files.writeString(temp.resolve(FILE), "{\"ok\":true}");
         var request = publish(Map.of(REF, FILE));

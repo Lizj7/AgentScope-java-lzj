@@ -345,7 +345,7 @@ CREATE TABLE IF NOT EXISTS `jng_agent_stage_result` (
   `stage_name` varchar(160) NOT NULL COMMENT '阶段显示名称',
   `status` varchar(24) NOT NULL COMMENT '对象状态，取值由相应业务流程定义',
   `summary` text NOT NULL COMMENT '阶段结论摘要',
-  `content_markdown` text NOT NULL COMMENT '阶段报告 Markdown 正文',
+  `content_markdown` mediumtext NOT NULL COMMENT '阶段报告 Markdown 正文',
   `data_json` json NOT NULL COMMENT '阶段结构化数据与证据',
   `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '记录创建时间，UTC',
   PRIMARY KEY (`id`) /*T![clustered_index] CLUSTERED */,

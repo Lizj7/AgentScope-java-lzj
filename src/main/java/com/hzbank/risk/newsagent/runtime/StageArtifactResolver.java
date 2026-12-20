@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hzbank.risk.newsagent.service.sandbox.opensandbox.SandboxWorkspacePathResolver;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -19,6 +20,9 @@ import java.util.regex.Pattern;
 /** 统一校验阶段文件引用，发布和回查均由同一份原始字节构造正文与结构化数据。 */
 public final class StageArtifactResolver {
     private static final Pattern JSON_FENCE = Pattern.compile("```json", Pattern.CASE_INSENSITIVE);
+
+    /** MEDIUMTEXT 上限 16MB，预留足够余量，仅在极端大产物时降级为引用说明。 */
+    static final int MAX_HYDRATED_MARKDOWN_UTF8_BYTES = 8 * 1024 * 1024;
 
     /** 仅提供无状态的解析和水合方法。 */
     private StageArtifactResolver() {}
@@ -142,12 +146,18 @@ public final class StageArtifactResolver {
         return JSON_FENCE.matcher(markdown).find();
     }
 
-    /** 保留原有 JSON 正文，轻量解读后仅追加一次文件快照。 */
+    /** 保留原有 JSON 正文，轻量解读后仅追加一次文件快照；超极端阈值时降级为引用说明以保护 MEDIUMTEXT 列。 */
     public static String hydrateMarkdown(String originalMarkdown, ResolvedArtifact artifact) {
         if (containsJson(originalMarkdown)) {
             return originalMarkdown;
         }
-        return originalMarkdown + "\n\n### 详细数据（复用已校验产物 `" + artifact.relativeRef()
+        String appended = originalMarkdown + "\n\n### 详细数据（复用已校验产物 `" + artifact.relativeRef()
                 + "`）\n\n```json\n" + artifact.prettyJson() + "\n```";
+        if (appended.getBytes(StandardCharsets.UTF_8).length > MAX_HYDRATED_MARKDOWN_UTF8_BYTES) {
+            return originalMarkdown + "\n\n### 详细数据（已校验产物过大，仅保留引用）\n\n- 文件：`"
+                    + artifact.relativeRef() + "`\n- SHA-256：`" + artifact.sha256()
+                    + "`\n- 大小：" + artifact.bytes() + " bytes";
+        }
+        return appended;
     }
 }
