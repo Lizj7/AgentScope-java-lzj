@@ -12,6 +12,7 @@ import com.hzbank.risk.newsagent.entity.platform.BsgNewsPatrolReportEntity;
 import com.hzbank.risk.newsagent.entity.platform.JngFileAssetEntity;
 import com.hzbank.risk.newsagent.mapper.platform.JngFileAssetMapper;
 import com.hzbank.risk.newsagent.service.common.persistent.NewsPatrolService;
+import com.hzbank.risk.newsagent.service.platform.PatrolPusherResolver;
 import com.hzbank.risk.newsagent.service.platform.PatrolReportPdfService;
 import com.hzbank.risk.newsagent.service.platform.TitleGenerateService;
 import com.hzbank.risk.newsagent.util.AigcFileUploadUtils;
@@ -54,6 +55,7 @@ public class NewsPatrolCustomerQueryController {
     private final TitleGenerateService titleGenerateService;
     private final PatrolReportPdfService patrolReportPdfService;
     private final JngFileAssetMapper fileAssetMapper;
+    private final PatrolPusherResolver pusherResolver;
 
     /**
      * 按 uid 分页查询排查名单客户明细。
@@ -107,7 +109,8 @@ public class NewsPatrolCustomerQueryController {
      */
     @Operation(summary = "按uid导出舆情排查报告PDF（含分析总结与排查名单；type=1 移动端返回AIGC浏览地址）")
     @PostMapping(value = "/whiteList/mcp/riskPatrol/exportCustomers")
-    public Object exportCustomers(@RequestBody Map<String, String> body, HttpServletResponse response) throws IOException {
+    public Object exportCustomers(@RequestBody Map<String, String> body, HttpServletResponse response)
+            throws IOException {
         String uid = body == null ? null : body.get("uid");
         int type = body == null ? 0 : parseType(body.get("type"));
         log.info("[riskPatrol] exportCustomers(PDF) 收到导出请求 uid={} type={}", uid, type);
@@ -125,7 +128,12 @@ public class NewsPatrolCustomerQueryController {
             List<BsgNewsPatrolReportEntity> reports = newsPatrolService.listReportsByUid(uid);
             BsgNewsPatrolReportEntity report = reports.isEmpty() ? null : reports.get(0);
             List<BsgNewsPatrolCustomersEntity> customers = loadAllCustomers(uid);
-            pdfBytes = patrolReportPdfService.renderFromEntities(report, customers, nameBase + "排查报告");
+            // 空名单无法从明细反查会话，改用报表自身的会话 ID。
+            if (StrUtil.isBlank(sessionId) && report != null) {
+                sessionId = report.getSessionId();
+            }
+            pdfBytes = patrolReportPdfService.renderFromEntities(
+                    report, customers, nameBase + "排查报告", pusherResolver.resolveBySessionId(sessionId));
         }
 
         if (type == 1) {

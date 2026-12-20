@@ -11,7 +11,7 @@ import lombok.Setter;
 /** bsg_news_patrol_customers 表的持久化实体（舆情排查名单-客户信息）。 */
 @Getter
 @Setter
-@TableName("bsg_news_patrol_customers")
+@TableName(value = "bsg_news_patrol_customers", resultMap = "patrolCustomer")
 public class BsgNewsPatrolCustomersEntity {
 
     /** 记录主键ID，自增。 */
@@ -81,6 +81,14 @@ public class BsgNewsPatrolCustomersEntity {
     /** 传导类型。 */
     @TableField("conduction_type")
     private String conductionType;
+
+    /** 客户与涉险主体的关联关系。 */
+    @TableField("relation_desc")
+    private String relationDesc;
+
+    /** 该客户对应的完整风险传导链。 */
+    @TableField("conduction_path")
+    private String conductionPath;
 
     /** 来源数据批次号，用于加工核验和追溯。 */
     @TableField("source_batch_no")

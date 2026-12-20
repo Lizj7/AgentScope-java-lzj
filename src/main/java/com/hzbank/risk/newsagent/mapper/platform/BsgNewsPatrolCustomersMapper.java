@@ -14,7 +14,7 @@ public interface BsgNewsPatrolCustomersMapper extends BaseMapper<BsgNewsPatrolCu
     /**
      * 批量插入客户明细：单条 SQL 多 VALUES，id 自增由数据库生成。
      * <p>
-     * 调用方需控制单次 list 规模（建议 ≤5000），避免超出 max_allowed_packet。
+     * 调用方需控制单次 list 规模（建议 ≤500），避免超出 max_allowed_packet。
      */
     int batchInsert(@Param("list") List<BsgNewsPatrolCustomersEntity> list);
 

@@ -3,8 +3,12 @@
 -- 适用版本：1218 内网大版本（基线 commit 5538780）之后的运行时治理与整改升级
 -- 数据库变更说明：
 --   - 前置整改（上下文治理 + 第 1 步门禁 + 第 2 步沙箱路径和脚本）无 DDL 变更；
---   - 后续联调新增必执行 DDL（jng_agent_stage_result.content_markdown 扩容为 mediumtext），
---     请统一按同目录 docs/release-1218/sync-20261218-intranet.sql 顺序执行。
+--   - 后续联调与排查报告新模板新增必执行 DDL：
+--       1) jng_agent_stage_result.content_markdown 扩容为 mediumtext；
+--       2) V0015（scripts/sql/migrations/V0015__patrol_customer_relation_and_path.sql）：
+--          bsg_news_patrol_customers 新增可空列 relation_desc varchar(255) 与 conduction_path varchar(1000)，
+--          须在部署新版后端前执行；
+--     上述 DDL 请统一按同目录 docs/release-1218/sync-20261218-intranet.sql 顺序执行。
 --   - 本文件用于：
 --       1) 只读核查内网库各已绑定 SKILL 版本的资产完整性（重点排查阶段二缺失 .py）；
 --       2) 提供内网初始化漏导的阶段二 scripts/validate_output.py（sast-event-valid-py-v1）
@@ -87,6 +91,22 @@ WHERE run_id = '<替换为内网run_id>'
       'CONTEXT_COMPACTED'
   )
 ORDER BY sequence_no;
+
+-- 1.5 核查 bsg_news_patrol_customers 是否已存在 V0015 新增列（relation_desc / conduction_path）及存量行数
+SELECT
+    TABLE_SCHEMA,
+    TABLE_NAME,
+    COLUMN_NAME,
+    COLUMN_TYPE,
+    IS_NULLABLE,
+    COLUMN_COMMENT
+FROM INFORMATION_SCHEMA.COLUMNS
+WHERE TABLE_SCHEMA = DATABASE()
+  AND TABLE_NAME = 'bsg_news_patrol_customers'
+  AND COLUMN_NAME IN ('relation_desc', 'conduction_path');
+
+SELECT COUNT(*) AS patrol_customers_row_count
+FROM `bsg_news_patrol_customers`;
 
 -- ============================================================================
 -- 二、阶段二缺失 scripts/validate_output.py 资产补齐方案

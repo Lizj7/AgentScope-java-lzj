@@ -2,6 +2,7 @@ package com.hzbank.risk.newsagent.service.platform;
 
 import com.hzbank.risk.newsagent.entity.platform.BsgNewsPatrolCustomersEntity;
 import com.hzbank.risk.newsagent.entity.platform.BsgNewsPatrolReportEntity;
+import com.openhtmltopdf.outputdevice.helper.BaseRendererBuilder.FontStyle;
 import com.openhtmltopdf.pdfboxout.PdfRendererBuilder;
 import lombok.extern.slf4j.Slf4j;
 import org.commonmark.Extension;
@@ -22,33 +23,92 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.List;
-import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
-/**
- * 舆情排查报告 PDF 生成服务：按业务公文模板将「一、排查摘要 → 二、分析总结 → 三、排查名单」
- * 渲染为黑白简洁风格、带中文排版与页码的 PDF 字节流。
- *
- * <p>基于 CommonMark（Markdown → XHTML）+ OpenHTMLToPDF（XHTML/CSS → PDF），自动探测本地/服务器中文字体
- * （支持通过 {@code platform.pdf-font-path} 显式覆盖），避免中文乱码。
- */
+/** 使用 CommonMark 与 OpenHTMLToPDF 生成 A4 横向舆情排查公文。 */
 @Slf4j
 @Service
 public class PatrolReportPdfService {
 
     private static final String CJK_FONT_FAMILY = "PatrolCJK";
+    private static final Pattern NUMBERED_HEADING = Pattern.compile(
+            "^(\\h*)(#{1,6})?\\h*(?:\\*\\*)?(\\d+)[.．、]\\h*(?:\\*\\*)?(.*)$");
+    private static final Pattern TRANSMISSION = Pattern.compile(
+            "^风险传导分析(?:\\*\\*)?(?:\\h*[:：].*|\\h*#*\\h*)$");
 
-    /** 项目内置中文字体 classpath 路径（随 JAR 打包，解决内网 Linux 容器无中文字体问题）。 */
-    private static final String BUNDLED_FONT_CLASSPATH = "fonts/ArialUnicode.ttf";
-
-    private static final List<String> DEFAULT_FONT_CANDIDATES =
-            List.of(
-                    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-                    "/Library/Fonts/Arial Unicode.ttf",
-                    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-                    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-                    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-                    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-                    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf");
+    private static final String STYLES = """
+            @page {
+                size: A4 landscape;
+                margin: 22mm 16mm 18mm 16mm;
+                @top-center {
+                    content: "风险部预警监测中心";
+                    font-family: PatrolCJK, PatrolFallback;
+                    font-size: 11pt;
+                    color: #1B365D;
+                }
+                @bottom-right {
+                    content: "第 " counter(page) " 页 / 共 " counter(pages) " 页";
+                    font-family: PatrolCJK, PatrolFallback;
+                    font-size: 9pt;
+                    color: #555555;
+                }
+            }
+            body {
+                font-family: PatrolCJK, PatrolFallback;
+                font-size: 10.5pt;
+                line-height: 1.6;
+                color: #222222;
+                margin: 0;
+                word-wrap: break-word;
+            }
+            .header { padding-bottom: 6pt; border-bottom: 1.5pt solid #1B365D; }
+            .title { font-size: 16pt; text-align: center; margin-bottom: 6pt; }
+            .title, .section-title, h1, h2, h3, h4 { font-weight: bold; color: #1A1A1A; page-break-after: avoid; }
+            .meta-table { width: 100%; border-collapse: collapse; font-size: 10.5pt; }
+            .meta-table td { padding: 0; width: 50%; }
+            .section-title {
+                font-size: 13pt;
+                line-height: 1.25;
+                margin: 14pt 0 6pt;
+                border-left: 3pt solid #1B365D;
+                padding-left: 6pt;
+            }
+            .patrol-list-section {
+                page-break-before: always;
+            }
+            .md-body h1, .md-body h2, .md-body h3, .md-body h4 { font-size: 11pt; margin: 6pt 0 3pt; }
+            .md-body p { margin: 3pt 0 5pt; text-align: justify; }
+            .summary-body p { text-indent: 2em; }
+            .md-body ul, .md-body ol { margin: 3pt 0 5pt; padding-left: 20pt; }
+            .md-body li { margin: 3pt 0; }
+            .md-body code, .md-body pre { font-family: PatrolCJK, PatrolFallback; font-size: 9pt; }
+            .md-body pre { background: #FAFBFC; padding: 5pt; white-space: pre-wrap; }
+            .md-body table, .data-table {
+                width: 100%;
+                table-layout: fixed;
+                border-collapse: collapse;
+                font-size: 9pt;
+                line-height: 1.4;
+                -fs-table-paginate: paginate;
+            }
+            .data-table { width: 99.8%; }
+            thead { display: table-header-group; }
+            tr { page-break-inside: avoid; }
+            th, .md-body td, .data-table td {
+                border: 0.5pt solid #9AA5B1;
+                padding: 4pt 3pt;
+                vertical-align: middle;
+                /* OpenHTMLToPDF 1.0.10 通过 word-wrap 处理连续长串。 */
+                word-break: break-all;
+                word-wrap: break-word;
+            }
+            th { background: #EEF2F6; font-size: 9.5pt; font-weight: bold; text-align: left; }
+            .even td { background: #FAFBFC; }
+            .col-center { text-align: center; }
+            .col-right { text-align: right; }
+            .empty-tip { color: #555555; margin: 0; }
+            """;
 
     private final Parser markdownParser;
     private final HtmlRenderer htmlRenderer;
@@ -56,24 +116,17 @@ public class PatrolReportPdfService {
     @Value("${platform.pdf-font-path:}")
     private String configuredFontPath;
 
+    @Value("${platform.pdf-font-bold-path:}")
+    private String configuredBoldFontPath;
+
+    /** 初始化支持表格和 HTML 转义的 Markdown 解析器。 */
     public PatrolReportPdfService() {
         List<Extension> extensions = List.of(TablesExtension.create());
         this.markdownParser = Parser.builder().extensions(extensions).build();
         this.htmlRenderer = HtmlRenderer.builder().extensions(extensions).escapeHtml(true).build();
     }
 
-    /**
-     * 渲染完整的舆情排查 PDF 报告（黑白简洁公文风：报告头、一、排查摘要、二、分析总结、三、排查名单）。
-     *
-     * @param reportTitle    报告标题
-     * @param uid            排查批次 UID（可空，用作报告编号）
-     * @param sessionId      任务会话 ID（保留入参兼容，公文模板正文不展示）
-     * @param warningDate    报告日期（yyyy-MM-dd，可空，空时取当前日期）
-     * @param summaryText    排查摘要文本（可空）
-     * @param reportMarkdown 分析总结 Markdown 正文（可空）
-     * @param customers      排查客户明细列表（可空）
-     * @return PDF 二进制字节数组
-     */
+    /** 兼容旧调用，uid 和 sessionId 仅用于保持方法签名。 */
     public byte[] renderReportPdf(
             String reportTitle,
             String uid,
@@ -82,11 +135,23 @@ public class PatrolReportPdfService {
             String summaryText,
             String reportMarkdown,
             List<BsgNewsPatrolCustomersEntity> customers) {
+        return renderReportPdf(reportTitle, uid, sessionId, warningDate, summaryText, reportMarkdown, customers, null);
+    }
+
+    /** 渲染带任务发起人姓名的横向公文。 */
+    public byte[] renderReportPdf(
+            String reportTitle,
+            String uid,
+            String sessionId,
+            String warningDate,
+            String summaryText,
+            String reportMarkdown,
+            List<BsgNewsPatrolCustomersEntity> customers,
+            String pusherName) {
         String xhtml =
                 buildXhtml(
                         reportTitle,
-                        uid,
-                        sessionId,
+                        pusherName,
                         warningDate,
                         summaryText,
                         reportMarkdown,
@@ -109,6 +174,15 @@ public class PatrolReportPdfService {
             BsgNewsPatrolReportEntity report,
             List<BsgNewsPatrolCustomersEntity> customers,
             String fallbackTitle) {
+        return renderFromEntities(report, customers, fallbackTitle, null);
+    }
+
+    /** 由调用方解析发起人，避免修改历史报表和归档。 */
+    public byte[] renderFromEntities(
+            BsgNewsPatrolReportEntity report,
+            List<BsgNewsPatrolCustomersEntity> customers,
+            String fallbackTitle,
+            String pusherName) {
         String title =
                 report != null && report.getReportTitle() != null && !report.getReportTitle().isBlank()
                         ? report.getReportTitle()
@@ -119,41 +193,29 @@ public class PatrolReportPdfService {
                 report != null && report.getWarningDate() != null ? report.getWarningDate().toString() : "";
         String summary = report == null ? null : report.getReportSummary();
         String markdown = report == null ? null : report.getReportMarkdown();
-        return renderReportPdf(title, uid, sessionId, warningDate, summary, markdown, customers);
+        return renderReportPdf(title, uid, sessionId, warningDate, summary, markdown, customers, pusherName);
     }
 
-    /**
-     * 自动加载可用中文字体（按以下优先级）：
-     * <ol>
-     *   <li>{@code platform.pdf-font-path} 显式指定的磁盘字体文件；</li>
-     *   <li>项目内置 classpath 字体 {@code fonts/ArialUnicode.ttf}（随 JAR 打包，免宿主机安装）；</li>
-     *   <li>宿主机系统常见 TTF 字体候选路径兜底。</li>
-     * </ol>
-     */
+    /** 分别注册两个静态 TrueType 字重，最后按缺失字形回退至 Arial Unicode。 */
     private void registerCjkFont(PdfRendererBuilder builder) {
-        if (configuredFontPath != null && !configuredFontPath.isBlank()) {
-            File configured = new File(configuredFontPath.trim());
-            if (configured.isFile()) {
-                builder.useFont(configured, CJK_FONT_FAMILY);
+        registerWeight(builder, configuredFontPath, "fonts/NotoSerifSC-Regular.ttf", 400);
+        registerWeight(builder, configuredBoldFontPath, "fonts/NotoSerifSC-Bold.ttf", 700);
+        ClassPathResource fallback = new ClassPathResource("fonts/ArialUnicode.ttf");
+        builder.useFont(() -> openClassPathFont(fallback), "PatrolFallback", 400, FontStyle.NORMAL, true);
+    }
+
+    /** 单个字重可独立指定外部文件，不影响其余字重。 */
+    private void registerWeight(PdfRendererBuilder builder, String path, String bundledPath, int weight) {
+        if (path != null && !path.isBlank()) {
+            File configured = new File(path.trim());
+            if (configured.isFile() && configured.canRead()) {
+                builder.useFont(configured, CJK_FONT_FAMILY, weight, FontStyle.NORMAL, true);
                 return;
             }
-            log.warn("[PDF] 配置字体不存在: {}，尝试加载项目内置中文字体", configuredFontPath);
+            log.warn("[PDF] 字重 {} 的外部字体不可读，使用内置字体", weight);
         }
-        ClassPathResource bundled = new ClassPathResource(BUNDLED_FONT_CLASSPATH);
-        if (bundled.exists()) {
-            builder.useFont(() -> openClassPathFont(bundled), CJK_FONT_FAMILY);
-            log.debug("[PDF] 使用项目内置 classpath 字体: {}", BUNDLED_FONT_CLASSPATH);
-            return;
-        }
-        for (String candidate : DEFAULT_FONT_CANDIDATES) {
-            File fontFile = new File(candidate);
-            if (fontFile.isFile() && candidate.toLowerCase(Locale.ROOT).endsWith(".ttf")) {
-                builder.useFont(fontFile, CJK_FONT_FAMILY);
-                log.debug("[PDF] 使用系统字体: {}", candidate);
-                return;
-            }
-        }
-        log.warn("[PDF] 未找到可用 TTF 中文字体，PDF 中文字形可能回退");
+        ClassPathResource resource = new ClassPathResource(bundledPath);
+        builder.useFont(() -> openClassPathFont(resource), CJK_FONT_FAMILY, weight, FontStyle.NORMAL, true);
     }
 
     /** 打开 classpath 内置字体输入流（每次渲染按需打开，兼容 Fat JAR 嵌套资源）。 */
@@ -165,11 +227,10 @@ public class PatrolReportPdfService {
         }
     }
 
-    /** 组装符合 XHTML 规范的黑白简洁公文风 HTML 字符串。 */
+    /** 组装符合 XHTML 规范的横向公文 HTML 字符串。 */
     private String buildXhtml(
             String reportTitle,
-            String uid,
-            String sessionId,
+            String pusherName,
             String warningDate,
             String summaryText,
             String reportMarkdown,
@@ -186,43 +247,14 @@ public class PatrolReportPdfService {
         sb.append("<meta charset=\"UTF-8\" />\n");
         sb.append("<title>").append(escapeXml(safeTitle)).append("</title>\n");
         sb.append("<style type=\"text/css\">\n");
-        sb.append("@page { size: A4; margin: 22mm 18mm 20mm 18mm; ")
-                .append("@bottom-right { content: \"第 \" counter(page) \" 页 / 共 \" counter(pages) \" 页\"; ")
-                .append("font-family: '").append(CJK_FONT_FAMILY).append("', sans-serif; font-size: 9px; color: #555555; } }\n");
-        sb.append("body { font-family: '").append(CJK_FONT_FAMILY)
-                .append("', sans-serif; font-size: 10.5px; line-height: 1.75; color: #111111; margin: 0; background: #ffffff; }\n");
-        sb.append(".header { padding-bottom: 10px; margin-bottom: 14px; border-bottom: 1px solid #222222; }\n");
-        sb.append(".title { font-size: 16px; font-weight: bold; color: #000000; margin: 0 0 10px 0; line-height: 1.4; }\n");
-        sb.append(".meta-table { width: 100%; border-collapse: collapse; font-size: 10px; color: #222222; }\n");
-        sb.append(".meta-table td { padding: 2px 8px 2px 0; width: 50%; }\n");
-        sb.append(".section-title { font-size: 12.5px; font-weight: bold; color: #000000; margin: 16px 0 8px 0; }\n");
-        sb.append(".summary-body p { margin: 0 0 6px 0; text-indent: 2em; text-align: justify; }\n");
-        sb.append(".summary-body ul, .summary-body ol { margin: 4px 0 6px 0; padding-left: 20px; }\n");
-        sb.append(".md-body h1 { font-size: 12px; font-weight: bold; color: #000000; margin: 10px 0 5px 0; }\n");
-        sb.append(".md-body h2 { font-size: 11.5px; font-weight: bold; color: #000000; margin: 9px 0 4px 0; }\n");
-        sb.append(".md-body h3 { font-size: 10.5px; font-weight: bold; color: #111111; margin: 7px 0 4px 0; }\n");
-        sb.append(".md-body p { margin: 4px 0 6px 0; text-align: justify; }\n");
-        sb.append(".md-body ul, .md-body ol { margin: 4px 0 6px 0; padding-left: 20px; }\n");
-        sb.append(".md-body li { margin: 3px 0; }\n");
-        sb.append(".md-body table { width: 100%; border-collapse: collapse; font-size: 9px; margin: 8px 0; }\n");
-        sb.append(".md-body th, .md-body td { border: 1px solid #333333; padding: 4px 6px; color: #111111; }\n");
-        sb.append(".md-body th { background: #f2f2f2; font-weight: bold; text-align: left; }\n");
-        sb.append(".md-body code { background: #f5f5f5; padding: 1px 3px; font-size: 9.5px; }\n");
-        sb.append(".md-body pre { background: #fafafa; border: 1px solid #cccccc; padding: 6px; white-space: pre-wrap; word-break: break-all; font-size: 8.5px; }\n");
-        sb.append(".data-table { width: 100%; border-collapse: collapse; font-size: 9px; margin-top: 8px; table-layout: fixed; word-wrap: break-word; }\n");
-        sb.append(".data-table th { background: #f2f2f2; color: #111111; font-weight: bold; padding: 6px 5px; text-align: left; border: 1px solid #333333; }\n");
-        sb.append(".data-table td { padding: 5px; border: 1px solid #333333; vertical-align: top; color: #111111; background: #ffffff; }\n");
-        sb.append(".col-center { text-align: center; }\n");
-        sb.append(".col-right { text-align: right; }\n");
-        sb.append(".empty-tip { color: #555555; padding: 4px 0; margin: 0; }\n");
+        sb.append(STYLES);
         sb.append("</style>\n</head>\n<body>\n");
 
-        // Header（黑白公文头：标题 + 报告时间 / 报告编号）
         sb.append("<div class=\"header\">\n");
         sb.append("  <div class=\"title\">").append(escapeXml(safeTitle)).append("</div>\n");
         sb.append("  <table class=\"meta-table\"><tr>\n");
         sb.append("    <td><strong>报告时间：</strong>").append(escapeXml(reportDate)).append("</td>\n");
-        sb.append("    <td><strong>报告编号：</strong>").append(escapeXml(orDash(uid))).append("</td>\n");
+        sb.append("    <td><strong>推送人：</strong>").append(escapeXml(orDash(pusherName))).append("</td>\n");
         sb.append("  </tr></table>\n");
         sb.append("</div>\n");
 
@@ -239,37 +271,43 @@ public class PatrolReportPdfService {
         // 二、分析总结
         sb.append("<div class=\"section-title\">二、分析总结</div>\n");
         sb.append("<div class=\"md-body\">\n");
-        if (reportMarkdown != null && !reportMarkdown.isBlank()) {
-            sb.append(renderMarkdownToXhtml(reportMarkdown));
+        String analysis = withoutTransmissionSection(reportMarkdown);
+        if (!analysis.isBlank()) {
+            sb.append(renderMarkdownToXhtml(analysis));
         } else {
             sb.append("<p class=\"empty-tip\">暂无详细分析总结。</p>");
         }
         sb.append("\n</div>\n");
 
-        // 三、排查名单
+        // 三、排查名单（独立区块强制新起一页，保留章节标题原有上边距以对齐左边框）
+        sb.append("<div class=\"patrol-list-section\">\n");
         sb.append("<div class=\"section-title\">三、排查名单</div>\n");
         if (customers.isEmpty()) {
             sb.append("<p class=\"empty-tip\">本次排查未命中行内有效用信客户。</p>\n");
         } else {
-            sb.append("<table class=\"data-table\">\n<thead><tr>\n");
-            sb.append("<th class=\"col-center\" style=\"width:5%;\">序号</th>");
-            sb.append("<th style=\"width:18%;\">客户名称</th>");
-            sb.append("<th style=\"width:12%;\">客户号</th>");
-            sb.append("<th class=\"col-center\" style=\"width:8%;\">传导类型</th>");
-            sb.append("<th style=\"width:10%;\">条线</th>");
-            sb.append("<th style=\"width:14%;\">所属机构</th>");
-            sb.append("<th style=\"width:12%;\">业务品种</th>");
-            sb.append("<th class=\"col-right\" style=\"width:11%;\">用信余额</th>");
-            sb.append("<th style=\"width:10%;\">担保方式</th>\n");
-            sb.append("</tr></thead>\n<tbody>\n");
+            sb.append("""
+                    <table class="data-table">
+                    <colgroup>
+                        <col style="width: 4%" /><col style="width: 16%" />
+                        <col style="width: 9.5%" /><col style="width: 6.5%" />
+                        <col style="width: 16.5%" /><col style="width: 8%" /><col style="width: 11.5%" />
+                        <col style="width: 10%" /><col style="width: 10%" /><col style="width: 8%" />
+                    </colgroup>
+                    <thead><tr>
+                        <th class="col-center">序号</th><th>客户名称</th><th>客户号</th>
+                        <th class="col-center">传导类型</th><th>关联关系</th><th>条线</th>
+                        <th>所属机构</th><th>业务品种</th><th class="col-right">用信余额（元）</th><th>担保方式</th>
+                    </tr></thead><tbody>
+                    """);
             int idx = 1;
             for (BsgNewsPatrolCustomersEntity c : customers) {
                 String usedAmt = formatUsedAmt(c);
-                sb.append("<tr>");
+                sb.append(idx % 2 == 0 ? "<tr class=\"even\">" : "<tr>");
                 sb.append("<td class=\"col-center\">").append(idx++).append("</td>");
                 sb.append("<td>").append(escapeXml(orDash(c.getCustomerName()))).append("</td>");
                 sb.append("<td>").append(escapeXml(orDash(c.getCustomerCode()))).append("</td>");
                 sb.append("<td class=\"col-center\">").append(escapeXml(orDash(c.getConductionType()))).append("</td>");
+                sb.append("<td>").append(escapeXml(orDash(c.getRelationDesc()))).append("</td>");
                 sb.append("<td>").append(escapeXml(orDash(c.getBizLine()))).append("</td>");
                 sb.append("<td>").append(escapeXml(orDash(c.getNodeName()))).append("</td>");
                 sb.append("<td>").append(escapeXml(orDash(c.getBusiType()))).append("</td>");
@@ -279,9 +317,39 @@ public class PatrolReportPdfService {
             }
             sb.append("</tbody>\n</table>\n");
         }
+        sb.append("</div>\n");
 
         sb.append("</body>\n</html>");
         return sb.toString();
+    }
+
+    /** 仅在 PDF 的分析总结中跳过第三节，保留后续同级编号标题和正文。 */
+    static String withoutTransmissionSection(String markdown) {
+        if (markdown == null) {
+            return "";
+        }
+        StringBuilder kept = new StringBuilder();
+        int skippedLevel = -1;
+        int skippedIndent = 0;
+        for (String line : markdown.split("\\R")) {
+            Matcher heading = NUMBERED_HEADING.matcher(line);
+            if (heading.matches()) {
+                int level = heading.group(2) == null ? 0 : heading.group(2).length();
+                int indent = heading.group(1).length();
+                if (skippedLevel == level && indent <= skippedIndent) {
+                    skippedLevel = -1;
+                }
+                if (skippedLevel < 0 && "3".equals(heading.group(3))
+                        && TRANSMISSION.matcher(heading.group(4)).matches()) {
+                    skippedLevel = level;
+                    skippedIndent = indent;
+                }
+            }
+            if (skippedLevel < 0) {
+                kept.append(line).append('\n');
+            }
+        }
+        return kept.toString();
     }
 
     /** 将 Markdown 文本转换为严格闭合的 XHTML 片段，保证 OpenHTMLToPDF 正常解析。 */
@@ -310,10 +378,12 @@ public class PatrolReportPdfService {
         return orDash(customer.getUsedAmtStr());
     }
 
+    /** 名单和报告头的空值占位。 */
     private String orDash(String value) {
         return value == null || value.isBlank() ? "-" : value.trim();
     }
 
+    /** 转义插入 XHTML 的纯文本。 */
     private String escapeXml(String input) {
         if (input == null) {
             return "";

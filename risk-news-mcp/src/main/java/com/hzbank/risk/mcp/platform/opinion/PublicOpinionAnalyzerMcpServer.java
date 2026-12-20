@@ -377,7 +377,7 @@ public class PublicOpinionAnalyzerMcpServer {
     /**
      * 客户明细对象属性定义（精简版，与 NewsPatrolCustomerItem 对应）。
      * <p>
-     * 仅保留调用方必须提供的 customerCode + conductionType；
+     * 客户号必填，传导类型、关联关系和传导路径可选；
      * 其余画像字段由平台侧从 bsg_news_cust_profile_snapshot 按 customerCode 补齐，
      * warningDate / sourceBatchNo / reportId / uid 由服务端从所属报表冗余填充。
      */
@@ -387,6 +387,8 @@ public class PublicOpinionAnalyzerMcpServer {
                 "customerCode",
                 schemaString("Customer number (snapshot.cust_no). Required."));
         props.put("conductionType", schemaStringOptional("Conduction type / level (传导类型). Optional."));
+        props.put("relationDesc", schemaStringOptional("关联关系（可选，最多 255 个字符）。"));
+        props.put("conductionPath", schemaStringOptional("该客户的完整风险传导路径（可选，最多 1000 个字符）。"));
         return props;
     }
 

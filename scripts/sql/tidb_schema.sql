@@ -671,6 +671,8 @@ CREATE TABLE IF NOT EXISTS `bsg_news_patrol_customers` (
   `guar_mode` varchar(50) DEFAULT NULL COMMENT '担保方式',
   `uid` varchar(36) DEFAULT NULL COMMENT '记录唯一标识UUID（冗余自所属报表）',
   `conduction_type` varchar(64) DEFAULT NULL COMMENT '传导类型',
+  `relation_desc` varchar(255) DEFAULT NULL COMMENT '关联关系（如：XX公司的上游供应商/控股子公司）',
+  `conduction_path` varchar(1000) DEFAULT NULL COMMENT '风险传导路径（该企业对应的完整传导链）',
   PRIMARY KEY (`id`) /*T![clustered_index] NONCLUSTERED */,
   UNIQUE KEY `uk_report_customer` (`report_id`,`customer_code`),
   KEY `idx_report_id` (`report_id`),

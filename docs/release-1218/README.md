@@ -1,7 +1,7 @@
 # 1218 内网大版本后续整改与上线说明
 
 - **基线版本**：`5538780`（分支 `sync/20261218`，2026-12-18 内网同步大版本）
-- **数据库 DDL 变更**：**有（1 项必执行扩容）** — 将 `jng_agent_stage_result.content_markdown` 从 `TEXT`（64 KB）扩容至 `MEDIUMTEXT`（16 MB），详见 [sync-20261218-intranet.sql](./sync-20261218-intranet.sql)
+- **数据库 DDL 变更**：**有（2 项必执行 DDL）** — ① 将 `jng_agent_stage_result.content_markdown` 从 `TEXT`（64 KB）扩容至 `MEDIUMTEXT`（16 MB）；② V0015（`scripts/sql/migrations/V0015__patrol_customer_relation_and_path.sql`）为 `bsg_news_patrol_customers` 新增可空列 `relation_desc varchar(255)` 与 `conduction_path varchar(1000)`（均须在部署新版后端前执行，详见 [sync-20261218-intranet.sql](./sync-20261218-intranet.sql)）
 - **前端代码变更**：**无**（复用前端已有的 `ERROR` / `DENIED` 工具状态展示）
 - **已发布 SKILL 正文变更**：**无**（全部通过运行时展示渲染与资产校验兼容，保留不可变快照）
 - **配套 SQL 与独立资产文件**：
@@ -24,6 +24,7 @@
 | 联调修复 | SDK 回执解包、并发序号、正文扩容与重试恢复 | ✅ 已完成（未提交） | 修复 JSON 包装的 `Exit code: 0`/`Error:` 误判、TiDB `REPEATABLE-READ` 并发事件序号冲突、`content_markdown` 64 KB 截断、重试检查点残留 pending tool call 及 `conversationId` 丢失 |
 | 第 4 步 | 阶段四 Service 化 | ⏳ 待规划 | 固定客户查询、传导匹配、去重与名单生成逻辑，保障结果一致性 |
 | 报表导出 | 排查名单 Excel 样式与表头调整 | ✅ 已完成 | 统一各列左对齐，在用信余额表头标明单位 |
+| 报表导出 | 排查报告 PDF 新模板重构与关联关系/传导路径扩展 | ✅ 已完成 | A4 横排、双字重思源宋体真粗体、页眉居中藏青「风险部预警监测中心」、经办人反查推送人、去二章且排查名单换页、PDF 10 列 & Excel 11 列（含关联关系/传导路径） |
 
 ---
 
@@ -185,10 +186,67 @@
 
 ---
 
+### （六）排查报告 PDF 新模板重构与关联关系/传导路径字段扩展
+
+#### 功能说明
+1. **A4 横排与视觉版式重构**：排查报告 PDF 重构为 A4 横排页面，页眉居中显示藏青色「风险部预警监测中心」；引入双字重静态思源宋体（`NotoSerifSC-Regular.ttf` / `NotoSerifSC-Bold.ttf`，附 OFL 许可与说明），支持真正的粗体字重渲染。
+2. **元数据与推送人反查**：去掉原报告元数据中的编号，新增基于经办人（`jng_agent_session.oper_no`）反查推送人姓名的机制（`PatrolPusherResolver` + `OperNameLookup` / `OperService`）；无姓名或查询失败时显示有效工号，空工号或 `default` 时读取 `platform.pdf.default-pusher`，未配置时显示 `-`。
+3. **章节精简与强制分页**：移除原第二章「风险传导分析」，保留核心分析总结与排查名单；「三、排查名单」强制新起一页展示。
+4. **PDF 10 列与 Excel 11 列扩展**：
+   - 排查报告 PDF 名单表扩展为 **10 列**（新增「关联关系」列，取自 `relation_desc`）；
+   - 排查名单 Excel 扩展为 **11 列**且全列左对齐（新增「关联关系」与「传导路径」列，分别取自 `relation_desc` 与 `conduction_path`）。
+5. **上下游字段与落库兼容**：`bsg_news_patrol_customers` 表、`news_save_data` 独立 MCP Schema、平台控制器及 `NewsPatrolServiceImpl` 同步支持可选字段 `relationDesc`（`relation_desc varchar(255)`）与 `conductionPath`（`conduction_path varchar(1000)`）。写入时自动去首尾空白、空白写 `NULL`、超长按 Unicode 码点截断；历史行不回填，展示空值统一显示 `-`，已有 NAS 归档不重写。
+
+#### 涉及文件
+- 新增源码：
+  - `src/main/java/com/hzbank/risk/newsagent/service/common/persistent/OperNameLookup.java`
+  - `src/main/java/com/hzbank/risk/newsagent/service/platform/PatrolPusherResolver.java`
+- 修改源码：
+  - `src/main/java/com/hzbank/risk/newsagent/service/platform/PatrolReportPdfService.java`
+  - `src/main/java/com/hzbank/risk/newsagent/service/platform/PatrolListExcelService.java`
+  - `src/main/java/com/hzbank/risk/newsagent/service/platform/RunArchiveService.java`
+  - `src/main/java/com/hzbank/risk/newsagent/service/common/persistent/OperService.java`
+  - `src/main/java/com/hzbank/risk/newsagent/service/common/persistent/impl/NewsPatrolServiceImpl.java`
+  - `src/main/java/com/hzbank/risk/newsagent/controller/mcp/NewsPatrolCustomerQueryController.java`
+  - `src/main/java/com/hzbank/risk/newsagent/dto/tripartite/newspatrol/NewsPatrolCustomerItem.java`
+  - `src/main/java/com/hzbank/risk/newsagent/entity/platform/BsgNewsPatrolCustomersEntity.java`
+  - `src/main/java/com/hzbank/risk/newsagent/mapper/platform/BsgNewsPatrolCustomersMapper.java`
+  - `src/main/resources/mapper/platform/BsgNewsPatrolCustomersMapper.xml`
+  - `risk-news-mcp/src/main/java/com/hzbank/risk/mcp/platform/opinion/PublicOpinionAnalyzerMcpServer.java`
+- 新增字体与许可文件：
+  - `src/main/resources/fonts/NotoSerifSC-Regular.ttf`
+  - `src/main/resources/fonts/NotoSerifSC-Bold.ttf`
+  - `src/main/resources/fonts/NotoSerifSC-OFL.txt`
+  - `src/main/resources/fonts/NotoSerifSC-README.md`
+- 新增/修改 SQL 与文档：
+  - 新增：`scripts/sql/migrations/V0015__patrol_customer_relation_and_path.sql`
+  - 修改：`scripts/sql/tidb_schema.sql`
+  - 修改：`scripts/sql/intranet_schema_upgrade.sql`
+  - 修改：`docs/TIDB_SCHEMA.md`
+  - 修改：`docs/release-1218/README.md`、`docs/release-1218/sync-20261218-intranet.sql`、`docs/release-1218/intranet-sql-checklist.sql`
+- 新增/修改测试：
+  - 新增：`src/test/java/com/hzbank/risk/newsagent/controller/mcp/NewsPatrolCustomerQueryControllerTest.java`
+  - 新增：`src/test/java/com/hzbank/risk/newsagent/service/common/persistent/impl/NewsPatrolServiceImplTest.java`
+  - 新增：`src/test/java/com/hzbank/risk/newsagent/service/platform/PatrolPusherResolverTest.java`
+  - 修改：`src/test/java/com/hzbank/risk/newsagent/service/platform/PatrolReportPdfServiceTest.java`
+  - 修改：`src/test/java/com/hzbank/risk/newsagent/service/platform/PatrolListExcelServiceTest.java`
+  - 修改：`src/test/java/com/hzbank/risk/newsagent/service/platform/RunArchiveMarkdownTest.java`
+  - 修改：`src/test/java/com/hzbank/risk/newsagent/service/platform/MultiReplicaRuntimeControlTest.java`
+
+#### 内网待执行 SQL
+- **必执行迁移**：`scripts/sql/migrations/V0015__patrol_customer_relation_and_path.sql`（已同步汇总至 [sync-20261218-intranet.sql](./sync-20261218-intranet.sql) 第 2.2 节与 `scripts/sql/intranet_schema_upgrade.sql`）：
+  - 为 `bsg_news_patrol_customers` 新增可空列 `relation_desc varchar(255) DEFAULT NULL` 与 `conduction_path varchar(1000) DEFAULT NULL`；
+  - **执行时机与部署顺序**：须在**部署新版平台后端之前**手工执行，核对建表语句、行数、索引与外键无误后再部署新版平台后端，最后部署声明新可选字段的独立 MCP（`risk-news-mcp`）。
+
+---
+
 ## 三、SQL 与内网缺失 `.py` 资产说明
 
 - **数据库表结构（必执行 DDL）**：
-  - 本次 `sync/20261218` 升级须在部署新包前执行 [sync-20261218-intranet.sql](./sync-20261218-intranet.sql) 中的 `ALTER TABLE jng_agent_stage_result MODIFY COLUMN content_markdown mediumtext NOT NULL ...`，解决阶段三产物 JSON 水合落库超 `TEXT`（64 KB）上限问题；同步已更新 `scripts/sql/tidb_schema.sql` 与 `scripts/sql/intranet_schema_upgrade.sql`。
+  - 本次 `sync/20261218` 升级须在部署新包前按序执行 [sync-20261218-intranet.sql](./sync-20261218-intranet.sql) 中的两项 DDL：
+    1. `ALTER TABLE jng_agent_stage_result MODIFY COLUMN content_markdown mediumtext NOT NULL ...`，解决阶段三产物 JSON 水合落库超 `TEXT`（64 KB）上限问题；
+    2. `scripts/sql/migrations/V0015__patrol_customer_relation_and_path.sql`（`ALTER TABLE bsg_news_patrol_customers ADD COLUMN IF NOT EXISTS relation_desc varchar(255) ... / conduction_path varchar(1000) ...`），为排查报告 PDF（10 列）与 Excel（11 列）提供关联关系和传导路径字段；
+    同步已更新 `scripts/sql/tidb_schema.sql` 与 `scripts/sql/intranet_schema_upgrade.sql`。
   - 同时，运行代码已将 `findNextEventSequence`/`findNextStageSequence`/`findNextMessageSequence` 改为 `ORDER BY sequence_no DESC LIMIT 1 FOR UPDATE` 当前读，消除 TiDB `REPEATABLE-READ` 并发序号冲突；并在 `StageArtifactResolver` 中增加 8 MB UTF-8 极端体积保护。
 - **内网缺失 `.py` 资产（必须上线前核查！）**：
   - 在样本 `run-20261218-d1e5537178d0` 中，模型在阶段二提示找不到 `scripts/validate_output.py`（阶段三存在）。
@@ -218,6 +276,9 @@ platform:
   sandbox:
     strict-asset-check: true
     enforce-official-validation-script: true
+  # 排查报告 PDF 默认推送人（可选；仅在经办人工号为空或 default 时兜底，未配置显示 '-'）
+  pdf:
+    default-pusher: ""
 ```
 
 ---
@@ -237,10 +298,19 @@ platform:
 
 ## 六、本地验证基线
 
-- **Java 17 `mvn verify`**：`BUILD SUCCESS`（113 项测试：112 通过，0 失败，0 错误，1 跳过需显式开启的真实 Docker 沙箱测试）
+- **Java 17 平台 `mvn verify`**：`BUILD SUCCESS`（162 项测试：161 通过，0 失败，0 错误，1 跳过需显式开启的真实 Docker 沙箱测试）
+- **Java 17 独立 MCP `mvn -f risk-news-mcp/pom.xml verify`**：`BUILD SUCCESS`（2 项测试：2 通过，0 失败，0 错误，0 跳过）
 - **专项测试覆盖**：
-  - `StageArtifactReuseTest`：19/19 通过
-  - `SandboxPathAndScriptGuardTest`：28/28 通过
-  - `WorkflowGuardAndGateTest`：17/17 通过
-  - `StageContextMiddlewareTest` + `StageBudgetMiddlewareTest`：12/12 通过
+  - `PatrolReportPdfServiceTest`：4/4 通过
+  - `PatrolListExcelServiceTest`：3/3 通过
+  - `NewsPatrolServiceImplTest`：2/2 通过
+  - `PatrolPusherResolverTest`：3/3 通过
+  - `NewsPatrolCustomerQueryControllerTest`：1/1 通过
+  - `RunArchiveMarkdownTest`：4/4 通过
+  - `AsyncServiceRuntimeTest`：6/6 通过
+  - `AsyncServiceJobEngineTest`：14/14 通过
+  - `StageArtifactReuseTest`：21/21 通过
+  - `SandboxPathAndScriptGuardTest`：29/29 通过
+  - `WorkflowGuardAndGateTest`：19/19 通过
+  - `StageContextMiddlewareTest` + `StageBudgetMiddlewareTest`：14/14 通过
 - **真实内网种子校验**：用 `scripts/sql/intranet_seed_agents_v1.sql` 中全部 7 个 SKILL、15 条资产校验零误报；移除阶段二 `scripts/validate_output.py` 或宿主机文件后均精准报出唯一缺失项。

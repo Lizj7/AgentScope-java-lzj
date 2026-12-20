@@ -6,7 +6,12 @@
 -- 本次内网执行清单汇总：
 --   1. 【必执行 DDL】jng_agent_stage_result.content_markdown 由 TEXT（64KB）
 --      扩容至 MEDIUMTEXT（16MB），解决阶段二/三产物 JSON 水合落库超长截断报错。
---   2. 【按需执行 DML】若只读核查发现阶段二 risk-event-analyze 缺失
+--   2. 【必执行 DDL / V0015】bsg_news_patrol_customers 新增可空列
+--      relation_desc varchar(255) 与 conduction_path varchar(1000)，
+--      支撑排查报告 PDF（10 列）与排查名单 Excel（11 列）展示关联关系及传导路径
+--      （对应迁移脚本 scripts/sql/migrations/V0015__patrol_customer_relation_and_path.sql，
+--      须在部署新版后端前执行）。
+--   3. 【按需执行 DML】若只读核查发现阶段二 risk-event-analyze 缺失
 --      scripts/validate_output.py（sast-event-valid-py-v1），按第三节方式 A（推荐）
 --      或方式 B 补齐。
 --
@@ -55,6 +60,24 @@ WHERE a.name = 'risk-patrol-analyst'
   AND s.name IN ('risk-event-analyze', 'risk-transmission-analysis')
 GROUP BY s.name, sv.id, sv.version_no;
 
+-- 1.3 核查 bsg_news_patrol_customers 当前结构、目标列是否已存在及存量总行数（V0015 前置核查）
+SHOW CREATE TABLE `bsg_news_patrol_customers`;
+
+SELECT
+    TABLE_SCHEMA,
+    TABLE_NAME,
+    COLUMN_NAME,
+    COLUMN_TYPE,
+    IS_NULLABLE,
+    COLUMN_COMMENT
+FROM INFORMATION_SCHEMA.COLUMNS
+WHERE TABLE_SCHEMA = DATABASE()
+  AND TABLE_NAME = 'bsg_news_patrol_customers'
+  AND COLUMN_NAME IN ('relation_desc', 'conduction_path');
+
+SELECT COUNT(*) AS patrol_customers_row_count
+FROM `bsg_news_patrol_customers`;
+
 
 -- ============================================================================
 -- 二、必执行表结构变更（DDL，部署新版后端前执行）
@@ -87,6 +110,36 @@ WHERE TABLE_SCHEMA = DATABASE()
 
 SELECT COUNT(*) AS stage_result_row_count_after
 FROM `jng_agent_stage_result`;
+
+
+-- 2.2 V0015：bsg_news_patrol_customers 新增关联关系与传导路径列
+-- 变更目的：
+--   对应迁移 scripts/sql/migrations/V0015__patrol_customer_relation_and_path.sql。
+--   为排查名单表增加可空列 relation_desc（PDF 与 Excel 导出）和 conduction_path（仅 Excel 导出），
+--   不修改报表表结构、主键、唯一约束、索引和外键，历史行保留 NULL（展示空值使用 '-'）。
+--   同步已写入全量 scripts/sql/tidb_schema.sql 与 scripts/sql/intranet_schema_upgrade.sql。
+--   部署顺序：先执行本 DDL -> 再部署新版平台后端 -> 最后部署声明新可选字段的独立 MCP。
+ALTER TABLE `bsg_news_patrol_customers`
+    ADD COLUMN IF NOT EXISTS `relation_desc` varchar(255) DEFAULT NULL COMMENT '关联关系（如：XX公司的上游供应商/控股子公司）',
+    ADD COLUMN IF NOT EXISTS `conduction_path` varchar(1000) DEFAULT NULL COMMENT '风险传导路径（该企业对应的完整传导链）';
+
+-- 执行后复核（预期仅新增两列、历史行新列为 NULL、行数与 1.3 一致、原有索引及外键不变）：
+SHOW CREATE TABLE `bsg_news_patrol_customers`;
+
+SELECT
+    TABLE_SCHEMA,
+    TABLE_NAME,
+    COLUMN_NAME,
+    COLUMN_TYPE,
+    IS_NULLABLE,
+    COLUMN_COMMENT
+FROM INFORMATION_SCHEMA.COLUMNS
+WHERE TABLE_SCHEMA = DATABASE()
+  AND TABLE_NAME = 'bsg_news_patrol_customers'
+  AND COLUMN_NAME IN ('relation_desc', 'conduction_path');
+
+SELECT COUNT(*) AS patrol_customers_row_count_after
+FROM `bsg_news_patrol_customers`;
 
 
 -- ============================================================================
@@ -139,3 +192,15 @@ WHERE run_id = '<替换为内网run_id>'
       'RUN_ERROR'
   )
 ORDER BY sequence_no;
+
+-- 4.3 核查新生成排查名单的关联关系与传导路径落库情况（替换 <替换为内网report_uid>）
+SELECT
+    id,
+    customer_code,
+    customer_name,
+    conduction_type,
+    relation_desc,
+    conduction_path
+FROM `bsg_news_patrol_customers`
+WHERE uid = '<替换为内网report_uid>'
+ORDER BY id;

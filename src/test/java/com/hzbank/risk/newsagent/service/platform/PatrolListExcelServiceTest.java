@@ -34,6 +34,8 @@ class PatrolListExcelServiceTest {
         first.setCustomerCode("00100001");
         first.setCustomerName("杭州某航运物流有限公司");
         first.setConductionType("直接");
+        first.setRelationDesc("杭州某公司的上游供应商".repeat(5));
+        first.setConductionPath("原料成本上升 → 航运价格上涨 → 运力需求下降".repeat(20));
         first.setBizLine("公司金融");
         first.setNodeName("总行营业部");
         first.setTeamName("大客户团队");
@@ -70,14 +72,18 @@ class PatrolListExcelServiceTest {
             assertEquals("00100001", codeCell.getStringCellValue());
             assertEquals("@", codeCell.getCellStyle().getDataFormatString());
             assertEquals("直接", row1.getCell(3).getStringCellValue());
-            assertEquals("公司金融", row1.getCell(4).getStringCellValue());
-            assertEquals("总行营业部", row1.getCell(5).getStringCellValue());
-            assertFalse(row1.getCell(5).getStringCellValue().contains("大客户团队"));
-            assertEquals("流动资金贷款", row1.getCell(6).getStringCellValue());
-            assertEquals(CellType.NUMERIC, row1.getCell(7).getCellType());
-            assertEquals(12500.50d, row1.getCell(7).getNumericCellValue(), 0.0001d);
-            assertEquals("0.00", row1.getCell(7).getCellStyle().getDataFormatString());
-            assertEquals("抵押", row1.getCell(8).getStringCellValue());
+            assertEquals(first.getRelationDesc(), row1.getCell(4).getStringCellValue());
+            assertEquals(first.getConductionPath(), row1.getCell(5).getStringCellValue());
+            assertTrue(sheet.getColumnWidth(4) <= 52 * 256);
+            assertTrue(sheet.getColumnWidth(5) <= 68 * 256);
+            assertEquals("公司金融", row1.getCell(6).getStringCellValue());
+            assertEquals("总行营业部", row1.getCell(7).getStringCellValue());
+            assertFalse(row1.getCell(7).getStringCellValue().contains("大客户团队"));
+            assertEquals("流动资金贷款", row1.getCell(8).getStringCellValue());
+            assertEquals(CellType.NUMERIC, row1.getCell(9).getCellType());
+            assertEquals(12500.50d, row1.getCell(9).getNumericCellValue(), 0.0001d);
+            assertEquals("0.00", row1.getCell(9).getCellStyle().getDataFormatString());
+            assertEquals("抵押", row1.getCell(10).getStringCellValue());
 
             Row row2 = sheet.getRow(2);
             assertEquals(2d, row2.getCell(0).getNumericCellValue());
@@ -87,15 +93,17 @@ class PatrolListExcelServiceTest {
             assertEquals("-", row2.getCell(4).getStringCellValue());
             assertEquals("-", row2.getCell(5).getStringCellValue());
             assertEquals("-", row2.getCell(6).getStringCellValue());
-            assertEquals(CellType.NUMERIC, row2.getCell(7).getCellType());
-            assertEquals(88.10d, row2.getCell(7).getNumericCellValue(), 0.0001d);
+            assertEquals("-", row2.getCell(7).getStringCellValue());
             assertEquals("-", row2.getCell(8).getStringCellValue());
+            assertEquals(CellType.NUMERIC, row2.getCell(9).getCellType());
+            assertEquals(88.10d, row2.getCell(9).getNumericCellValue(), 0.0001d);
+            assertEquals("-", row2.getCell(10).getStringCellValue());
 
             Row row3 = sheet.getRow(3);
             assertEquals(3d, row3.getCell(0).getNumericCellValue());
-            assertEquals(CellType.STRING, row3.getCell(7).getCellType());
-            assertEquals("待核实", row3.getCell(7).getStringCellValue());
-            assertEquals("-", sheet.getRow(4).getCell(7).getStringCellValue());
+            assertEquals(CellType.STRING, row3.getCell(9).getCellType());
+            assertEquals("待核实", row3.getCell(9).getStringCellValue());
+            assertEquals("-", sheet.getRow(4).getCell(9).getStringCellValue());
         }
     }
 
@@ -134,14 +142,18 @@ class PatrolListExcelServiceTest {
             actualHeaders.add(cell.getStringCellValue());
         }
         assertEquals(
-                List.of("序号", "客户名称", "客户号", "传导类型", "条线", "所属机构", "业务品种", "用信余额（元）", "担保方式"),
+                List.of("序号", "客户名称", "客户号", "传导类型", "关联关系", "传导路径",
+                        "条线", "所属机构", "业务品种", "用信余额（元）", "担保方式"),
                 actualHeaders);
         assertFalse(actualHeaders.contains("用信余额"));
         for (Row row : sheet) {
-            assertEquals(9, row.getLastCellNum());
-            for (int col = 0; col < 9; col++) {
+            assertEquals(11, row.getLastCellNum());
+            for (int col = 0; col < 11; col++) {
                 Cell cell = row.getCell(col);
                 assertNotNull(cell);
+                if (row.getRowNum() > 0 && (col == 4 || col == 5)) {
+                    assertTrue(cell.getCellStyle().getWrapText());
+                }
                 assertEquals(
                         HorizontalAlignment.LEFT,
                         cell.getCellStyle().getAlignment(),

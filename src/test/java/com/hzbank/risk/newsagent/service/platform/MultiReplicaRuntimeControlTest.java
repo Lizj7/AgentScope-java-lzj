@@ -391,7 +391,8 @@ class MultiReplicaRuntimeControlTest {
                         null,
                         null,
                         taskRepo,
-                        noopTransactions());
+                        noopTransactions(),
+                        null);
 
         service.archiveSync("sess-dup", "op01", "conv-1");
 
@@ -413,7 +414,7 @@ class MultiReplicaRuntimeControlTest {
                 sessions, mock(JngAgentStageResultMapper.class), mock(JngAgentRunEventMapper.class),
                 mock(JngFileAssetMapper.class),
                 null, null, null, writer, new ObjectMapper(), mock(TitleGenerateService.class),
-                null, null, tasks, noopTransactions());
+                null, null, tasks, noopTransactions(), null);
         ReflectionTestUtils.setField(service, "workspaceRoot", "workspaces");
         ReflectionTestUtils.setField(service, "archiveRoot", "archives");
 

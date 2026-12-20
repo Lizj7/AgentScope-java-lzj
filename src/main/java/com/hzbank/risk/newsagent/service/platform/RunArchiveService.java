@@ -83,6 +83,7 @@ public class RunArchiveService {
     private final PatrolListExcelService patrolListExcelService;
     private final SupervisorTaskRepository supervisorTaskRepository;
     private final TransactionTemplate transactions;
+    private final PatrolPusherResolver pusherResolver;
 
     /** NAS 工作区根目录，复用 nas.readWirte（如 data/nas-data/workspaces）。 */
     @Value("${nas.readWirte}")
@@ -405,9 +406,11 @@ public class RunArchiveService {
             BsgNewsPatrolReportEntity report,
             List<BsgNewsPatrolCustomersEntity> customers) {
         try {
+            String pusherName = pusherResolver.resolveByOperNo(operNo);
             byte[] pdfBytes;
             if (report != null) {
-                pdfBytes = patrolReportPdfService.renderFromEntities(report, customers, compactBaseName + "排查报告");
+                pdfBytes = patrolReportPdfService.renderFromEntities(
+                        report, customers, compactBaseName + "排查报告", pusherName);
             } else {
                 JngAgentStageResultEntity lastStage = stages.get(stages.size() - 1);
                 String reportTitle = compactBaseName + "分析报告";
@@ -424,7 +427,8 @@ public class RunArchiveService {
                                 LocalDate.now().toString(),
                                 summaryText,
                                 markdown,
-                                List.of());
+                                List.of(),
+                                pusherName);
             }
 
             String pdfFileName = compactBaseName + "_排查报告.pdf";

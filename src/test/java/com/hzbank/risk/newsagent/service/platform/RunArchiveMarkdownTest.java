@@ -20,6 +20,8 @@ import com.hzbank.risk.newsagent.mapper.platform.projection.AgentSessionSummaryP
 import com.hzbank.risk.newsagent.repository.platform.SupervisorTaskRepository;
 import com.hzbank.risk.newsagent.storage.NasTextWriter;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
@@ -65,7 +67,7 @@ class RunArchiveMarkdownTest {
         RunArchiveService service =
                 new RunArchiveService(
                         null, null, null, null, null, null, null, null, new ObjectMapper(), null, null, null, null,
-                        null);
+                        null, null);
 
         AgentSessionSummaryProjection summary = new AgentSessionSummaryProjection();
         summary.setAgentId("agent-1");
@@ -130,7 +132,7 @@ class RunArchiveMarkdownTest {
         RunArchiveService service = new RunArchiveService(
                 sessions, stages, mock(JngAgentRunEventMapper.class), assets, null, reports, customers,
                 new NasTextWriter(), new ObjectMapper(), titles, new PatrolReportPdfService(),
-                new PatrolListExcelService(), tasks, null);
+                new PatrolListExcelService(), tasks, null, new PatrolPusherResolver(sessions, Optional.empty()));
         Path workspace = tempDir.resolve("ws");
         Path archives = tempDir.resolve("archives");
         ReflectionTestUtils.setField(service, "workspaceRoot", workspace.toString());
@@ -277,7 +279,8 @@ class RunArchiveMarkdownTest {
                         new PatrolReportPdfService(),
                         new PatrolListExcelService(),
                         supervisorTaskRepository,
-                        null);
+                        null,
+                        new PatrolPusherResolver(sessionMapper, Optional.of(code -> "张老师")));
         ReflectionTestUtils.setField(service, "workspaceRoot", workspaceRoot.toString());
         ReflectionTestUtils.setField(service, "archiveRoot", archiveRoot.toString());
 
@@ -290,6 +293,9 @@ class RunArchiveMarkdownTest {
         assertTrue(Files.isRegularFile(mdPath));
         assertTrue(Files.isRegularFile(pdfPath));
         assertTrue(Files.isRegularFile(xlsxPath));
+        try (PDDocument doc = PDDocument.load(pdfPath.toFile())) {
+            assertTrue(new PDFTextStripper().getText(doc).contains("推送人：张老师"));
+        }
 
         ArgumentCaptor<JngFileAssetEntity> assetCaptor = ArgumentCaptor.forClass(JngFileAssetEntity.class);
         verify(fileAssetMapper, times(3)).insert(assetCaptor.capture());

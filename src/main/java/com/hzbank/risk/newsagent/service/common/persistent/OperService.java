@@ -9,7 +9,7 @@ import java.util.List;
  * @author yf014
  */
 @SuppressWarnings("unused")
-public interface OperService {
+public interface OperService extends OperNameLookup {
 
     /**
      * 根据操作员编号获取操作员基本信息
@@ -41,6 +41,7 @@ public interface OperService {
      * @param operNo 操作员编号
      * @return 返回
      */
+    @Override
     String findOperNameByOperNo(String operNo);
 
     /**

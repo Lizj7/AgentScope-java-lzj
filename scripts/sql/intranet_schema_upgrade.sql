@@ -4,6 +4,7 @@
 -- 整合范围：
 --   - V0013__supervisor_architecture.sql（主子智能体调度、多任务关联、受控归档产物、工作区状态）
 --   - V0014__conversation_history_archive.sql（历史会话归档、重命名、最后查看时间、未读提醒语义校正）
+--   - V0015__patrol_customer_relation_and_path.sql（排查名单关联关系及传导路径，要求已有 bsg_news_patrol_customers）
 --   - 多副本纯 TiDB 分布式控制（jng_runtime_lock 全局行锁表、jng_agent_session.sandbox_id 容器追踪列）
 --
 -- 适用基线结构：
@@ -154,6 +155,14 @@ ALTER TABLE `jng_agent_stage_result`
     MODIFY COLUMN `content_markdown` mediumtext NOT NULL COMMENT '阶段报告 Markdown 正文';
 
 
+-- ----------------------------------------------------------------------------
+-- 7. bsg_news_patrol_customers（V0015）：
+--    - 新增可选的逐户关联关系及风险传导路径列，不修改报表和历史行
+-- ----------------------------------------------------------------------------
+ALTER TABLE `bsg_news_patrol_customers`
+    ADD COLUMN IF NOT EXISTS `relation_desc` varchar(255) DEFAULT NULL COMMENT '关联关系（如：XX公司的上游供应商/控股子公司）',
+    ADD COLUMN IF NOT EXISTS `conduction_path` varchar(1000) DEFAULT NULL COMMENT '风险传导路径（该企业对应的完整传导链）';
+
 -- ============================================================================
 -- 二、存量数据回填与状态归一化（幂等 DML）
 -- ============================================================================
@@ -174,6 +183,7 @@ WHERE `read_status` IS NULL OR `read_status` <> 0;
 -- ============================================================================
 -- 三、执行后核验参考 SQL（人工核对时按需执行）
 -- ============================================================================
+-- SHOW CREATE TABLE `bsg_news_patrol_customers`;
 -- SHOW CREATE TABLE `jng_chat_conversation`;
 -- SHOW CREATE TABLE `jng_agent_session`;
 -- SHOW CREATE TABLE `jng_chat_message_task`;

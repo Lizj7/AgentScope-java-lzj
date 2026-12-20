@@ -71,12 +71,13 @@ public class NewsPatrolServiceImpl implements NewsPatrolService {
     /**
      * 客户明细批量落库的分片大小。
      * <p>
-     * 每批最多处理 5000 个客户：批内一次 IN 查快照 + 一次多 VALUES 批量 INSERT。
-     * customers.size() ≤ 5000 时恰好 1 批；&gt; 5000 时按此值切片分批。
-     * 取值需兼顾 MySQL max_allowed_packet（默认 4MB），5000 行 × ~200B ≈ 1MB 安全。
+     * 每批最多处理 500 个客户：批内一次 IN 查快照 + 一次多 VALUES 批量 INSERT。
+     * customers.size() ≤ 500 时恰好 1 批；&gt; 500 时按此值切片分批。
+     * 关联关系及路径按 utf8mb4 最多新增约 5 KB/行，缩小批次以控制报文大小和占位符数量。
      */
-    private static final int CUSTOMER_BATCH_SIZE = 5000;
+    private static final int CUSTOMER_BATCH_SIZE = 500;
 
+    /** 同一事务保存报表和分批写入的排查名单。 */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public String saveData(NewsPatrolReportCreateRequest request) {
@@ -149,7 +150,7 @@ public class NewsPatrolServiceImpl implements NewsPatrolService {
      *   <li>校验 + 组装实体列表（null 项跳过、custNo 为空抛错回滚、快照缺失跳过计数）；</li>
      *   <li>一次多 VALUES 批量 INSERT；命中唯一约束则抛错回滚整批。</li>
      * </ol>
-     * customers.size() ≤ 5000 时恰好 1 批；&gt; 5000 时多批。所有批次在同一事务内，
+     * customers.size() ≤ 500 时恰好 1 批；&gt; 500 时多批。所有批次在同一事务内，
      * 任一批失败整体回滚，与改造前逐条 insert 的异常→回滚语义一致。
      */
     private void saveCustomersInBatches(BsgNewsPatrolReportEntity report,
@@ -260,6 +261,8 @@ public class NewsPatrolServiceImpl implements NewsPatrolService {
 
         customer.setCustomerCode(custNo);
         customer.setConductionType(trimToNull(item.getConductionType()));
+        customer.setRelationDesc(trimAndLimit(item.getRelationDesc(), 255));
+        customer.setConductionPath(trimAndLimit(item.getConductionPath(), 1000));
 
         // 画像字段从宽表补齐（调用方已保证 snapshot 非空）
         customer.setCustomerName(snapshot.getCustName());
@@ -277,6 +280,7 @@ public class NewsPatrolServiceImpl implements NewsPatrolService {
         return customer;
     }
 
+    /** 查询排查名单并补齐余额展示值。 */
     @Override
     public PageDTO<BsgNewsPatrolCustomersEntity> pageCustomers(PageSearchDTO pageSearchDto) {
         // uid 必填：缺省会退化为全表扫描，前置校验拒绝
@@ -382,6 +386,7 @@ public class NewsPatrolServiceImpl implements NewsPatrolService {
         wrapper.orderByAsc("id");
     }
 
+    /** 按排查批次读取报表。 */
     @Override
     public List<BsgNewsPatrolReportEntity> listReportsByUid(String uid) {
         if (StrUtil.isBlank(uid)) {
@@ -396,6 +401,7 @@ public class NewsPatrolServiceImpl implements NewsPatrolService {
         return list;
     }
 
+    /** 按会话查询并去重可下载的排查报告。 */
     @Override
     public List<NewsPatrolCustomerUidView> listPatrolCustomerUidsByConversation(String conversationId) {
         if (StrUtil.isBlank(conversationId)) {
@@ -423,6 +429,7 @@ public class NewsPatrolServiceImpl implements NewsPatrolService {
         return result;
     }
 
+    /** 通过名单批次定位任务标题。 */
     @Override
     public String findAgentSessionTitleByUid(String uid) {
         if (StrUtil.isBlank(uid)) {
@@ -434,6 +441,7 @@ public class NewsPatrolServiceImpl implements NewsPatrolService {
         return title;
     }
 
+    /** 通过名单批次定位任务会话。 */
     @Override
     public String findCustomerSessionIdByUid(String uid) {
         if (StrUtil.isBlank(uid)) {
@@ -441,8 +449,18 @@ public class NewsPatrolServiceImpl implements NewsPatrolService {
             throw new CustomException(SystemErrorCodeEnum.PARAMS_VALIAD_ERROR, "uid");
         }
         String sessionId = customerMapper.findSessionIdByUid(StrUtil.trim(uid));
-        log.info("[riskPatrol] findCustomerSessionIdByUid 查询完成 uid={} sessionIdHit={}", uid, StrUtil.isNotBlank(sessionId));
+        log.info("[riskPatrol] findCustomerSessionIdByUid 查询完成 uid={} sessionIdHit={}",
+                uid, StrUtil.isNotBlank(sessionId));
         return sessionId;
+    }
+
+    /** 按 utf8mb4 字符数截断，避免切断增补区汉字的 UTF-16 代理对。 */
+    private String trimAndLimit(String value, int limit) {
+        String text = trimToNull(value);
+        if (text == null || text.codePointCount(0, text.length()) <= limit) {
+            return text;
+        }
+        return text.substring(0, text.offsetByCodePoints(0, limit));
     }
 
     /** 去除首尾空白，空串转 null，避免把纯空白当作有效值落库。 */

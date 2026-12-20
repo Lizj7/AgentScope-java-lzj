@@ -3,13 +3,20 @@
         "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.hzbank.risk.newsagent.mapper.platform.BsgNewsPatrolCustomersMapper">
 
+    <!-- 供 MyBatis-Plus 的 selectList / selectPage 共用，其余列沿用驼峰映射。 -->
+    <resultMap id="patrolCustomer" autoMapping="true"
+               type="com.hzbank.risk.newsagent.entity.platform.BsgNewsPatrolCustomersEntity">
+        <result property="relationDesc" column="relation_desc"/>
+        <result property="conductionPath" column="conduction_path"/>
+    </resultMap>
+
     <!-- 批量插入客户明细：单条 SQL 多 VALUES，id 自增不写入 -->
     <insert id="batchInsert">
         INSERT INTO bsg_news_patrol_customers (
             uid, session_id, report_id, customer_code, customer_name,
             customer_type, warning_date, industry_agg, node_name, team_name,
             busi_type, used_amt, biz_line, guar_mode, conduction_type,
-            source_batch_no, created_time, updated_time
+            relation_desc, conduction_path, source_batch_no, created_time, updated_time
         ) VALUES
         <foreach collection="list" item="item" separator=",">
             (
@@ -28,6 +35,8 @@
                 #{item.bizLine},
                 #{item.guarMode},
                 #{item.conductionType},
+                #{item.relationDesc},
+                #{item.conductionPath},
                 #{item.sourceBatchNo},
                 #{item.createdTime},
                 #{item.updatedTime}

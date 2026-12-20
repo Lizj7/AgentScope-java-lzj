@@ -22,8 +22,8 @@ import java.math.RoundingMode;
 import java.util.List;
 
 /**
- * 舆情排查名单 Excel 生成服务。沿用 {@link PatrolReportPdfService} 中「三、排查名单」的
- * 9 列顺序，表头和数据统一左对齐，冻结首行并按字符宽度设置列宽。
+ * 舆情排查名单 Excel 生成服务。在 PDF 的关联关系后增加传导路径，共 11 列，
+ * 表头和数据统一左对齐，冻结首行并按字符宽度设置列宽。
  */
 @Slf4j
 @Service
@@ -34,21 +34,22 @@ public class PatrolListExcelService {
 
     /** 排查名单表头列名。 */
     public static final List<String> HEADERS =
-            List.of("序号", "客户名称", "客户号", "传导类型", "条线", "所属机构", "业务品种", "用信余额（元）", "担保方式");
+            List.of("序号", "客户名称", "客户号", "传导类型", "关联关系", "传导路径",
+                    "条线", "所属机构", "业务品种", "用信余额（元）", "担保方式");
 
     /** 字体名称。 */
     private static final String FONT_NAME = "微软雅黑";
 
     /** 各列最小字符宽度（与 {@link #HEADERS} 下标一一对应）。 */
-    private static final int[] MIN_COL_WIDTHS = {8, 22, 16, 12, 12, 18, 16, 14, 12};
+    private static final int[] MIN_COL_WIDTHS = {8, 22, 16, 12, 24, 32, 12, 18, 16, 14, 12};
 
     /** 各列最大字符宽度（与 {@link #HEADERS} 下标一一对应）。 */
-    private static final int[] MAX_COL_WIDTHS = {12, 48, 28, 16, 20, 40, 28, 22, 24};
+    private static final int[] MAX_COL_WIDTHS = {12, 48, 28, 16, 48, 64, 20, 40, 28, 22, 24};
 
     /**
      * 将排查客户明细列表渲染为 `.xlsx` 二进制字节数组。
      *
-     * @param customers 排查客户明细列表（可空；空名单仍输出含 9 列表头、0 条数据行的合法 Excel）
+     * @param customers 排查客户明细列表（可空；空名单仍输出含 11 列表头、0 条数据行的合法 Excel）
      * @return `.xlsx` 文件字节数组
      */
     public byte[] renderPatrolListExcel(List<BsgNewsPatrolCustomersEntity> customers) {
@@ -99,7 +100,7 @@ public class PatrolListExcelService {
             RowStyles styles,
             int[] maxCharWidths) {
         Row row = sheet.createRow(rowIndex);
-        row.setHeightInPoints(20f);
+        // 保留自动行高，避免长关联关系和路径换行后被固定行高遮挡。
         BsgNewsPatrolCustomersEntity safe = customer == null ? new BsgNewsPatrolCustomersEntity() : customer;
 
         // 0: 序号
@@ -117,20 +118,24 @@ public class PatrolListExcelService {
         // 3: 传导类型
         writeTextCell(row, 3, orDash(safe.getConductionType()), styles.leftStyle(), maxCharWidths);
 
-        // 4: 条线
-        writeTextCell(row, 4, orDash(safe.getBizLine()), styles.leftStyle(), maxCharWidths);
+        // 4、5: 关联关系和传导路径
+        writeTextCell(row, 4, orDash(safe.getRelationDesc()), styles.wrapLeftStyle(), maxCharWidths);
+        writeTextCell(row, 5, orDash(safe.getConductionPath()), styles.wrapLeftStyle(), maxCharWidths);
 
-        // 5: 所属机构（仅 nodeName，不拼接 teamName）
-        writeTextCell(row, 5, orDash(safe.getNodeName()), styles.wrapLeftStyle(), maxCharWidths);
+        // 6: 条线
+        writeTextCell(row, 6, orDash(safe.getBizLine()), styles.leftStyle(), maxCharWidths);
 
-        // 6: 业务品种
-        writeTextCell(row, 6, orDash(safe.getBusiType()), styles.leftStyle(), maxCharWidths);
+        // 7: 所属机构（仅 nodeName，不拼接 teamName）
+        writeTextCell(row, 7, orDash(safe.getNodeName()), styles.wrapLeftStyle(), maxCharWidths);
 
-        // 7: 用信余额
-        writeUsedAmtCell(row, 7, safe, styles, maxCharWidths);
+        // 8: 业务品种
+        writeTextCell(row, 8, orDash(safe.getBusiType()), styles.leftStyle(), maxCharWidths);
 
-        // 8: 担保方式
-        writeTextCell(row, 8, orDash(safe.getGuarMode()), styles.leftStyle(), maxCharWidths);
+        // 9: 用信余额
+        writeUsedAmtCell(row, 9, safe, styles, maxCharWidths);
+
+        // 10: 担保方式
+        writeTextCell(row, 10, orDash(safe.getGuarMode()), styles.leftStyle(), maxCharWidths);
     }
 
     /** 写入文本单元格并更新字符宽度。 */
