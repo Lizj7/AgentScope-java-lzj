@@ -22,8 +22,8 @@ import java.math.RoundingMode;
 import java.util.List;
 
 /**
- * 舆情排查名单 Excel 生成服务：严格对齐 {@link PatrolReportPdfService} 中「三、排查名单」的
- * 9 列表头、列顺序与字段展示规则，输出带样式、冻结首行与纯字符宽度的 `.xlsx` 字节流。
+ * 舆情排查名单 Excel 生成服务。沿用 {@link PatrolReportPdfService} 中「三、排查名单」的
+ * 9 列顺序，表头和数据统一左对齐，冻结首行并按字符宽度设置列宽。
  */
 @Slf4j
 @Service
@@ -32,9 +32,9 @@ public class PatrolListExcelService {
     /** 排查名单工作表名称。 */
     public static final String SHEET_NAME = "排查名单";
 
-    /** 排查名单表头列名（严格对齐分析报告 PDF「三、排查名单」）。 */
+    /** 排查名单表头列名。 */
     public static final List<String> HEADERS =
-            List.of("序号", "客户名称", "客户号", "传导类型", "条线", "所属机构", "业务品种", "用信余额", "担保方式");
+            List.of("序号", "客户名称", "客户号", "传导类型", "条线", "所属机构", "业务品种", "用信余额（元）", "担保方式");
 
     /** 字体名称。 */
     private static final String FONT_NAME = "微软雅黑";
@@ -59,11 +59,11 @@ public class PatrolListExcelService {
             sheet.createFreezePane(0, 1);
 
             DataFormat dataFormat = workbook.createDataFormat();
-            CellStyle[] headerStyles = createHeaderStyles(workbook);
+            CellStyle headerStyle = createHeaderStyle(workbook);
             RowStyles rowStyles = createRowStyles(workbook, dataFormat);
 
             int[] maxCharWidths = new int[HEADERS.size()];
-            writeHeaderRow(sheet, headerStyles, maxCharWidths);
+            writeHeaderRow(sheet, headerStyle, maxCharWidths);
 
             for (int i = 0; i < safeCustomers.size(); i++) {
                 BsgNewsPatrolCustomersEntity customer = safeCustomers.get(i);
@@ -79,14 +79,14 @@ public class PatrolListExcelService {
     }
 
     /** 写入表头行并记录表头字符宽度。 */
-    private void writeHeaderRow(Sheet sheet, CellStyle[] headerStyles, int[] maxCharWidths) {
+    private void writeHeaderRow(Sheet sheet, CellStyle headerStyle, int[] maxCharWidths) {
         Row headerRow = sheet.createRow(0);
         headerRow.setHeightInPoints(24f);
         for (int col = 0; col < HEADERS.size(); col++) {
             String title = HEADERS.get(col);
             Cell cell = headerRow.createCell(col);
             cell.setCellValue(title);
-            cell.setCellStyle(headerStyles[col]);
+            cell.setCellStyle(headerStyle);
             maxCharWidths[col] = Math.max(maxCharWidths[col], estimateDisplayWidth(title));
         }
     }
@@ -115,7 +115,7 @@ public class PatrolListExcelService {
         writeTextCell(row, 2, orDash(safe.getCustomerCode()), styles.codeTextStyle(), maxCharWidths);
 
         // 3: 传导类型
-        writeTextCell(row, 3, orDash(safe.getConductionType()), styles.centerStyle(), maxCharWidths);
+        writeTextCell(row, 3, orDash(safe.getConductionType()), styles.leftStyle(), maxCharWidths);
 
         // 4: 条线
         writeTextCell(row, 4, orDash(safe.getBizLine()), styles.leftStyle(), maxCharWidths);
@@ -162,7 +162,7 @@ public class PatrolListExcelService {
         String rawStr = customer.getUsedAmtStr();
         if (rawStr == null || rawStr.isBlank()) {
             cell.setCellValue("-");
-            cell.setCellStyle(styles.rightTextStyle());
+            cell.setCellStyle(styles.leftStyle());
             recordWidth(maxCharWidths, col, "-");
             return;
         }
@@ -174,40 +174,21 @@ public class PatrolListExcelService {
             recordWidth(maxCharWidths, col, scaled.toPlainString());
         } catch (NumberFormatException ignored) {
             cell.setCellValue(trimmed);
-            cell.setCellStyle(styles.rightTextStyle());
+            cell.setCellStyle(styles.leftStyle());
             recordWidth(maxCharWidths, col, trimmed);
         }
     }
 
-    /** 构建表头样式数组（按列对齐方式与 PDF 保持一致）。 */
-    private CellStyle[] createHeaderStyles(XSSFWorkbook workbook) {
+    /** 创建所有列共用的表头样式。 */
+    private CellStyle createHeaderStyle(XSSFWorkbook workbook) {
         Font headerFont = workbook.createFont();
         headerFont.setFontName(FONT_NAME);
         headerFont.setFontHeightInPoints((short) 11);
         headerFont.setBold(true);
 
-        CellStyle left = buildBaseHeaderStyle(workbook, headerFont, HorizontalAlignment.LEFT);
-        CellStyle center = buildBaseHeaderStyle(workbook, headerFont, HorizontalAlignment.CENTER);
-        CellStyle right = buildBaseHeaderStyle(workbook, headerFont, HorizontalAlignment.RIGHT);
-
-        CellStyle[] styles = new CellStyle[HEADERS.size()];
-        for (int col = 0; col < HEADERS.size(); col++) {
-            styles[col] =
-                    switch (col) {
-                        case 0, 3 -> center;
-                        case 7 -> right;
-                        default -> left;
-                    };
-        }
-        return styles;
-    }
-
-    /** 创建单种对齐方式的表头单元格样式。 */
-    private CellStyle buildBaseHeaderStyle(
-            XSSFWorkbook workbook, Font font, HorizontalAlignment alignment) {
         CellStyle style = workbook.createCellStyle();
-        style.setFont(font);
-        style.setAlignment(alignment);
+        style.setFont(headerFont);
+        style.setAlignment(HorizontalAlignment.LEFT);
         style.setVerticalAlignment(VerticalAlignment.CENTER);
         style.setFillForegroundColor(IndexedColors.GREY_25_PERCENT.getIndex());
         style.setFillPattern(FillPatternType.SOLID_FOREGROUND);
@@ -221,32 +202,26 @@ public class PatrolListExcelService {
         bodyFont.setFontName(FONT_NAME);
         bodyFont.setFontHeightInPoints((short) 10);
 
-        CellStyle seqStyle = buildBaseBodyStyle(workbook, bodyFont, HorizontalAlignment.CENTER, false);
+        CellStyle seqStyle = buildBaseBodyStyle(workbook, bodyFont, false);
         seqStyle.setDataFormat(dataFormat.getFormat("0"));
 
-        CellStyle leftStyle = buildBaseBodyStyle(workbook, bodyFont, HorizontalAlignment.LEFT, false);
-        CellStyle wrapLeftStyle = buildBaseBodyStyle(workbook, bodyFont, HorizontalAlignment.LEFT, true);
+        CellStyle leftStyle = buildBaseBodyStyle(workbook, bodyFont, false);
+        CellStyle wrapLeftStyle = buildBaseBodyStyle(workbook, bodyFont, true);
 
-        CellStyle codeTextStyle = buildBaseBodyStyle(workbook, bodyFont, HorizontalAlignment.LEFT, false);
+        CellStyle codeTextStyle = buildBaseBodyStyle(workbook, bodyFont, false);
         codeTextStyle.setDataFormat(dataFormat.getFormat("@"));
 
-        CellStyle centerStyle = buildBaseBodyStyle(workbook, bodyFont, HorizontalAlignment.CENTER, false);
-
-        CellStyle amountStyle = buildBaseBodyStyle(workbook, bodyFont, HorizontalAlignment.RIGHT, false);
+        CellStyle amountStyle = buildBaseBodyStyle(workbook, bodyFont, false);
         amountStyle.setDataFormat(dataFormat.getFormat("0.00"));
 
-        CellStyle rightTextStyle = buildBaseBodyStyle(workbook, bodyFont, HorizontalAlignment.RIGHT, false);
-
-        return new RowStyles(
-                seqStyle, leftStyle, wrapLeftStyle, codeTextStyle, centerStyle, amountStyle, rightTextStyle);
+        return new RowStyles(seqStyle, leftStyle, wrapLeftStyle, codeTextStyle, amountStyle);
     }
 
     /** 创建数据单元格基础样式。 */
-    private CellStyle buildBaseBodyStyle(
-            XSSFWorkbook workbook, Font font, HorizontalAlignment alignment, boolean wrapText) {
+    private CellStyle buildBaseBodyStyle(XSSFWorkbook workbook, Font font, boolean wrapText) {
         CellStyle style = workbook.createCellStyle();
         style.setFont(font);
-        style.setAlignment(alignment);
+        style.setAlignment(HorizontalAlignment.LEFT);
         style.setVerticalAlignment(VerticalAlignment.CENTER);
         style.setWrapText(wrapText);
         applyThinBorders(style);
@@ -301,7 +276,5 @@ public class PatrolListExcelService {
             CellStyle leftStyle,
             CellStyle wrapLeftStyle,
             CellStyle codeTextStyle,
-            CellStyle centerStyle,
-            CellStyle amountStyle,
-            CellStyle rightTextStyle) {}
+            CellStyle amountStyle) {}
 }

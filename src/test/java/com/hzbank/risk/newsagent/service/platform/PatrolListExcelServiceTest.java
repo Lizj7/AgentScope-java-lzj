@@ -4,6 +4,7 @@ import com.hzbank.risk.newsagent.entity.platform.BsgNewsPatrolCustomersEntity;
 import com.hzbank.risk.newsagent.enums.DocCenterMediaTypeEnum;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellType;
+import org.apache.poi.ss.usermodel.HorizontalAlignment;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
@@ -20,13 +21,13 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 验证 {@link PatrolListExcelService} 生成的排查名单 `.xlsx` 与分析报告 PDF「三、排查名单」列定义完全一致，
+ * 验证 {@link PatrolListExcelService} 生成的排查名单 `.xlsx` 的表头、对齐方式与数据格式，
  * 并验证 {@link DocCenterMediaTypeEnum} 已支持 `.xlsx` 在线预览映射。
  */
 class PatrolListExcelServiceTest {
 
     @Test
-    void rendersPatrolListExcelMatchingPdfColumnsAndFormats() throws Exception {
+    void rendersLeftAlignedPatrolListWithFormattedValues() throws Exception {
         PatrolListExcelService service = new PatrolListExcelService();
 
         BsgNewsPatrolCustomersEntity first = new BsgNewsPatrolCustomersEntity();
@@ -49,7 +50,8 @@ class PatrolListExcelServiceTest {
         third.setCustomerCode("00100003");
         third.setUsedAmtStr("待核实");
 
-        byte[] bytes = service.renderPatrolListExcel(List.of(first, second, third));
+        byte[] bytes =
+                service.renderPatrolListExcel(List.of(first, second, third, new BsgNewsPatrolCustomersEntity()));
         assertTrue(bytes.length > 0);
 
         try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(bytes))) {
@@ -57,14 +59,7 @@ class PatrolListExcelServiceTest {
             assertNotNull(sheet);
             assertEquals(1, sheet.getPaneInformation().getHorizontalSplitPosition());
 
-            Row header = sheet.getRow(0);
-            List<String> actualHeaders = new ArrayList<>();
-            for (int c = 0; c < header.getLastCellNum(); c++) {
-                actualHeaders.add(header.getCell(c).getStringCellValue());
-            }
-            assertEquals(
-                    List.of("序号", "客户名称", "客户号", "传导类型", "条线", "所属机构", "业务品种", "用信余额", "担保方式"),
-                    actualHeaders);
+            assertHeadersAndAlignment(sheet);
 
             Row row1 = sheet.getRow(1);
             assertEquals(CellType.NUMERIC, row1.getCell(0).getCellType());
@@ -100,6 +95,7 @@ class PatrolListExcelServiceTest {
             assertEquals(3d, row3.getCell(0).getNumericCellValue());
             assertEquals(CellType.STRING, row3.getCell(7).getCellType());
             assertEquals("待核实", row3.getCell(7).getStringCellValue());
+            assertEquals("-", sheet.getRow(4).getCell(7).getStringCellValue());
         }
     }
 
@@ -127,10 +123,30 @@ class PatrolListExcelServiceTest {
             Sheet sheet = workbook.getSheet("排查名单");
             assertNotNull(sheet);
             assertEquals(0, sheet.getLastRowNum());
-            Row header = sheet.getRow(0);
-            assertEquals(9, header.getLastCellNum());
-            assertEquals("序号", header.getCell(0).getStringCellValue());
-            assertEquals("担保方式", header.getCell(8).getStringCellValue());
+            assertHeadersAndAlignment(sheet);
+        }
+    }
+
+    private void assertHeadersAndAlignment(Sheet sheet) {
+        Row header = sheet.getRow(0);
+        List<String> actualHeaders = new ArrayList<>();
+        for (Cell cell : header) {
+            actualHeaders.add(cell.getStringCellValue());
+        }
+        assertEquals(
+                List.of("序号", "客户名称", "客户号", "传导类型", "条线", "所属机构", "业务品种", "用信余额（元）", "担保方式"),
+                actualHeaders);
+        assertFalse(actualHeaders.contains("用信余额"));
+        for (Row row : sheet) {
+            assertEquals(9, row.getLastCellNum());
+            for (int col = 0; col < 9; col++) {
+                Cell cell = row.getCell(col);
+                assertNotNull(cell);
+                assertEquals(
+                        HorizontalAlignment.LEFT,
+                        cell.getCellStyle().getAlignment(),
+                        cell.getAddress().formatAsString());
+            }
         }
     }
 }

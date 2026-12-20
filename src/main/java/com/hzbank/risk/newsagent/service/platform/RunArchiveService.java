@@ -468,7 +468,7 @@ public class RunArchiveService {
         }
     }
 
-    /** 生成并归档终态排查名单 Excel（列名与顺序严格对齐排查报告 PDF）。 */
+    /** 生成并归档终态排查名单 Excel（列顺序与排查报告 PDF 一致）。 */
     private void archivePatrolListExcel(
             String sessionId,
             String runId,

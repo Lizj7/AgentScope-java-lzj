@@ -23,6 +23,7 @@
 | 第 3 步 | 阶段产物复用 | ✅ 已完成（未提交） | 阶段二、三落盘 JSON 后发布时重复生成导致耗时与数据漂移；支持 `artifact_file_ref` 零重复复用、兼容降级与唯一已校验文件自动兜底 |
 | 联调修复 | SDK 回执解包、并发序号、正文扩容与重试恢复 | ✅ 已完成（未提交） | 修复 JSON 包装的 `Exit code: 0`/`Error:` 误判、TiDB `REPEATABLE-READ` 并发事件序号冲突、`content_markdown` 64 KB 截断、重试检查点残留 pending tool call 及 `conversationId` 丢失 |
 | 第 4 步 | 阶段四 Service 化 | ⏳ 待规划 | 固定客户查询、传导匹配、去重与名单生成逻辑，保障结果一致性 |
+| 报表导出 | 排查名单 Excel 样式与表头调整 | ✅ 已完成 | 统一各列左对齐，在用信余额表头标明单位 |
 
 ---
 
@@ -165,6 +166,22 @@
 - 修改：`src/main/java/com/hzbank/risk/newsagent/runtime/SandboxScriptGuardMiddleware.java`
 - 修改：`src/main/java/com/hzbank/risk/newsagent/runtime/AgentScopeRuntime.java`
 - 测试：`src/test/java/com/hzbank/risk/newsagent/runtime/StageArtifactReuseTest.java`（19 个测试用例）
+
+---
+
+### （五）排查名单 Excel 样式与表头调整
+
+#### 功能说明
+1. 排查名单 Excel 的 9 列表头和数据单元格全部左对齐，将 `用信余额` 列名改为 `用信余额（元）`。金额仍保留两位小数。
+2. 部署后对新任务生成的 `<事件名>_排查名单.xlsx` 生效。历史已归档 Excel 不会自动重写。
+
+#### 涉及文件
+- 修改 `src/main/java/com/hzbank/risk/newsagent/service/platform/PatrolListExcelService.java`
+- 修改 `src/main/java/com/hzbank/risk/newsagent/service/platform/RunArchiveService.java`（仅更新归档方法注释）
+- 测试 `src/test/java/com/hzbank/risk/newsagent/service/platform/PatrolListExcelServiceTest.java`
+
+#### 内网待执行 SQL
+无。
 
 ---
 
