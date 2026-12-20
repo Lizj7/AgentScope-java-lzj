@@ -1,10 +1,15 @@
-import { ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import useAppStore from '@/stores/base/app'
 import useUserStore from '@/stores/base/user'
 import { searchOperList, sendPdfReportMail } from '@/apis/agent'
 import { getSelectLists } from '@/apis/common'
+import {
+  buildMailAttachmentPayload,
+  getMailFileKey,
+  selectDefaultMailFiles,
+} from '@/utils/fileHelper'
 
 /** 发件人邮箱配置缺失的错误码 */
 const SENDER_CONFIG_ERROR_CODE = 1000312
@@ -44,10 +49,10 @@ function findMenuItem(menus, title) {
 }
 
 /**
- * 发送 PDF 报告邮件弹窗逻辑（单一职责）：
- * - 弹窗内展示工作区全部产物文件，单选
+ * 发送报告邮件弹窗逻辑（单一职责）：
+ * - 弹窗内展示可选工作区产物文件，支持多选并默认勾选 PDF 与 Excel
  * - 远程搜索操作员作为收件人，支持多选
- * - 选择文件 + 选择收件人后调用 sendPdfReportMail 发送邮件
+ * - 选择文件 + 选择收件人后调用 sendPdfReportMail 同封发送多附件邮件
  */
 export function useTaskMailDialog(props) {
   const router = useRouter()
@@ -56,11 +61,8 @@ export function useTaskMailDialog(props) {
   const mailDialogVisible = ref(false)
   const mailLoading = ref(false)
 
-  // 文件单选表格 ref
-  const mailTableRef = ref(null)
-
-  // 当前选中的文件（单选）
-  const selectedMailFile = ref(null)
+  // 当前选中的文件列表（多选）
+  const selectedMailFiles = ref([])
 
   // 收件人远程搜索
   const mailOperOption = ref([])
@@ -69,20 +71,104 @@ export function useTaskMailDialog(props) {
   // 系统管理员操作员编号（打开弹窗时预加载，供重发和提示语使用）
   const adminOperNo = ref('')
 
-  /** 打开邮件弹窗时重置状态并预加载管理员编号 */
-  async function openMailDialog() {
+  const selectedKeySet = computed(
+    () => new Set(selectedMailFiles.value.map(getMailFileKey).filter(Boolean))
+  )
+
+  const selectableFileKeys = computed(() => {
+    const seen = new Set()
+    const keys = []
+    for (const file of props.visibleFiles || []) {
+      const key = getMailFileKey(file)
+      if (key && !seen.has(key)) {
+        seen.add(key)
+        keys.push(key)
+      }
+    }
+    return keys
+  })
+
+  const isAllMailFilesSelected = computed(
+    () =>
+      selectableFileKeys.value.length > 0 &&
+      selectableFileKeys.value.every((key) => selectedKeySet.value.has(key))
+  )
+
+  const isMailFilesIndeterminate = computed(() => {
+    const selectedCount = selectableFileKeys.value.filter((key) =>
+      selectedKeySet.value.has(key)
+    ).length
+    return selectedCount > 0 && selectedCount < selectableFileKeys.value.length
+  })
+
+  /** 判断指定文件是否已被勾选 */
+  function isMailFileSelected(file) {
+    const key = getMailFileKey(file)
+    return Boolean(key && selectedKeySet.value.has(key))
+  }
+
+  /** 切换单个文件的勾选状态 */
+  function toggleMailFile(file) {
+    const key = getMailFileKey(file)
+    if (!key) {
+      return
+    }
+    if (selectedKeySet.value.has(key)) {
+      selectedMailFiles.value = selectedMailFiles.value.filter(
+        (item) => getMailFileKey(item) !== key
+      )
+      return
+    }
+    selectedMailFiles.value = [...selectedMailFiles.value, file]
+  }
+
+  /** 切换全部可选文件的勾选状态 */
+  function toggleAllMailFiles(checked) {
+    if (!checked) {
+      selectedMailFiles.value = []
+      return
+    }
+    const seen = new Set()
+    const all = []
+    for (const file of props.visibleFiles || []) {
+      const key = getMailFileKey(file)
+      if (key && !seen.has(key)) {
+        seen.add(key)
+        all.push(file)
+      }
+    }
+    selectedMailFiles.value = all
+  }
+
+  /** 打开邮件弹窗时重置收件人、默认勾选 PDF/Excel 并预加载管理员编号 */
+  async function openMailDialog(initialFiles) {
+    const sourceFiles = Array.isArray(initialFiles) ? initialFiles : props.visibleFiles
     selectedOperList.value = []
     mailOperOption.value = []
-    selectedMailFile.value = null
+    selectedMailFiles.value = selectDefaultMailFiles(sourceFiles)
     mailDialogVisible.value = true
     // 预加载管理员操作员编号，避免后续重复调用接口
     adminOperNo.value = await fetchAdminOperNo()
   }
 
-  /** 表格当前行变化时同步选中文件 */
-  function onMailFileCurrentChange(row) {
-    selectedMailFile.value = row || null
-  }
+  // 弹窗打开期间文件列表刷新时：保留仍存在的已选项；若此前为空且刚加载出文件则应用默认勾选
+  watch(
+    () => props.visibleFiles,
+    (newFiles, oldFiles) => {
+      if (!mailDialogVisible.value) {
+        return
+      }
+      const validKeys = new Set((newFiles || []).map(getMailFileKey).filter(Boolean))
+      const kept = selectedMailFiles.value.filter((file) =>
+        validKeys.has(getMailFileKey(file))
+      )
+      if (!kept.length && !(oldFiles || []).length && (newFiles || []).length) {
+        selectedMailFiles.value = selectDefaultMailFiles(newFiles)
+        return
+      }
+      selectedMailFiles.value = kept
+    }
+  )
 
   /** 远程搜索操作员（复用 searchOperList 接口） */
   function mailRemoteMethod(query) {
@@ -95,12 +181,16 @@ export function useTaskMailDialog(props) {
     }
   }
 
-  /** 构建发送邮件的基础请求参数 */
+  /** 构建发送邮件的基础请求参数（支持多附件与单文件字段兼容） */
   function buildMailPayload() {
+    const fallbackSessionId = props.task?.sessionId || props.task?.id || ''
+    const attachmentPayload = buildMailAttachmentPayload(
+      selectedMailFiles.value,
+      fallbackSessionId
+    )
     return {
       conversationId: props.id,
-      sessionId: props.task?.sessionId || props.task?.id || '',
-      fileName: selectedMailFile.value.fileName,
+      ...attachmentPayload,
       receiverOperList: selectedOperList.value,
     }
   }
@@ -265,12 +355,15 @@ export function useTaskMailDialog(props) {
   return {
     mailDialogVisible,
     mailLoading,
-    mailTableRef,
-    selectedMailFile,
+    selectedMailFiles,
+    isAllMailFilesSelected,
+    isMailFilesIndeterminate,
+    isMailFileSelected,
+    toggleMailFile,
+    toggleAllMailFiles,
     mailOperOption,
     selectedOperList,
     openMailDialog,
-    onMailFileCurrentChange,
     mailRemoteMethod,
     handleMailConfirm,
   }

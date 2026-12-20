@@ -2,7 +2,7 @@
 
 - **基线版本**：`5538780`（分支 `sync/20261218`，2026-12-18 内网同步大版本）
 - **数据库 DDL 变更**：**有（3 项必执行 DDL）** — ① 将 `jng_agent_stage_result.content_markdown` 从 `TEXT`（64 KB）扩容至 `MEDIUMTEXT`（16 MB）；② **V0014**（`scripts/sql/migrations/V0014__async_service_job.sql`）补充 `jng_agent_session.status` 注释、写入 `jng_runtime_lock` 哨兵行（`async_job_dispatch`/`async_job_recovery`）并新建 `jng_async_service_job` 表；③ **V0015**（`scripts/sql/migrations/V0015__patrol_customer_relation_and_path.sql`）为 `bsg_news_patrol_customers` 新增可空列 `relation_desc varchar(255)` 与 `conduction_path varchar(1000)`（均须在部署新版后端前按序执行，详见 [sync-20261218-intranet.sql](./sync-20261218-intranet.sql)）
-- **前端代码变更**包括 M3 的异步作业状态、轮询与实时进度条，Item 9 和 Item 10 的 PC 与手机端任务看板及默认折叠的思考过程，以及 Item 11 的 PC 进度展示与耗时修复。
+- **前端代码变更**包括 M3 的异步作业状态、轮询与实时进度条，Item 9 和 Item 10 的 PC 与手机端任务看板及默认折叠的思考过程，Item 11 的 PC 进度展示与耗时修复，以及 Item 13 的 PC 工作区产物统一「发邮件」按钮与 PDF/Excel 默认多选勾选。
 - **已发布 SKILL 与智能体变更**：保留原 v1 智能体、已发布版本和历史快照。新版 `scripts/sql/intranet_seed_stage4_service_v2.sql` 支持首次安装和已有 v2 重入，将 `agent-risk-patrol-analyst-v2` 的 5 条绑定切换至 `version_no = 2`，可切回 v1。
 - **配套 SQL 与独立资产文件**：
   - [sync-20261218-intranet.sql](./sync-20261218-intranet.sql)：与分支 `sync/20261218` 对应的内网执行 SQL 总清单（含只读核查、必执行 DDL `content_markdown` + V0014 + V0015、发版后独立 v2 种子导入指引、缺失资产指引与上线后回归核验）
@@ -32,6 +32,7 @@
 | v2 编排（Item 8） | 四阶段 SKILL 耗时优化 | ✅ 已完成 | 交接已核验来源与传导依据，减少重复搜索、串行读取和恢复后反复查文件 |
 | 任务耗时与进度（Item 11） | 多 Run 首次启动时间与 PC 进度展示 | ✅ 已完成 | 恢复后按首次启动时间计算耗时，兼容历史会话，移除重复的后台进度列表 |
 | 日志与链路追踪（Item 12） | 全链路 MDC 透传与中文交易日志补全 | ✅ 已完成 | 跨线程池/Reactor/心跳/MCP 全链路透传 `[risk-agent,traceId,spanId]` 与 `[operNo\|convId\|sessionId\|runId\|jobId]`，补齐 9 大交易节点中文主线日志与耗时，消除 5 秒空转 INFO 刷屏与 `SandboxRenewResponse@xxx` 脏日志 |
+| 邮件交互（Item 13） | PC 工作区产物统一「发邮件」按钮与默认勾选 | ✅ 已完成 | 移除产物每行重复「发邮件」按钮，在「工作区产物」顶栏「收起」左侧放置统一「发邮件」按钮，弹窗升级为对齐手机端的多选并默认勾选 `.pdf`/`.xlsx`/`.xls`、排除 `.md`（0 后端改动，0 新增依赖） |
 
 ---
 
@@ -434,6 +435,27 @@
 
 ---
 
+### （十四）PC 端工作区产物统一「发邮件」按钮与默认勾选 PDF/Excel（Item 13）
+
+#### 功能说明
+1. **统一顶栏「发邮件」按钮（对齐手机端 `WorkspaceFilesPanel.vue`）**：
+   - 移除 `TaskProgressPanel.vue` 底部「工作区产物」每条文件行右侧重复的「发邮件」按钮与无用 `openFileMailDialog` 方法，保留「预览」「下载」；
+   - 在「工作区产物」顶栏「收起 / 展开」紧邻左侧放置统一「发邮件」按钮（当当前筛选范围 `visibleFiles.length > 0` 且非「当前任务 + 活跃运行态」时显示），随当前作用域（当前任务 / 汇总 / 全部）发送对应产物集合，并保留看板卡片 `TaskBoardCard.vue` 的「发邮件」快捷入口。
+2. **弹窗多选并默认勾选报告 PDF 与名单 Excel（对齐手机端 `SendMailDrawer.vue`）**：
+   - 在 `web/src/utils/fileHelper.js` 抽离纯函数 `DEFAULT_MAIL_FILE_EXTS`、`getMailFileKey`、`isDefaultMailFile`、`selectDefaultMailFiles`、`buildMailAttachmentPayload`；
+   - 打开 `TaskMailDialog.vue` 时升级为受控 `el-checkbox` 多选表格（含表头全选、半选态、整行点击切换与 `已选 N 个` 计数），默认精准勾选 `.pdf` / `.xlsx` / `.xls`（忽略大小写，按 `target` 去重），排除 `.md` 等分析过程文件，无 PDF/Excel 时安全返回 `[]`；
+   - 提交时组装 `{ conversationId, sessionId, fileName, fileNames, files, receiverOperList }` 复用后端现有 `MailController` 多附件接口，0 后端改动。
+
+#### 涉及文件
+- 修改：`web/src/utils/fileHelper.js`、`web/src/composables/sessions/useTaskMailDialog.js`、`web/src/components/sessions/TaskMailDialog.vue`、`web/src/components/sessions/TaskProgressPanel.vue`
+- 新增测试：`web/tests/taskMailSelection.test.js`
+- 文档：`docs/release-1218/README.md`
+
+#### 内网待执行 SQL
+无。
+
+---
+
 ## 三、SQL 执行顺序与内网缺失 `.py` 资产说明
 
 - **数据库表结构与发版严格执行顺序**：
@@ -528,7 +550,7 @@ platform:
 - **Java 17 平台 `mvn verify -DrunOpenSandboxLive=true`** 构建成功，210 项通过，0 失败，0 错误，0 跳过，含真实 Docker OpenSandbox 隔离与非 ASCII 中文标签实测；Item 12 全部 41 个新增及修改生产 Java 类 Checkstyle 0 违规。
 - **Java 17 独立 MCP `mvn -f risk-news-mcp/pom.xml verify`**：`BUILD SUCCESS`（**2 项测试：2 通过，0 失败，0 错误，0 跳过**）
 - **前端 `web/` 回归**：
-  - `pnpm test` 共 18 项通过，0 失败，0 跳过（`asyncJobUtils.test.js` 和 `waitingAsyncJobComposables.test.js`）。
+  - `pnpm test` 共 24 项通过，0 失败，0 跳过（`asyncJobUtils.test.js`、`taskMailSelection.test.js` 和 `waitingAsyncJobComposables.test.js`）。
   - `pnpm build`：`vite build --mode production` 构建成功（0 构建错误）
 - **专项测试覆盖**：
   - `Stage4V2SeedWorkflowValidationTest`：3/3 通过（v2 YAML 合法性、5 个新版本校验和与资产复制、受控工具仅对 v2 挂载不对 v1/普通聊天挂载、v2 阶段四两节约束与 SKILL 资产零误报）

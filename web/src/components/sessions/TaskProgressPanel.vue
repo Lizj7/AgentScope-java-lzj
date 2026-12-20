@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import MarkdownContent from '@/components/common/MarkdownContent.vue'
 import { ArrowDown, ArrowUp, FullScreen, Loading, ScaleToOriginal } from '@element-plus/icons-vue'
 import TaskMailDialog from './TaskMailDialog.vue'
@@ -84,22 +84,44 @@ const {
   openInNewTab
 } = useWorkspaceFilePreview(props)
 
-// 3. 发送 PDF 报告邮件弹窗（支持看板卡片与底部产物区共用）
+// 3. 发送报告邮件弹窗（支持看板卡片与底部产物区顶栏统一入口共用）
 const mailDialogRef = ref(null)
-const mailContext = ref(null)
+const mailContext = ref({ source: 'workspace', task: null, files: null })
 
-const activeMailTask = computed(() => mailContext.value?.task || props.task)
-const activeMailFiles = computed(() => mailContext.value?.files || visibleFiles.value)
+const canSendWorkspaceMail = computed(() => {
+  if (!visibleFiles.value.length) {
+    return false
+  }
+  if (fileScope.value === 'current' && isActiveTaskStatus(props.task?.status)) {
+    return false
+  }
+  return true
+})
 
-function handleBoardSendMail({ task, files }) {
-  mailContext.value = { task, files }
-  mailDialogRef.value?.openMailDialog()
+const activeMailTask = computed(() =>
+  mailContext.value.source === 'board' && mailContext.value.task
+    ? mailContext.value.task
+    : props.task
+)
+const activeMailFiles = computed(() =>
+  mailContext.value.source === 'board' && Array.isArray(mailContext.value.files)
+    ? mailContext.value.files
+    : visibleFiles.value
+)
+
+async function handleBoardSendMail({ task, files }) {
+  mailContext.value = { source: 'board', task, files }
+  await nextTick()
+  mailDialogRef.value?.openMailDialog(files)
 }
 
-function openFileMailDialog(file) {
-  const ownerTask = props.allTasks.find((item) => item.id === file?.sessionId) || props.task
-  mailContext.value = { task: ownerTask, files: [file] }
-  mailDialogRef.value?.openMailDialog()
+async function openWorkspaceMailDialog() {
+  if (!canSendWorkspaceMail.value) {
+    return
+  }
+  mailContext.value = { source: 'workspace', task: null, files: null }
+  await nextTick()
+  mailDialogRef.value?.openMailDialog(visibleFiles.value)
 }
 
 function isCurrentTaskArtifact(file) {
@@ -540,13 +562,24 @@ const { elapsedDisplay } = useTaskElapsedTimer({
               </button>
             </div>
           </div>
-          <button
-            type="button"
-            class="wb-link-btn"
-            @click="workspaceExpanded = !workspaceExpanded"
-          >
-            {{ workspaceExpanded ? '收起' : '展开' }}
-          </button>
+          <div class="wb-dock-actions">
+            <button
+              v-if="canSendWorkspaceMail"
+              type="button"
+              class="wb-row-btn is-primary wb-dock-mail-btn"
+              title="发送当前展示范围内的工作区产物邮件"
+              @click="openWorkspaceMailDialog"
+            >
+              发邮件
+            </button>
+            <button
+              type="button"
+              class="wb-link-btn"
+              @click="workspaceExpanded = !workspaceExpanded"
+            >
+              {{ workspaceExpanded ? '收起' : '展开' }}
+            </button>
+          </div>
         </div>
 
         <div v-show="workspaceExpanded" class="wb-dock-body">
@@ -578,9 +611,6 @@ const { elapsedDisplay } = useTaskElapsedTimer({
                 </button>
                 <button type="button" class="wb-row-btn" @click="handleDownloadFile(file)">
                   下载
-                </button>
-                <button type="button" class="wb-row-btn" @click="openFileMailDialog(file)">
-                  发邮件
                 </button>
               </div>
             </div>
@@ -1163,6 +1193,17 @@ const { elapsedDisplay } = useTaskElapsedTimer({
   justify-content: space-between;
   gap: 8px;
   flex-shrink: 0;
+}
+
+.wb-dock-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.wb-dock-mail-btn {
+  line-height: 1.3;
 }
 
 .wb-dock-title-group {

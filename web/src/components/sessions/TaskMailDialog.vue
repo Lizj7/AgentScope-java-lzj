@@ -1,26 +1,29 @@
 <script setup>
 import { ref } from 'vue'
 import { useTaskMailDialog } from '@/composables/sessions/useTaskMailDialog'
-import { formatFileSize, fileBadge } from '@/utils/fileHelper'
+import { formatFileSize, fileBadge, getMailFileKey } from '@/utils/fileHelper'
 
 const props = defineProps({
   /** 任务信息（含 id、sessionId 等） */
   task: { type: Object, required: true },
   /** 会话 ID */
   id: { type: String },
-  /** 工作区可见文件列表（用于邮件附件选择表格） */
+  /** 工作区可见文件列表（用于邮件附件多选表格） */
   visibleFiles: { type: Array, default: () => [] },
 })
 
 const {
   mailDialogVisible,
   mailLoading,
-  mailTableRef,
-  selectedMailFile,
+  selectedMailFiles,
+  isAllMailFilesSelected,
+  isMailFilesIndeterminate,
+  isMailFileSelected,
+  toggleMailFile,
+  toggleAllMailFiles,
   mailOperOption,
   selectedOperList,
   openMailDialog,
-  onMailFileCurrentChange,
   mailRemoteMethod,
   handleMailConfirm,
 } = useTaskMailDialog(props)
@@ -31,12 +34,12 @@ const mailFormRules = {
   selectedOperList: [
     { required: true, message: '请输入收件人', trigger: 'change' },
   ],
-  selectedMailFile: [
+  selectedMailFiles: [
     {
       required: true,
       validator: (rule, value, callback) => {
-        if (!value || !value.fileName) {
-          callback(new Error('请选择一个文件'))
+        if (!Array.isArray(value) || value.length === 0) {
+          callback(new Error('请至少选择一个文件'))
         } else {
           callback()
         }
@@ -46,12 +49,25 @@ const mailFormRules = {
   ],
 }
 
-/** 文件选中时同步状态并清除"请选择一个文件"校验提示 */
-function onMailFileChange(row) {
-  onMailFileCurrentChange(row)
-  if (row && mailFormRef.value) {
-    mailFormRef.value.clearValidate('selectedMailFile')
+/** 切换文件勾选后同步清除"请至少选择一个文件"校验提示 */
+function syncMailFileValidation() {
+  if (selectedMailFiles.value.length > 0 && mailFormRef.value) {
+    mailFormRef.value.clearValidate('selectedMailFiles')
   }
+}
+
+function onToggleFile(row) {
+  toggleMailFile(row)
+  syncMailFileValidation()
+}
+
+function onToggleAllFiles(checked) {
+  toggleAllMailFiles(checked)
+  syncMailFileValidation()
+}
+
+function mailRowClassName({ row }) {
+  return isMailFileSelected(row) ? 'is-selected-mail-row' : ''
 }
 
 /** 发送前先校验表单，通过后再调用发送逻辑 */
@@ -80,7 +96,12 @@ defineExpose({ openMailDialog })
     destroy-on-close
     :close-on-click-modal="false"
   >
-    <el-form ref="mailFormRef" :model="{ selectedOperList, selectedMailFile }" :rules="mailFormRules" label-position="top">
+    <el-form
+      ref="mailFormRef"
+      :model="{ selectedOperList, selectedMailFiles }"
+      :rules="mailFormRules"
+      label-position="top"
+    >
       <!-- 收件人操作员多选（远程搜索，必填） -->
       <el-form-item label="收件人" prop="selectedOperList">
         <el-select
@@ -106,26 +127,41 @@ defineExpose({ openMailDialog })
         </el-select>
       </el-form-item>
 
-      <!-- 工作区产物文件列表（单选，必填） -->
-      <el-form-item label="选择文件" prop="selectedMailFile">
+      <!-- 工作区产物文件列表（多选，默认勾选 PDF 与 Excel，必填） -->
+      <el-form-item prop="selectedMailFiles">
+        <template #label>
+          <div class="mail-file-label-row">
+            <span>选择文件</span>
+            <span class="mail-file-count">已选 {{ selectedMailFiles.length }} 个</span>
+          </div>
+        </template>
         <el-table
-          ref="mailTableRef"
           :data="visibleFiles"
+          :row-key="getMailFileKey"
+          :row-class-name="mailRowClassName"
           class="mail-file-table"
           style="width: 100%"
           max-height="300"
-          highlight-current-row
-          @current-change="onMailFileChange"
+          empty-text="暂无可发送的工作区产物文件"
+          @row-click="onToggleFile"
         >
-          <el-table-column label="" width="42" align="center">
+          <el-table-column width="44" align="center">
+            <template #header>
+              <el-checkbox
+                :model-value="isAllMailFilesSelected"
+                :indeterminate="isMailFilesIndeterminate"
+                :disabled="!visibleFiles.length"
+                aria-label="全选文件"
+                @change="onToggleAllFiles"
+              />
+            </template>
             <template #default="{ row }">
-              <el-radio
-                :model-value="selectedMailFile?.target"
-                :value="row.target"
-                class="mail-file-radio"
-              >
-                <template #default><span /></template>
-              </el-radio>
+              <el-checkbox
+                :model-value="isMailFileSelected(row)"
+                :aria-label="`选择 ${row.fileName}`"
+                @click.stop
+                @change="onToggleFile(row)"
+              />
             </template>
           </el-table-column>
           <el-table-column prop="fileName" label="文件名" show-overflow-tooltip />
@@ -159,10 +195,24 @@ defineExpose({ openMailDialog })
 <style scoped lang="scss">
 /* 表单项标签 */
 :deep(.el-form-item__label) {
+  width: 100%;
   font-weight: 700;
   font-size: 13.5px;
   color: #1e2e42;
   padding-bottom: 4px;
+}
+
+.mail-file-label-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+
+.mail-file-count {
+  font-size: 12px;
+  font-weight: 400;
+  color: #7c8da6;
 }
 
 /* 收件人下拉框 */
@@ -192,19 +242,16 @@ defineExpose({ openMailDialog })
     .el-table__cell {
       border-right: none;
       border-bottom: 1px solid #f0f3f8;
+      cursor: pointer;
+    }
+    tr.is-selected-mail-row > td.el-table__cell {
+      background: #f0f7ff;
     }
   }
   :deep(.el-table__body) {
     tr:last-child .el-table__cell {
       border-bottom: none;
     }
-  }
-}
-
-/* 邮件表格单选 radio：隐藏 label 文字，仅显示圆圈 */
-.mail-file-radio {
-  :deep(.el-radio__label) {
-    display: none;
   }
 }
 
