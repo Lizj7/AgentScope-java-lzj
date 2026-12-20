@@ -2,15 +2,23 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { latestStageResults, stageLabel } from '@/utils/display'
 import {
   extractActiveRunningTool,
+  extractAsyncServiceEvents,
   extractCotTextBlocks,
   isNearBottom,
   normalizeStageStatus
 } from './sessionTaskUtils'
+import {
+  ACTIVE_TASK_STATUSES,
+  WAITING_ASYNC_JOB_STATUS,
+  getTaskStatusLabel,
+  parseAsyncJobProgress
+} from './asyncJobUtils'
 
 const TASK_STATUS_LABELS = {
   queued: '排队中',
   succeeded: '已完成',
   running: '分析中',
+  waiting_async_job: '后台处理中',
   waiting_human: '待确认',
   failed: '执行失败',
   pending: '等待执行',
@@ -38,8 +46,33 @@ export function useTaskStagesAndCot(props) {
   const currentQueuePos = computed(
     () => props.taskMetaMap?.[props.task?.id]?.queuePosition || 0
   )
+  const effectiveAsyncJob = computed(() => {
+    if (props.task?.status !== WAITING_ASYNC_JOB_STATUS) {
+      return null
+    }
+    return (
+      props.activeAsyncJob ||
+      props.taskMetaMap?.[props.task?.id]?.activeAsyncJob ||
+      props.task?.active_async_job ||
+      null
+    )
+  })
+  const asyncJobProgress = computed(() =>
+    parseAsyncJobProgress(effectiveAsyncJob.value)
+  )
+  const asyncServiceEvents = computed(() =>
+    extractAsyncServiceEvents(props.task, props.toolNameMap, 10)
+  )
+  const statusText = computed(() =>
+    getTaskStatusLabel(
+      props.task,
+      TASK_STATUS_LABELS,
+      currentQueuePos.value,
+      effectiveAsyncJob.value
+    )
+  )
   const canCancelActive = computed(() =>
-    ['queued', 'running', 'waiting_human'].includes(props.task?.status)
+    ACTIVE_TASK_STATUSES.includes(props.task?.status)
   )
 
   const stages = computed(() => {
@@ -118,7 +151,7 @@ export function useTaskStagesAndCot(props) {
   const stagesScrollSignature = computed(() => {
     const list = stages.value
     const last = list[list.length - 1]
-    return `${list.length}:${props.task?.currentStage || ''}:${last?.status || ''}:${last?.summary?.length || 0}`
+    return `${list.length}:${props.task?.currentStage || ''}:${last?.status || ''}:${last?.summary?.length || 0}:${asyncServiceEvents.value.length}:${asyncJobProgress.value?.countText || ''}`
   })
 
   const cotScrollSignature = computed(() => {
@@ -156,6 +189,10 @@ export function useTaskStagesAndCot(props) {
 
   return {
     labels: TASK_STATUS_LABELS,
+    statusText,
+    effectiveAsyncJob,
+    asyncJobProgress,
+    asyncServiceEvents,
     stagesExpanded,
     cotExpanded,
     stagesScrollRef,

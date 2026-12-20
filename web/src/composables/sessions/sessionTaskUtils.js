@@ -1,3 +1,5 @@
+import { formatAsyncServiceEvent } from './asyncJobUtils'
+
 /**
  * 子任务阶段状态归一化与 CoT / 工具事件提取工具（纯函数，无响应式副作用）：
  * - 供右侧任务工作台与主对话流任务卡片共享，确保两端展示口径一致
@@ -101,6 +103,17 @@ export function extractRecentToolActions(task, toolNameMap = {}, limit = 6) {
     }
   }
   return limit > 0 ? ordered.slice(-limit) : ordered
+}
+
+export function extractAsyncServiceEvents(task, toolNameMap = {}, limit = 6) {
+  const result = []
+  for (const event of task?.events ?? []) {
+    const entry = formatAsyncServiceEvent(event, toolNameMap)
+    if (entry) {
+      result.push(entry)
+    }
+  }
+  return limit > 0 ? result.slice(-limit) : result
 }
 
 export function formatShortTime(tsStr) {

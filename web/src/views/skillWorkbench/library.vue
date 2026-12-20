@@ -301,6 +301,7 @@ onMounted(() => {
   background: #f7e4df;
 }
 .status-badge.running,
+.status-badge.waiting_async_job,
 .status-badge.pending,
 .status-badge.waiting_human {
   color: #8d6424;

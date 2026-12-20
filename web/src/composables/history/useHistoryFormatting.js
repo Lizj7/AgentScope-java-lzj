@@ -19,7 +19,12 @@ export function useHistoryFormatting({ route, conversations }) {
   )
 
   function statusDotClass(item) {
-    if ((item.runningTaskCount || 0) > 0 || (item.queuedTaskCount || 0) > 0) {
+    const waitingAsyncJob = item.waiting_async_job_count || 0
+    if (
+      (item.runningTaskCount || 0) > 0 ||
+      waitingAsyncJob > 0 ||
+      (item.queuedTaskCount || 0) > 0
+    ) {
       return 'is-running'
     }
     if ((item.waitingHumanCount || 0) > 0) {
@@ -32,12 +37,17 @@ export function useHistoryFormatting({ route, conversations }) {
   }
 
   function statusDotTitle(item) {
-    const running = item.runningTaskCount || 0
+    const waitingAsyncJob = item.waiting_async_job_count || 0
+    const running = (item.runningTaskCount || 0) + waitingAsyncJob
     const queued = item.queuedTaskCount || 0
     if (running > 0 || queued > 0) {
       const parts = []
       if (running > 0) {
-        parts.push(`运行中 ${running}`)
+        parts.push(
+          waitingAsyncJob > 0
+            ? `运行中 ${running}（含后台处理 ${waitingAsyncJob}）`
+            : `运行中 ${running}`
+        )
       }
       if (queued > 0) {
         parts.push(`排队 ${queued}`)

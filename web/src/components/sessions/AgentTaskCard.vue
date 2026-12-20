@@ -10,6 +10,7 @@ import { useAgentTaskCard } from '@/composables/sessions/useAgentTaskCard'
 const STAGE_STATUS_LABELS = {
   succeeded: '已完成',
   running: '分析中',
+  waiting_async_job: '后台处理中',
   waiting_human: '待确认',
   failed: '失败',
   stopped: '已暂停',
@@ -22,6 +23,7 @@ const props = defineProps({
   workbenchCollapsed: { type: Boolean, default: false },
   queuePosition: { type: Number, default: 0 },
   agentName: { type: String, default: '' },
+  activeAsyncJob: { type: Object, default: null },
   toolNameMap: { type: Object, default: () => ({}) },
   stageNameMap: { type: Object, default: () => ({}) }
 })
@@ -34,7 +36,10 @@ const {
   error,
   reviewError,
   statusText,
+  asyncJobProgress,
+  asyncServiceEvents,
   canCancel,
+  showHumanReview,
   stageSteps,
   elapsedDisplay,
   activeRunningTool,
@@ -56,7 +61,7 @@ const inspectBtnLabel = computed(() => {
   if (isShownInWorkbench.value) {
     return '已在右侧展示'
   }
-  if (['running', 'queued', 'waiting_human'].includes(props.task?.status)) {
+  if (['running', 'queued', 'waiting_async_job', 'waiting_human'].includes(props.task?.status)) {
     return '查看进度 →'
   }
   return '查看成果 →'
@@ -70,13 +75,17 @@ const inspectBtnLabel = computed(() => {
       <button
         type="button"
         class="trace-toggle-bar"
-        :class="{ 'is-running': task.status === 'running' }"
+        :class="{ 'is-running': ['running', 'waiting_async_job'].includes(task.status) }"
         :aria-expanded="traceExpanded"
         :title="traceSummaryText"
         @click="toggleTrace"
       >
         <span class="trace-toggle-left">
-          <el-icon v-if="task.status === 'running'" class="is-loading" :size="12">
+          <el-icon
+            v-if="['running', 'waiting_async_job'].includes(task.status)"
+            class="is-loading"
+            :size="12"
+          >
             <Loading />
           </el-icon>
           <span
@@ -122,6 +131,19 @@ const inspectBtnLabel = computed(() => {
             }}
           </span>
         </div>
+        <div
+          v-else-if="!stageSteps.length && task.status === 'waiting_async_job'"
+          class="trace-empty-hint"
+        >
+          <el-icon class="is-loading" :size="12"><Loading /></el-icon>
+          <span>
+            {{
+              asyncJobProgress?.stageText
+                ? asyncJobProgress.stageText
+                : `${statusText}，正在等待后台服务返回…`
+            }}
+          </span>
+        </div>
 
         <div
           v-for="stage in stageSteps"
@@ -139,7 +161,7 @@ const inspectBtnLabel = computed(() => {
                 ✓
               </span>
               <el-icon
-                v-else-if="stage.status === 'running'"
+                v-else-if="['running', 'waiting_async_job'].includes(stage.status)"
                 class="is-loading trace-stage-spin"
                 :size="11"
               >
@@ -169,9 +191,33 @@ const inspectBtnLabel = computed(() => {
                 : '正在执行本阶段分析…'
             }}
           </p>
+          <p v-else-if="stage.status === 'waiting_async_job'" class="trace-stage-pending">
+            {{
+              asyncJobProgress?.stageText
+                ? asyncJobProgress.stageText
+                : '正在等待后台服务完成…'
+            }}
+          </p>
           <p v-else-if="stage.status === 'waiting_human'" class="trace-stage-pending">
             等待人工确认排查范围后继续执行
           </p>
+        </div>
+
+        <div
+          v-if="asyncServiceEvents.length"
+          class="trace-async-events"
+          aria-label="后台服务事件"
+        >
+          <div
+            v-for="item in asyncServiceEvents"
+            :key="item.id"
+            class="trace-async-event-row"
+            :class="{ 'is-error': item.isError, 'is-completed': item.isCompleted }"
+          >
+            <span class="trace-async-event-title">{{ item.title }}</span>
+            <span v-if="item.detail" class="trace-async-event-detail">{{ item.detail }}</span>
+            <time v-if="item.time" class="trace-stage-time">{{ item.time }}</time>
+          </div>
         </div>
 
         <div
@@ -203,11 +249,26 @@ const inspectBtnLabel = computed(() => {
       aria-label="智能体分析任务"
       @click="emit('select')"
     >
-      <div v-if="task.status === 'running'" class="card-running-progress" aria-hidden="true" />
+      <div
+        v-if="task.status === 'running' || task.status === 'waiting_async_job'"
+        class="card-running-progress"
+        :class="{ 'is-determinate': task.status === 'waiting_async_job' && asyncJobProgress?.hasCount }"
+        aria-hidden="true"
+      >
+        <div
+          v-if="task.status === 'waiting_async_job' && asyncJobProgress?.hasCount"
+          class="card-running-progress-fill"
+          :style="{ width: `${asyncJobProgress.percent}%` }"
+        />
+      </div>
       <div class="compact-top-row">
         <div class="compact-meta">
           <span class="task-state-pill" :class="`is-${task.status}`">
-            <el-icon v-if="task.status === 'running'" class="is-loading" :size="12">
+            <el-icon
+              v-if="['running', 'waiting_async_job'].includes(task.status)"
+              class="is-loading"
+              :size="12"
+            >
               <Loading />
             </el-icon>
             {{ statusText }}
@@ -257,6 +318,27 @@ const inspectBtnLabel = computed(() => {
       </div>
 
       <div
+        v-if="task.status === 'waiting_async_job'"
+        class="compact-async-progress"
+        aria-label="后台服务实时进度"
+      >
+        <div class="compact-async-progress-meta">
+          <span class="compact-async-stage">
+            {{ asyncJobProgress?.stageText || '正在等待后台服务返回进度…' }}
+          </span>
+          <span v-if="asyncJobProgress?.hasCount" class="compact-async-count">
+            {{ asyncJobProgress.countText }}
+          </span>
+        </div>
+        <div v-if="asyncJobProgress?.hasCount" class="compact-async-bar" role="progressbar" :aria-valuenow="asyncJobProgress.percent" aria-valuemin="0" aria-valuemax="100">
+          <span
+            class="compact-async-bar-fill"
+            :style="{ width: `${asyncJobProgress.percent}%` }"
+          />
+        </div>
+      </div>
+
+      <div
         v-if="['queued', 'cancelled', 'succeeded'].includes(task.status)"
         class="compact-sub-row"
       >
@@ -288,7 +370,7 @@ const inspectBtnLabel = computed(() => {
         </button>
       </div>
 
-      <section v-if="task.pendingInteraction" class="chat-review-stage" @click.stop>
+      <section v-if="showHumanReview" class="chat-review-stage" @click.stop>
         <header>
           {{ stageLabel(task.currentStage) }}
           <span class="task-state-pill is-waiting_human">待人工确认</span>
@@ -468,6 +550,7 @@ const inspectBtnLabel = computed(() => {
   flex-shrink: 0;
   background: #9aa8bd;
 
+  &.dot-waiting_async_job { background: #2678f3; }
   &.dot-waiting_human { background: #ef6c00; }
   &.dot-failed { background: #df3232; }
 }
@@ -487,7 +570,8 @@ const inspectBtnLabel = computed(() => {
   flex-shrink: 0;
 
   &.is-succeeded { color: #1b8c4e; }
-  &.is-running { color: #1d6fe2; }
+  &.is-running,
+  &.is-waiting_async_job { color: #1d6fe2; }
   &.is-waiting_human { color: #cf5614; }
   &.is-failed { color: #cf2a2a; }
 }
@@ -599,7 +683,8 @@ const inspectBtnLabel = computed(() => {
   cursor: pointer;
   transition: border-color 0.18s, box-shadow 0.18s, background-color 0.18s;
 
-  &.status-running {
+  &.status-running,
+  &.status-waiting_async_job {
     border-color: #b7d2fc;
     background: linear-gradient(180deg, #f6faff 0%, #ffffff 42%);
     box-shadow: 0 2px 10px rgba(43, 107, 230, 0.08);
@@ -626,7 +711,7 @@ const inspectBtnLabel = computed(() => {
   background: #e6f0ff;
   overflow: hidden;
 
-  &::after {
+  &:not(.is-determinate)::after {
     content: '';
     position: absolute;
     top: 0;
@@ -637,6 +722,13 @@ const inspectBtnLabel = computed(() => {
     background: linear-gradient(90deg, rgba(43, 123, 243, 0.15), #2b7bf3, #52a4ff, rgba(43, 123, 243, 0.15));
     animation: cardProgressSlide 1.8s ease-in-out infinite;
   }
+}
+
+.card-running-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #2b7bf3, #52a4ff);
+  transition: width 0.25s ease;
 }
 
 @keyframes cardProgressSlide {
@@ -697,7 +789,8 @@ const inspectBtnLabel = computed(() => {
   border-radius: 999px;
   white-space: nowrap;
 
-  &.is-running {
+  &.is-running,
+  &.is-waiting_async_job {
     background: #e8f3ff;
     color: #1d6fe2;
   }
@@ -799,7 +892,8 @@ const inspectBtnLabel = computed(() => {
     color: #1a864a;
   }
 
-  &.step-running {
+  &.step-running,
+  &.step-waiting_async_job {
     background: #e9f3ff;
     border-color: #b7d4ff;
     color: #1964d6;
@@ -832,7 +926,8 @@ const inspectBtnLabel = computed(() => {
   flex-shrink: 0;
   background: #9aa8bd;
 
-  &.dot-running {
+  &.dot-running,
+  &.dot-waiting_async_job {
     background: #2678f3;
     box-shadow: 0 0 0 2.5px rgba(38, 120, 243, 0.22);
     animation: cardStepPulse 1.4s ease-in-out infinite;
@@ -857,6 +952,95 @@ const inspectBtnLabel = computed(() => {
 }
 
 .compact-step-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compact-async-progress {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: #f5f9ff;
+  border: 1px solid #dbe8fb;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.compact-async-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: #385880;
+  line-height: 1.4;
+}
+
+.compact-async-stage {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compact-async-count {
+  flex-shrink: 0;
+  font-weight: 600;
+  color: #1d6fe2;
+  font-variant-numeric: tabular-nums;
+}
+
+.compact-async-bar {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: #e1ecfc;
+  overflow: hidden;
+}
+
+.compact-async-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #2b7bf3, #52a4ff);
+  transition: width 0.25s ease;
+}
+
+.trace-async-events {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed #e6eef8;
+}
+
+.trace-async-event-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #51647e;
+  line-height: 1.45;
+
+  &.is-error {
+    color: #cf2a2a;
+  }
+
+  &.is-completed {
+    color: #1a8a4b;
+  }
+}
+
+.trace-async-event-title {
+  flex-shrink: 0;
+  font-weight: 600;
+}
+
+.trace-async-event-detail {
+  min-width: 0;
+  flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

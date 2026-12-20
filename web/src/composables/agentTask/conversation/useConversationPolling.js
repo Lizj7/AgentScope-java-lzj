@@ -1,6 +1,7 @@
 import { computed, onScopeDispose, watch } from 'vue'
 import { agentConversationById, listConversationWorkspaceFiles } from '@/apis/agent'
 import { extractMessageTasks } from './useMessageDisplay'
+import { POLLING_TASK_STATUSES } from '../../sessions/asyncJobUtils'
 
 /**
  * PC 端会话与后台子任务轮询调度（单一职责）：
@@ -25,8 +26,11 @@ export function useConversationPolling({
     if (value?.status === 'running') {
       return true
     }
+    if ((value?.waiting_async_job_count || 0) > 0) {
+      return true
+    }
     return (value?.messages ?? []).some((msg) =>
-      extractMessageTasks(msg).some((t) => ['running', 'queued'].includes(t?.status))
+      extractMessageTasks(msg).some((t) => POLLING_TASK_STATUSES.includes(t?.status))
     )
   }
 

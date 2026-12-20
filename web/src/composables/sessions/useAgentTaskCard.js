@@ -4,15 +4,23 @@ import { latestStageResults, stageLabel } from '@/utils/display'
 import { useTaskElapsedTimer } from './useTaskElapsedTimer'
 import {
   extractActiveRunningTool,
+  extractAsyncServiceEvents,
   extractRecentToolActions,
   formatShortTime,
   isNearBottom,
   normalizeStageStatus
 } from './sessionTaskUtils'
+import {
+  ACTIVE_TASK_STATUSES,
+  WAITING_ASYNC_JOB_STATUS,
+  getTaskStatusLabel,
+  parseAsyncJobProgress
+} from './asyncJobUtils'
 
 const STATUS_LABEL_MAP = {
   queued: '排队中',
   running: '分析中',
+  waiting_async_job: '后台处理中',
   waiting_human: '待确认',
   succeeded: '已完成',
   failed: '执行失败',
@@ -42,16 +50,38 @@ export function useAgentTaskCard(props, emit) {
     taskGetter: () => props.task
   })
 
-  const statusText = computed(() => {
-    const st = props.task?.status || 'running'
-    if (st === 'queued' && props.queuePosition > 0) {
-      return `排队第 ${props.queuePosition} 位`
+  const effectiveAsyncJob = computed(() => {
+    if (props.task?.status !== WAITING_ASYNC_JOB_STATUS) {
+      return null
     }
-    return STATUS_LABEL_MAP[st] || st
+    return props.activeAsyncJob || props.task?.active_async_job || null
   })
 
+  const asyncJobProgress = computed(() =>
+    parseAsyncJobProgress(effectiveAsyncJob.value)
+  )
+
+  const asyncServiceEvents = computed(() =>
+    extractAsyncServiceEvents(props.task, props.toolNameMap, 6)
+  )
+
+  const statusText = computed(() =>
+    getTaskStatusLabel(
+      props.task,
+      STATUS_LABEL_MAP,
+      props.queuePosition,
+      effectiveAsyncJob.value
+    )
+  )
+
   const canCancel = computed(() =>
-    ['queued', 'running', 'waiting_human'].includes(props.task?.status)
+    ACTIVE_TASK_STATUSES.includes(props.task?.status)
+  )
+
+  const showHumanReview = computed(
+    () =>
+      props.task?.status === 'waiting_human' &&
+      Boolean(props.task?.pendingInteraction)
   )
 
   const stages = computed(() => latestStageResults(props.task?.stageResults ?? []))
@@ -113,8 +143,10 @@ export function useAgentTaskCard(props, emit) {
     () =>
       !['queued', 'cancelled'].includes(props.task?.status) &&
       (props.task?.status === 'running' ||
+        props.task?.status === WAITING_ASYNC_JOB_STATUS ||
         stageSteps.value.length > 0 ||
-        recentToolActions.value.length > 0)
+        recentToolActions.value.length > 0 ||
+        asyncServiceEvents.value.length > 0)
   )
 
   const traceSummaryText = computed(() => {
@@ -130,6 +162,18 @@ export function useAgentTaskCard(props, emit) {
         return `正在调用 ${activeRunningTool.value}…`
       }
       return '子智能体正在初始化分析…'
+    }
+    if (status === WAITING_ASYNC_JOB_STATUS) {
+      const parts = [statusText.value]
+      if (asyncJobProgress.value?.stageText) {
+        parts.push(asyncJobProgress.value.stageText)
+      }
+      if (asyncJobProgress.value?.countText) {
+        parts.push(`进度 ${asyncJobProgress.value.countText}`)
+      }
+      return parts.length > 1
+        ? parts.join(' · ')
+        : `${statusText.value}，等待后台服务返回…`
     }
     if (status === 'succeeded') {
       const count = stageSteps.value.length || stages.value.length
@@ -164,13 +208,13 @@ export function useAgentTaskCard(props, emit) {
   const traceScrollSignature = computed(() => {
     const list = stageSteps.value
     const last = list[list.length - 1]
-    return `${list.length}:${last?.status || ''}:${last?.summary?.length || 0}:${recentToolActions.value.length}:${activeRunningTool.value}`
+    return `${list.length}:${last?.status || ''}:${last?.summary?.length || 0}:${recentToolActions.value.length}:${activeRunningTool.value}:${asyncServiceEvents.value.length}:${asyncJobProgress.value?.countText || ''}`
   })
 
   watch(traceScrollSignature, async () => {
     if (
       traceExpanded.value &&
-      props.task?.status === 'running' &&
+      ['running', WAITING_ASYNC_JOB_STATUS].includes(props.task?.status) &&
       tracePinnedToBottom.value
     ) {
       await scrollTraceToBottom()
@@ -269,7 +313,11 @@ export function useAgentTaskCard(props, emit) {
     error,
     reviewError,
     statusText,
+    effectiveAsyncJob,
+    asyncJobProgress,
+    asyncServiceEvents,
     canCancel,
+    showHumanReview,
     stages,
     stageSteps,
     elapsedDisplay,

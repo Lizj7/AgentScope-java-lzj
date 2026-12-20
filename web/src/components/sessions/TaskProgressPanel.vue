@@ -6,12 +6,14 @@ import TaskMailDialog from './TaskMailDialog.vue'
 import { useTaskStagesAndCot } from '@/composables/sessions/useTaskStagesAndCot'
 import { useWorkspaceFilePreview } from '@/composables/sessions/useWorkspaceFilePreview'
 import { useTaskElapsedTimer } from '@/composables/sessions/useTaskElapsedTimer'
+import { isActiveTaskStatus } from '@/composables/sessions/asyncJobUtils'
 
 const props = defineProps({
   task: { type: Object, required: true },
   allTasks: { type: Array, default: () => [] },
   taskMetaMap: { type: Object, default: () => ({}) },
   workspaceFiles: { type: Array, default: () => [] },
+  activeAsyncJob: { type: Object, default: null },
   toolNameMap: { type: Object, default: () => ({}) },
   stageNameMap: { type: Object, default: () => ({}) },
   id: { type: String },
@@ -22,6 +24,9 @@ const emit = defineEmits(['toggle-collapse', 'select-task', 'cancel-task'])
 // 1. 执行阶段、CoT 思考块与实时工具提示
 const {
   labels,
+  statusText,
+  asyncJobProgress,
+  asyncServiceEvents,
   stagesExpanded,
   cotExpanded,
   stagesScrollRef,
@@ -75,13 +80,14 @@ const { elapsedDisplay } = useTaskElapsedTimer({
           <div class="workbench-title-left">
             <strong class="workbench-heading">任务工作台</strong>
             <span class="wb-status-pill" :class="`is-${task.status}`">
-              <el-icon v-if="task.status === 'running'" class="is-loading" :size="12">
+              <el-icon
+                v-if="['running', 'waiting_async_job'].includes(task.status)"
+                class="is-loading"
+                :size="12"
+              >
                 <Loading />
               </el-icon>
-              <template v-if="task.status === 'queued' && currentQueuePos > 0">
-                排队第 {{ currentQueuePos }} 位
-              </template>
-              <template v-else>{{ labels[task.status] || task.status }}</template>
+              <span>{{ statusText }}</span>
             </span>
             <span v-if="elapsedDisplay" class="wb-elapsed">耗时 {{ elapsedDisplay }}</span>
           </div>
@@ -149,6 +155,31 @@ const { elapsedDisplay } = useTaskElapsedTimer({
             <div v-else-if="task.status === 'cancelled'" class="wb-empty-state">
               该子任务已取消。
             </div>
+            <div v-else-if="task.status === 'waiting_async_job'" class="wb-async-progress">
+              <div class="wb-async-progress-head">
+                <span class="wb-async-title">
+                  <el-icon class="is-loading" :size="13"><Loading /></el-icon>
+                  <span>{{ asyncJobProgress?.stageText || `${statusText}，正在等待后台服务返回…` }}</span>
+                </span>
+                <span v-if="asyncJobProgress?.hasCount" class="wb-async-count">
+                  {{ asyncJobProgress.countText }}
+                </span>
+              </div>
+              <div
+                class="wb-async-bar"
+                :class="{ 'is-indeterminate': !asyncJobProgress?.hasCount }"
+                :role="asyncJobProgress?.hasCount ? 'progressbar' : undefined"
+                :aria-valuenow="asyncJobProgress?.hasCount ? asyncJobProgress.percent : undefined"
+                aria-valuemin="0"
+                aria-valuemax="100"
+              >
+                <span
+                  v-if="asyncJobProgress?.hasCount"
+                  class="wb-async-bar-fill"
+                  :style="{ width: `${asyncJobProgress.percent}%` }"
+                />
+              </div>
+            </div>
             <div v-else-if="!stages.length && task.status === 'running'" class="wb-empty-state">
               <el-icon class="is-loading" :size="15"><Loading /></el-icon>
               <span>正在初始化子智能体并准备首阶段分析...</span>
@@ -168,7 +199,11 @@ const { elapsedDisplay } = useTaskElapsedTimer({
                 <div class="wb-stage-right">
                   <time v-if="stage.time">{{ stage.time }}</time>
                   <span class="wb-stage-state" :class="`is-${stage.status}`">
-                    <el-icon v-if="stage.status === 'running'" class="is-loading" :size="11">
+                    <el-icon
+                      v-if="['running', 'waiting_async_job'].includes(stage.status)"
+                      class="is-loading"
+                      :size="11"
+                    >
                       <Loading />
                     </el-icon>
                     {{ labels[stage.status] || stage.status }}
@@ -185,13 +220,34 @@ const { elapsedDisplay } = useTaskElapsedTimer({
                   {{
                     stage.status === 'waiting_human'
                       ? '等待人工确认排查范围后继续执行'
-                      : stage.status === 'running'
-                        ? '正在执行本阶段分析...'
-                        : labels[stage.status] || stage.status
+                      : stage.status === 'waiting_async_job'
+                        ? asyncJobProgress?.stageText || '正在等待后台服务完成…'
+                        : stage.status === 'running'
+                          ? '正在执行本阶段分析...'
+                          : labels[stage.status] || stage.status
                   }}
                 </p>
               </div>
             </article>
+
+            <div
+              v-if="asyncServiceEvents.length"
+              class="wb-async-events"
+              aria-label="后台服务事件日志"
+            >
+              <div
+                v-for="item in asyncServiceEvents"
+                :key="item.id"
+                class="wb-async-event-item"
+                :class="{ 'is-error': item.isError, 'is-completed': item.isCompleted }"
+              >
+                <div class="wb-async-event-top">
+                  <strong>{{ item.title }}</strong>
+                  <time v-if="item.time">{{ item.time }}</time>
+                </div>
+                <p v-if="item.detail">{{ item.detail }}</p>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -271,7 +327,7 @@ const { elapsedDisplay } = useTaskElapsedTimer({
                 </button>
               </div>
               <button
-                v-if="!['running', 'queued', 'waiting_human'].includes(task.status)"
+                v-if="!isActiveTaskStatus(task.status)"
                 type="button"
                 class="wb-link-btn"
                 @click="mailDialogRef?.openMailDialog()"
@@ -287,7 +343,7 @@ const { elapsedDisplay } = useTaskElapsedTimer({
           <div v-show="workspaceExpanded">
             <div v-if="!visibleFiles.length" class="wb-empty-state">
               {{
-                ['running', 'queued', 'waiting_human'].includes(task.status)
+                isActiveTaskStatus(task.status)
                   ? '任务分析产物（如 PDF 报告、Markdown 文档等）生成后将出现在此，点击可弹框预览。'
                   : '当前任务工作区暂无产物文件。'
               }}
@@ -465,7 +521,8 @@ const { elapsedDisplay } = useTaskElapsedTimer({
   border-radius: 999px;
   white-space: nowrap;
 
-  &.is-running { background: #e8f3ff; color: #1d6fe2; }
+  &.is-running,
+  &.is-waiting_async_job { background: #e8f3ff; color: #1d6fe2; }
   &.is-queued { background: #fff7e6; color: #d46b08; }
   &.is-waiting_human { background: #fff1e6; color: #cf5614; }
   &.is-succeeded { background: #eaf8f0; color: #1a8a4b; }
@@ -540,7 +597,8 @@ const { elapsedDisplay } = useTaskElapsedTimer({
   flex-shrink: 0;
   background: #9aa8bd;
 
-  &.dot-running {
+  &.dot-running,
+  &.dot-waiting_async_job {
     background: #2678f3;
     box-shadow: 0 0 0 3px rgba(38, 120, 243, 0.2);
     animation: wbStagePulse 1.5s ease-in-out infinite;
@@ -846,7 +904,8 @@ const { elapsedDisplay } = useTaskElapsedTimer({
     border-left-color: #22a85f;
     background: #ffffff;
   }
-  &.stage-running {
+  &.stage-running,
+  &.stage-waiting_async_job {
     border-color: #cfe2ff;
     border-left-color: #2b7bf3;
     background: #f5f9ff;
@@ -898,9 +957,125 @@ const { elapsedDisplay } = useTaskElapsedTimer({
   &.is-succeeded,
   &.is-completed,
   &.is-success { color: #1b8c4e; }
-  &.is-running { color: #1d6fe2; }
+  &.is-running,
+  &.is-waiting_async_job { color: #1d6fe2; }
   &.is-waiting_human { color: #cf5614; }
   &.is-failed { color: #cf2a2a; }
+}
+
+.wb-async-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid #cfe2ff;
+  background: #f5f9ff;
+  flex-shrink: 0;
+}
+
+.wb-async-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  color: #264d80;
+}
+
+.wb-async-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.wb-async-count {
+  flex-shrink: 0;
+  font-weight: 600;
+  color: #1d6fe2;
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-async-bar {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: #e1ecfc;
+  overflow: hidden;
+
+  &.is-indeterminate::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: -38%;
+    width: 38%;
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, rgba(43, 123, 243, 0.15), #2b7bf3, #52a4ff, rgba(43, 123, 243, 0.15));
+    animation: wbAsyncSlide 1.8s ease-in-out infinite;
+  }
+}
+
+.wb-async-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #2b7bf3, #52a4ff);
+  transition: width 0.25s ease;
+}
+
+@keyframes wbAsyncSlide {
+  0% { left: -38%; }
+  100% { left: 100%; }
+}
+
+.wb-async-events {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px dashed #d7e3f3;
+  background: #fafcff;
+}
+
+.wb-async-event-item {
+  font-size: 12px;
+  color: #495d77;
+  line-height: 1.45;
+
+  p {
+    margin: 2px 0 0;
+    color: #5e728b;
+  }
+
+  &.is-error {
+    color: #cf2a2a;
+    p { color: #cf2a2a; }
+  }
+
+  &.is-completed {
+    color: #1a8a4b;
+  }
+}
+
+.wb-async-event-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+
+  time {
+    font-size: 11px;
+    color: #8a9bb3;
+    flex-shrink: 0;
+  }
 }
 
 .wb-stage-summary {

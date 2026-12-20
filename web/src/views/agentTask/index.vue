@@ -133,6 +133,7 @@
                         :workbench-collapsed="panelCollapsed"
                         :queue-position="taskMetaMap[subTask.id]?.queuePosition || 0"
                         :agent-name="taskMetaMap[subTask.id]?.agentName || agents.find(a => a.id === subTask.agentId)?.name || ''"
+                        :active-async-job="taskMetaMap[subTask.id]?.activeAsyncJob || subTask.active_async_job || null"
                         :tool-name-map="toolNameMap"
                         :stage-name-map="stageNameMap"
                         @refresh="refresh()"
@@ -349,6 +350,7 @@
             :task="activeTask"
             :all-tasks="tasks"
             :task-meta-map="taskMetaMap"
+            :active-async-job="taskMetaMap[activeTask?.id]?.activeAsyncJob || activeTask?.active_async_job || null"
             :workspace-files="workspaceFiles"
             :tool-name-map="toolNameMap"
             :stage-name-map="stageNameMap"
@@ -3084,7 +3086,8 @@ onActivated(() => {
   flex-shrink: 0;
   background: #9aa8bd;
 
-  &.dot-running { background: #2678f3; }
+  &.dot-running,
+  &.dot-waiting_async_job { background: #2678f3; }
   &.dot-queued { background: #e68a00; }
   &.dot-waiting_human { background: #ef6c00; }
   &.dot-succeeded { background: #1ea85a; }

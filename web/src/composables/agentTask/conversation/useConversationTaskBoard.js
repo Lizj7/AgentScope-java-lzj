@@ -6,6 +6,7 @@ import {
   listConversationWorkspaceFiles
 } from '@/apis/agent'
 import { extractMessageTasks } from './useMessageDisplay'
+import { WAITING_ASYNC_JOB_STATUS } from '../../sessions/asyncJobUtils'
 
 /**
  * 多子任务看板、右侧工作台切换与消息反向定位（单一职责）：
@@ -26,7 +27,8 @@ export function useConversationTaskBoard({ conversation, messageList, onAfterCan
       map[item.sessionId] = {
         queuePosition: item.queuePosition || 0,
         agentName: item.agentName || '',
-        artifacts: item.artifacts || []
+        artifacts: item.artifacts || [],
+        activeAsyncJob: item.active_async_job ?? item.detail?.active_async_job ?? null
       }
     }
     return map
@@ -34,16 +36,36 @@ export function useConversationTaskBoard({ conversation, messageList, onAfterCan
 
   const tasks = computed(() => {
     const seen = new Map()
+    const boardJobMap = new Map()
+    for (const item of taskBoard.value?.tasks ?? []) {
+      if (item?.sessionId) {
+        const job = item.active_async_job ?? item.detail?.active_async_job ?? null
+        if (job) {
+          boardJobMap.set(item.sessionId, job)
+        }
+      }
+    }
     for (const message of conversation.value?.messages ?? []) {
       for (const t of extractMessageTasks(message)) {
         if (t?.id) {
-          seen.set(t.id, t)
+          const boardJob = boardJobMap.get(t.id)
+          if (t.status === WAITING_ASYNC_JOB_STATUS && boardJob) {
+            seen.set(t.id, { ...t, active_async_job: boardJob })
+          } else {
+            seen.set(t.id, t)
+          }
         }
       }
     }
     for (const item of taskBoard.value?.tasks ?? []) {
       if (item?.sessionId && !seen.has(item.sessionId) && item.detail) {
-        seen.set(item.sessionId, item.detail)
+        const job = item.active_async_job ?? item.detail?.active_async_job ?? null
+        seen.set(
+          item.sessionId,
+          job && item.detail.status === WAITING_ASYNC_JOB_STATUS
+            ? { ...item.detail, active_async_job: job }
+            : item.detail
+        )
       }
     }
     return [...seen.values()]
@@ -54,12 +76,16 @@ export function useConversationTaskBoard({ conversation, messageList, onAfterCan
       running: 0,
       queued: 0,
       waitingHuman: 0,
+      waitingAsyncJob: 0,
       succeeded: 0,
       failed: 0
     }
     for (const t of tasks.value) {
       if (t.status === 'running') {
         counts.running++
+      } else if (t.status === WAITING_ASYNC_JOB_STATUS) {
+        counts.running++
+        counts.waitingAsyncJob++
       } else if (t.status === 'queued') {
         counts.queued++
       } else if (t.status === 'waiting_human') {
@@ -182,9 +208,13 @@ export function useConversationTaskBoard({ conversation, messageList, onAfterCan
     try {
       const updatedBoard = await cancelConversationTask(id, task.id)
       taskBoard.value = updatedBoard
-      ElMessage.success(
-        task.status === 'queued' ? '已取消排队任务' : '已停止运行中的子任务'
-      )
+      let cancelMessage = '已停止运行中的子任务'
+      if (task.status === 'queued') {
+        cancelMessage = '已取消排队任务'
+      } else if (task.status === WAITING_ASYNC_JOB_STATUS) {
+        cancelMessage = '已停止后台处理中的子任务'
+      }
+      ElMessage.success(cancelMessage)
       if (onAfterCancel) {
         await onAfterCancel()
       }

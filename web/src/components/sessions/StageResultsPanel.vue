@@ -155,7 +155,7 @@ const copyContent = async (item) => {
         </div>
         <div class="task-stage-state">
           <span v-if="compact" class="task-state" :class="item.status">{{
-            { succeeded: "已完成", failed: "执行失败", running: "分析中", success: "已完成", completed:'已完成' }[
+            { succeeded: "已完成", failed: "执行失败", running: "分析中", waiting_async_job: "后台处理中", success: "已完成", completed:'已完成' }[
               item.status
             ] || item.status
           }}</span

@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import MarkdownContent from '../common/MarkdownContent.vue'
 import { stageLabel } from '@/utils/display'
+import { formatAsyncServiceEvent } from '@/composables/sessions/asyncJobUtils'
 import { SuccessFilled, MoreFilled, CircleCloseFilled, WarnTriangleFilled } from "@element-plus/icons-vue";
 import { ElMessage } from 'element-plus';
 const props = defineProps(
@@ -73,6 +74,20 @@ const entries = computed(() => {
             if (event.eventType === 'TOOL_RESULT_END') {
       tools.get(key).state = payload.state
       }
+    } else if (typeof event.eventType === 'string' && event.eventType.startsWith('ASYNC_SERVICE_')) {
+      const asyncEntry = formatAsyncServiceEvent(event, props.toolNameMap)
+      if (asyncEntry) {
+        result.push({
+          id: asyncEntry.id,
+          kind: 'async_event',
+          eventType: asyncEntry.eventType,
+          title: asyncEntry.title,
+          detail: asyncEntry.detail,
+          isError: asyncEntry.isError,
+          isCompleted: asyncEntry.isCompleted,
+          time: asyncEntry.time
+        })
+      }
     }
   }
   // Match whole responses, never keywords: intermediate reasoning must remain available.
@@ -138,6 +153,9 @@ const copyContent = async () => {
       // 
       return entry.text.replace(/^[\r\n]+|[\r\n]+$/g, '').trim();
     }
+    if (entry.kind === 'async_event') {
+      return entry.detail ? `${entry.title}：${entry.detail}` : entry.title;
+    }
     return props.toolNameMap[entry.name] || entry.name;
   });
   const text = lines.filter(Boolean).join('\n');
@@ -183,6 +201,15 @@ const copyContent = async () => {
     <div ref="viewport" class="progress-viewport" @scroll="onScroll">
       <article v-for="entry in entries" :key="entry.id" :class="['progress-entry', entry.kind]">
         <MarkdownContent v-if="entry.kind === 'text'" :content="entry.text" />
+        <div
+          v-else-if="entry.kind === 'async_event'"
+          class="async-event-entry"
+          :class="{ 'is-error': entry.isError, 'is-completed': entry.isCompleted }"
+        >
+          <span class="async-event-title">{{ entry.title }}</span>
+          <span v-if="entry.detail" class="async-event-detail">{{ entry.detail }}</span>
+          <time v-if="entry.time" class="async-event-time">{{ entry.time }}</time>
+        </div>
         <details v-else class="tool-details">
           <summary>
             <span class="tool-details-bg" :title="toolState(entry.state)">
@@ -239,3 +266,46 @@ const copyContent = async () => {
     </div>
   </section>
 </template>
+
+<style scoped lang="scss">
+.async-event-entry {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #f5f9ff;
+  border: 1px solid #dbe8fb;
+  color: #365780;
+  font-size: 12px;
+  line-height: 1.45;
+
+  &.is-error {
+    background: #fff2f2;
+    border-color: #f6caca;
+    color: #cf2a2a;
+  }
+
+  &.is-completed {
+    background: #eefaf3;
+    border-color: #c9ebd7;
+    color: #1a8a4b;
+  }
+}
+
+.async-event-title {
+  font-weight: 600;
+}
+
+.async-event-detail {
+  color: inherit;
+  opacity: 0.9;
+}
+
+.async-event-time {
+  margin-left: auto;
+  font-size: 11px;
+  color: #8a9bb3;
+}
+</style>
