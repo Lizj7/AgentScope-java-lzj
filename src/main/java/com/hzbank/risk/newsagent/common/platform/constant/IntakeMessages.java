@@ -21,6 +21,9 @@ public final class IntakeMessages {
     /** 原始请求与相同请求 ID 的历史内容不匹配。 */
     public static final String REQUEST_CONFLICT = "同一请求 ID 不能用于不同消息。";
 
+    /** 原轮次需要主控但当前配置不允许重试。 */
+    public static final String RETRY_TARGET_UNAVAILABLE = "主智能体已关闭，无法原位重试。请指定智能体后作为新消息发送。";
+
     /** 常量类不允许实例化。 */
     private IntakeMessages() {}
 }

@@ -120,13 +120,14 @@ class SubagentIntakeDispatchTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"你会什么", "你能生成哪些文件格式？", "你能分析哪些文件？", "你能运行什么代码？"})
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"你会什么", "你能生成哪些文件格式？", "你能分析哪些文件？", "你能运行什么代码？",
+            "你能生成PDF吗？", "你能分析Excel文件吗？", "你能生成多少种文件格式？"})
     void deterministicQuestionCannotBeTurnedIntoExecution(String text) {
         var turn = gate.startTurn(text, false, "conv", false);
         new DispatchSubagentTool(context, turn).callAsync(call("allowed", List.of("fake"))).block();
         org.junit.jupiter.api.Assertions.assertNotNull(turn.supervisorReply());
         assertTrue(turn.supervisorReply().contains("公开简介"));
-        verifyNoInteractions(model);
+        verifyNoInteractions(model, workspace);
         assertNoDispatch();
     }
 

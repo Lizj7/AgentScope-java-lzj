@@ -58,16 +58,27 @@ public class WorkflowIntakeGateService {
     private static final Pattern NO_OBJECT = Pattern.compile(
             POLITE_PREFIX + ACTION + "(?:一下|下)(?:吗|吧)?");
 
+    /** 范围疑问词必须紧跟能力动词，不能跳过动词后的实体、文件名或其他业务对象。 */
+    private static final String CAPABILITY_VERB =
+            "(?:生成|分析|处理|运行|执行|导出|转换|识别|读取|编写|翻译|输出|输入|制作|绘制|画|写|查|查询|支持|使用|用|提供|完成|做|总结|统计|计算)";
+    private static final String RANGE = "(?:哪些|哪种|哪几种|多少种|几种|什么|啥)";
+
+    /** 无“文件/格式”后缀时只认常用格式名，避免把公司缩写或具体文件名当成格式。 */
+    private static final String FORMAT =
+            "(?:[a-z][a-z0-9]{0,15}\\s*(?:文件|格式)|pdf|excel|word|powerpoint"
+                    + "|xlsx?|docx?|pptx?|csv|txt|json|xml|png|jpe?g)";
+
     /** 只匹配完整咨询，不把带具体对象的问句或后续指令一起拦下。 */
     private static final Pattern CAPABILITY = Pattern.compile(
             "(?:请问|想问一下|请介绍一下|介绍一下)?(?:你|您|你们)?(?:都)?(?:"
-                    + "(?:能|会|能够|可以|能否|能不能)(?:帮我|为我)?(?:都)?[\\p{IsHan}]{1,5}?"
-                    + "(?:哪些|哪种|哪几种|什么|啥)(?:样的|类型的|种类的|格式的)?"
+                    + "(?:能|会|能够|可以|能否|能不能)(?:帮我|为我)?(?:都)?" + CAPABILITY_VERB
+                    + RANGE + "(?:样的|类型的|种类的|格式的)?"
                     + "(?:(?:输入|输出|文件|数据|文档|图片|编程|脚本|代码|图表|报告)?"
                     + "(?:格式|类型|种类|文件|文档|数据|代码|脚本|程序|语言|图片|图表|表格|报告|任务|操作|材料|内容|工具|服务|功能|能力))?"
                     + "|(?:能|会|可以)(?:帮我)?(?:做|干|处理|完成|执行)?(?:些)?(?:什么|哪些|啥)(?:事|事情|工作|任务)?"
                     + "|(?:能|可以)?(?:有|具备|提供|支持|使用|处理|读取)(?:哪些|什么|啥|哪几种)"
                     + "(?:功能|能力|服务|任务|工具|文件|(?:文件|数据|输入|输出)?(?:格式|类型)(?:的文件)?)"
+                    + "|(?:能|会|能够|可以|能否|能不能)?" + CAPABILITY_VERB + "\\s*" + FORMAT + "\\s*吗"
                     + "|支持\\s*[a-z0-9.+-]{1,16}\\s*(?:文件|格式)?吗"
                     + "|的?(?:功能|能力|职责)(?:是|有)(?:哪些|什么)"
                     + "|是谁|自我介绍|what can you do|what file formats do you support)[呢呀啊吗嘛]?");
@@ -79,7 +90,7 @@ public class WorkflowIntakeGateService {
     private static final Pattern EXECUTION = Pattern.compile(
             "(?:好的?[，,\\s]*)?(?:请|确认|同意|继续|直接|开始|重新)?(?:执行|运行|派发|重试|按计划执行)"
                     + "|(?:你好|您好|嗨|hello|hi)?[，,！!\\s]*" + POLITE_PREFIX + ACTION
-                    + "(?!哪些|什么|哪种|哪几种|啥).+"
+                    + "(?!" + RANGE + ").+"
                     + "|\\d+(?:\\.\\d+)?\\s*[-+*/×÷]\\s*\\d+(?:\\.\\d+)?");
 
     /** 轻量 LLM 准入判定线程池固定工作线程数。 */

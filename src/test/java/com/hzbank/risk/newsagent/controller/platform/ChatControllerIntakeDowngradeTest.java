@@ -52,6 +52,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.core.task.TaskExecutor;
@@ -225,7 +226,8 @@ class ChatControllerIntakeDowngradeTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"你能生成哪些文件格式？", "你能分析哪些文件？", "你能运行什么代码？", "你能导出哪些类型的文档？"})
+    @ValueSource(strings = {"你能生成哪些文件格式？", "你能分析哪些文件？", "你能运行什么代码？", "你能导出哪些类型的文档？",
+            "你能生成PDF吗？", "你能分析Excel文件吗？", "你能分析PDF文件吗？", "你能生成多少种文件格式？"})
     void scopeQuestionNeverCreatesSessionInSyncOrStream(String text) throws Exception {
         stubSession();
         when(model.generate(anyString(), anyList())).thenThrow(new IllegalStateException("offline"));
@@ -342,18 +344,26 @@ class ChatControllerIntakeDowngradeTest {
         verifyNoInteractions(runtime, assembler, dispatcher, workspace, model);
     }
 
-    @Test
-    void failedLatestAttachmentReusesBoundOcrAndTargetWithoutRouting() throws Exception {
+    @ParameterizedTest
+    @CsvSource({"true,true", "true,false", "false,true", "false,false"})
+    void failedLatestAttachmentReusesBoundOcrAndTargetWithoutRouting(boolean withPath, boolean sse) throws Exception {
         setupRouting();
         stubSession();
-        var req = attachment(null, "请只分析附件中的第二列");
+        String text = "请只分析附件中的第二列";
+        var req = withPath ? attachment(null, text) : request(null, text);
         when(chats.listChatMsgByConversationId(CONV_ID)).thenReturn(List.of(
                 new Message("u", 1, "user", req.content(), "req", null, null, "model", "failed", null, null),
                 new Message("a", 2, "assistant", "", "req", AGENT, null, "model", "failed", null, null)));
         when(imageLogs.findFilePathsByConversationAndRequestIds(eq(CONV_ID), anyList()))
                 .thenReturn(Map.of("req", "image.png"));
         when(imageLogs.requireRecognizedText(CONV_ID, "req", "image.png")).thenReturn("首轮识别");
-        stream(req);
+        if (sse) {
+            stream(req);
+        } else {
+            controller.sendMessage(CONV_ID, req);
+        }
+        verify(chat, never()).loadLocalFile(anyString());
+        verify(imageLogs).requireRecognizedText(CONV_ID, "req", "image.png");
         verify(chats).begin(eq(CONV_ID), eq(req), eq("model"), eq(true), anyString());
         var creation = ArgumentCaptor.forClass(SessionCreateRequest.class);
         verify(runtime).createSession(creation.capture(), eq("op"), eq("node"));
@@ -361,6 +371,76 @@ class ChatControllerIntakeDowngradeTest {
         assertEquals(req.content(), creation.getValue().rawInputText());
         assertTrue(creation.getValue().inputText().contains("首轮识别"));
         verifyNoInteractions(recognition, images, routing, logs, model);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void failedPcImageRetryWithSupervisorUsesSavedOcrWithoutReupload(boolean sse) throws Exception {
+        supervisorProperties.setEnabled(true);
+        var req = request(null, "新会话");
+        when(chats.listChatMsgByConversationId(CONV_ID)).thenReturn(List.of(
+                new Message("u", 1, "user", req.content(), "req", null, null, "model", "failed", null, null),
+                new Message("a", 2, "assistant", "", "req", null, null, "model", "failed", null, null)));
+        when(imageLogs.findFilePathsByConversationAndRequestIds(eq(CONV_ID), anyList()))
+                .thenReturn(Map.of("req", "image.png"));
+        when(imageLogs.requireRecognizedText(CONV_ID, "req", "image.png")).thenReturn("首轮识别");
+        if (sse) {
+            stream(req);
+        } else {
+            controller.sendMessage(CONV_ID, req);
+        }
+        verify(imageLogs).requireRecognizedText(CONV_ID, "req", "image.png");
+        verify(chats).beginWithPendingAssistant(eq(CONV_ID), eq(req), eq("model"), eq(true), anyString());
+        verifyNoInteractions(images, recognition, routing, logs, runtime);
+    }
+
+    @Test
+    void missingPathExceptionDoesNotAuthorizeChangedStaleOrForeignRetries() {
+        var req = request(null, "新会话");
+        var failed = new Message("u", 1, "user", req.content(), "req", null, null, "model", "failed", null, null);
+        when(chats.listChatMsgByConversationId(CONV_ID)).thenReturn(List.of(failed));
+        when(imageLogs.findFilePathsByConversationAndRequestIds(eq(CONV_ID), anyList()))
+                .thenReturn(Map.of("req", "image.png"));
+        for (var changed : List.of(request(AGENT, req.content()), request(null, "另一条消息"),
+                new ChatMessageRequest("req", req.content(), null, "other", false, null),
+                new ChatMessageRequest("req", req.content(), null, "model", false, "another.png"))) {
+            assertPreflightFailure(changed, HttpStatus.CONFLICT);
+        }
+        when(chats.listChatMsgByConversationId(CONV_ID)).thenReturn(List.of(failed,
+                new Message("u2", 2, "user", "新消息", "next", null, null, "model", "succeeded", null, null)));
+        assertPreflightFailure(req, HttpStatus.CONFLICT);
+        when(chats.findUser(CONV_ID, "op")).thenThrow(new ApiRequestException(HttpStatus.NOT_FOUND, "拒绝访问"));
+        assertPreflightFailure(req, HttpStatus.NOT_FOUND);
+        verify(imageLogs, never()).requireRecognizedText(anyString(), anyString(), anyString());
+        verifyNoInteractions(images, contexts, recognition, routing, runtime, dispatcher, workspace);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void disabledSupervisorRejectsTargetlessRetryBeforeStartingTurn(boolean sse) {
+        setupRouting();
+        var req = request(null, "恒大暴雷");
+        when(chats.listChatMsgByConversationId(CONV_ID)).thenReturn(List.of(
+                new Message("u", 1, "user", req.content(), "req", null, null, "model", "failed", null, null)));
+        var failure = assertThrows(ApiRequestException.class, () -> {
+            if (sse) {
+                invokeStream(req, new StringWriter());
+            } else {
+                controller.sendMessage(CONV_ID, req);
+            }
+        });
+        assertEquals(HttpStatus.CONFLICT, failure.getStatus());
+        assertTrue(failure.getMessage().contains("主智能体"));
+        verify(chats, never()).beginWithPendingAssistant(anyString(), any(), anyString(), anyBoolean(), anyString());
+        verify(chats, never()).begin(anyString(), any(), anyString(), anyBoolean(), anyString());
+        verifyNoInteractions(model, assembler, dispatcher, runtime, workspace, recognition, routing);
+    }
+
+    private void assertPreflightFailure(ChatMessageRequest req, HttpStatus expected) {
+        assertEquals(expected, assertThrows(ApiRequestException.class,
+                () -> controller.sendMessage(CONV_ID, req)).getStatus());
+        assertEquals(expected, assertThrows(ApiRequestException.class,
+                () -> invokeStream(req, new StringWriter())).getStatus());
     }
 
     @Test
@@ -467,6 +547,20 @@ class ChatControllerIntakeDowngradeTest {
                 {"agent_id":"free","request_id":"req","content":"你会什么","model_name":"model"}
                 """)).andExpect(status().isOk());
         verifyNoInteractions(runtime, dispatcher);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"你能查恒大什么报告？", "能帮我查万科什么数据？", "你能分析恒大什么内容？",
+            "可以帮我查恒大什么材料？", "能把表格转成什么格式？", "你能分析这份Excel文件吗？", "请生成PDF"})
+    void businessQuestionsAndSpecificFormatTasksReachRuntimeOnBothTransports(String text) throws Exception {
+        stubSession();
+        when(model.generate(anyString(), anyList())).thenReturn("{\"accepted\":true}");
+        controller.sendMessage(CONV_ID, request(AGENT, text));
+        setupRouting();
+        stream(new ChatMessageRequest("stream", text, null, "model", false, null));
+        verify(runtime, times(2)).createSession(
+                new SessionCreateRequest(AGENT, text, "model", text, CONV_ID), "op", "node");
+        verifyNoInteractions(assembler, dispatcher);
     }
 
     @Test

@@ -376,6 +376,11 @@ public class ChatService {
                         .findFilePathsByConversationAndRequestIds(id, List.of(key)).get(key);
                 String supplied = request.filePath() == null || request.filePath().isBlank()
                         ? null : request.filePath();
+                boolean retry = RecordStatus.FAILED.equals(previous.status());
+                // PC 原位重试省略 filePath。只能回用本轮绑定，显式路径及非失败重放仍须严格匹配。
+                if (retry && request.filePath() == null) {
+                    supplied = path;
+                }
                 if (!previous.content().equals(request.content())
                         || !Objects.equals(previous.agentId(), request.agentId())
                         || !Objects.equals(path, supplied)
@@ -383,7 +388,7 @@ public class ChatService {
                                 && !request.modelName().strip().equals(previous.modelName()))) {
                     throw new ApiRequestException(HttpStatus.CONFLICT, IntakeMessages.REQUEST_CONFLICT);
                 }
-                if (!RecordStatus.FAILED.equals(previous.status())) {
+                if (!retry) {
                     return new Incoming(true, false, null, null, null);
                 }
                 if (history.stream().anyMatch(m -> m.sequenceNo() > previous.sequenceNo()

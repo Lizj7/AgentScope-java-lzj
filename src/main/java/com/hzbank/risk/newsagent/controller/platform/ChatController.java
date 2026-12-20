@@ -212,7 +212,12 @@ public class ChatController {
     private ChatService.Incoming inspect(String id, ChatMessageRequest request, String operNo) {
         boolean external = (request.filePath() != null && !request.filePath().isBlank())
                 || (!hasExplicitAgentId(request) && !shouldRouteToSupervisor(request));
-        return chatService.inspectIncoming(id, request, operNo, external);
+        var incoming = chatService.inspectIncoming(id, request, operNo, external);
+        // 原轮次没有子目标时，不能在主控关闭后换目标派发，也不能绕过开关恢复主控。
+        if (incoming.retry() && StringUtils.isBlank(incoming.target()) && !shouldRouteToSupervisor(request)) {
+            throw new ApiRequestException(HttpStatus.CONFLICT, IntakeMessages.RETRY_TARGET_UNAVAILABLE);
+        }
+        return incoming;
     }
 
     /** 同步与 SSE 共用同一条受理链路。SSE 经 chatRuntimeExecutor 异步调用。 */
@@ -228,8 +233,7 @@ public class ChatController {
                     : preprocessImageAttachment(id, request, operNo, nodeNo);
             TurnInput input = new TurnInput(request, incoming.target(), image.getResult(),
                     image.getLogId(), incoming.preparationId());
-            boolean supervisor = incoming.retry() ? incoming.target() == null : shouldRouteToSupervisor(request);
-            if (supervisor) {
+            if (StringUtils.isBlank(incoming.target()) && shouldRouteToSupervisor(request)) {
                 var turn = supervisorChatService.prepareSupervisorTurn(id, input, operNo, nodeNo, token);
                 if (events != null) {
                     events.accept("accepted", filterSessionEvents(

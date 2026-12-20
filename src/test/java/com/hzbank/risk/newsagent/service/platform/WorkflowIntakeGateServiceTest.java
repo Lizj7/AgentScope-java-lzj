@@ -182,6 +182,8 @@ class WorkflowIntakeGateServiceTest {
     @ValueSource(strings = {"你会什么", "你好，你能帮我做什么呀？", "你支持哪些文件格式？", "有哪些功能", "What can you do?",
             "你能生成哪些文件格式？", "你能分析哪些文件？", "你能运行什么代码？", "你能翻译哪些语言？",
             "你能导出哪些类型的文档？", "可以识别哪几种图片格式？",
+            "你能生成PDF吗？", "你能分析Excel文件吗？", "你能分析PDF文件吗？", "你能生成多少种文件格式？",
+            "能导出 CSV 格式吗？", "你可以读取 XLSX 文件吗？",
             "你能做哪些事情？", "请问，你能处理什么格式的文件？", "你支持 PDF 吗？", "你会什么？你有哪些能力？"})
     void capabilityQuestionsReturnOnlyPublicInformationEvenIfModelIsDown(String input) {
         when(chatModel.generate(anyString(), anyList())).thenThrow(new IllegalStateException("unavailable"));
@@ -210,6 +212,7 @@ class WorkflowIntakeGateServiceTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"你好，帮我计算1+1", "运行 print(42)", "能否帮我生成柱状图？", "确认执行", "继续执行",
+            "你能分析这份Excel文件吗？", "你能分析IBM吗？", "你能分析report.pdf吗？", "请生成PDF", "你能生成PDF报告吗？",
             "1+1", "你能帮我生成柱状图吗？", "你能帮我算一下1+1吗？"})
     void mixedAndShortExecutionsAreNotRejectedByAnOverzealousModel(String input) {
         when(chatModel.generate(anyString(), anyList())).thenReturn("{\"accepted\":false}");
@@ -219,6 +222,7 @@ class WorkflowIntakeGateServiceTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"你支持哪些格式？请把表格转成文本", "你好，今天的会议纪要帮我整理下", "f(3) 的结果是多少？",
+            "你能查恒大什么报告？", "能帮我查万科什么数据？", "可以帮我查恒大什么材料？", "能把表格转成什么格式？",
             "你能告诉我哪些客户逾期了吗？", "你能分析哪些公司出现违约？"})
     void consultationAndGreetingsDoNotHideConcreteFollowOnRequests(String input) {
         when(chatModel.generate(anyString(), anyList())).thenReturn("{\"accepted\":true}");
