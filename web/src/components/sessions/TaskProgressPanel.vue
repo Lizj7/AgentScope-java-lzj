@@ -1,8 +1,9 @@
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import MarkdownContent from '@/components/common/MarkdownContent.vue'
-import { Loading } from '@element-plus/icons-vue'
+import { ArrowDown, ArrowUp, Back, FullScreen, Loading, ScaleToOriginal } from '@element-plus/icons-vue'
 import TaskMailDialog from './TaskMailDialog.vue'
+import TaskBoardView from './TaskBoardView.vue'
 import { useTaskStagesAndCot } from '@/composables/sessions/useTaskStagesAndCot'
 import { useWorkspaceFilePreview } from '@/composables/sessions/useWorkspaceFilePreview'
 import { useTaskElapsedTimer } from '@/composables/sessions/useTaskElapsedTimer'
@@ -17,9 +18,22 @@ const props = defineProps({
   toolNameMap: { type: Object, default: () => ({}) },
   stageNameMap: { type: Object, default: () => ({}) },
   id: { type: String },
-  collapsed: { type: Boolean, default: false }
+  collapsed: { type: Boolean, default: false },
+  mode: { type: String, default: 'detail' },
+  boardFilter: { type: String, default: 'all' },
+  expandedWide: { type: Boolean, default: false },
+  retryingTaskId: { type: String, default: '' }
 })
-const emit = defineEmits(['toggle-collapse', 'select-task', 'cancel-task'])
+const emit = defineEmits([
+  'toggle-collapse',
+  'select-task',
+  'cancel-task',
+  'retry-task',
+  'focus-review',
+  'update:mode',
+  'update:board-filter',
+  'toggle-wide'
+])
 
 // 1. 执行阶段、CoT 思考块与实时工具提示
 const {
@@ -38,7 +52,8 @@ const {
   stages,
   cotTextBlocks,
   activeRunningTool,
-  cotLiveStatusText
+  cotPreviewText,
+  toggleCot
 } = useTaskStagesAndCot(props)
 
 // 2. 工作区产物作用域筛选、大屏 Blob 预览弹窗与下载
@@ -62,8 +77,29 @@ const {
   openInNewTab
 } = useWorkspaceFilePreview(props)
 
-// 3. 发送 PDF 报告邮件弹窗（拆分为独立组件 TaskMailDialog）
+// 3. 发送 PDF 报告邮件弹窗（支持详情区与看板卡片共用）
 const mailDialogRef = ref(null)
+const mailContext = ref(null)
+
+const activeMailTask = computed(() => mailContext.value?.task || props.task)
+const activeMailFiles = computed(() => mailContext.value?.files || visibleFiles.value)
+
+function openDetailMailDialog() {
+  mailContext.value = null
+  mailDialogRef.value?.openMailDialog()
+}
+
+function handleBoardSendMail({ task, files }) {
+  mailContext.value = { task, files }
+  mailDialogRef.value?.openMailDialog()
+}
+
+function handleDetailTaskChange(taskId) {
+  const matched = props.allTasks.find((item) => item.id === taskId)
+  if (matched) {
+    emit('select-task', matched)
+  }
+}
 
 // 4. 子任务耗时实时计时器
 const { elapsedDisplay } = useTaskElapsedTimer({
@@ -74,60 +110,162 @@ const { elapsedDisplay } = useTaskElapsedTimer({
 <template>
   <div class="workbench-outer" :class="{ 'is-collapsed': collapsed }">
     <aside class="workbench-shell" aria-label="子任务工作台">
-      <!-- 1. 固定顶栏：状态、耗时、并发子任务切换 -->
+      <!-- 1. 固定顶栏：任务看板 ↔ 当前详情双视图切换 + 宽屏展开 -->
       <header class="workbench-header">
         <div class="workbench-title-row">
-          <div class="workbench-title-left">
-            <strong class="workbench-heading">任务工作台</strong>
-            <span class="wb-status-pill" :class="`is-${task.status}`">
-              <el-icon
-                v-if="['running', 'waiting_async_job'].includes(task.status)"
-                class="is-loading"
-                :size="12"
-              >
-                <Loading />
-              </el-icon>
-              <span>{{ statusText }}</span>
-            </span>
-            <span v-if="elapsedDisplay" class="wb-elapsed">耗时 {{ elapsedDisplay }}</span>
+          <div class="wb-mode-tabs" role="tablist" aria-label="工作台视图">
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="mode === 'board'"
+              class="wb-mode-tab"
+              :class="{ active: mode === 'board' }"
+              @click="emit('update:mode', 'board')"
+            >
+              任务看板
+              <span class="wb-mode-count">{{ allTasks.length }}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="mode === 'detail'"
+              class="wb-mode-tab"
+              :class="{ active: mode === 'detail' }"
+              @click="emit('update:mode', 'detail')"
+            >
+              当前详情
+            </button>
           </div>
           <div class="workbench-title-actions">
             <button
-              v-if="canCancelActive"
               type="button"
-              class="wb-action-btn is-danger"
-              @click="emit('cancel-task', task)"
+              class="wb-action-btn wb-wide-btn"
+              :class="{ 'is-active': expandedWide }"
+              :title="expandedWide ? '还原分屏视图' : '宽屏展开看板'"
+              @click="emit('toggle-wide')"
             >
-              {{ task.status === 'queued' ? '取消排队' : '停止任务' }}
+              <el-icon :size="12">
+                <ScaleToOriginal v-if="expandedWide" />
+                <FullScreen v-else />
+              </el-icon>
+              <span>{{ expandedWide ? '分屏' : '宽屏' }}</span>
+            </button>
+            <button
+              type="button"
+              class="wb-action-btn"
+              title="收起工作台"
+              @click="emit('toggle-collapse')"
+            >
+              收起
             </button>
           </div>
         </div>
 
-        <!-- 并发子任务快速切换栏 -->
-        <div v-if="allTasks.length > 0" class="wb-task-switcher" aria-label="子任务切换">
-          <button
-            v-for="(item, idx) in allTasks"
-            :key="item.id"
-            type="button"
-            class="wb-task-chip"
-            :class="[`is-${item.status}`, { active: item.id === task.id }]"
-            :title="item.title || item.id"
-            @click="emit('select-task', item)"
-          >
-            <span class="wb-dot" :class="`dot-${item.status}`" />
-            <span class="wb-chip-text">{{ item.title || `任务 ${idx + 1}` }}</span>
-            <span
-              v-if="item.status === 'queued' && taskMetaMap[item.id]?.queuePosition"
-              class="wb-chip-pos"
+        <!-- 详情视图子导航：返回看板 + 任务下拉切换器 + 当前任务快捷操作 -->
+        <div v-if="mode === 'detail'" class="wb-detail-subbar">
+          <div class="wb-detail-nav">
+            <button
+              type="button"
+              class="wb-back-btn"
+              title="返回任务看板"
+              @click="emit('update:mode', 'board')"
             >
-              #{{ taskMetaMap[item.id].queuePosition }}
-            </span>
-          </button>
+              <el-icon :size="12"><Back /></el-icon>
+              <span>看板</span>
+            </button>
+            <el-select
+              v-if="allTasks.length > 1"
+              :model-value="task.id"
+              size="small"
+              class="wb-task-select"
+              placeholder="切换任务"
+              @change="handleDetailTaskChange"
+            >
+              <el-option
+                v-for="(item, idx) in allTasks"
+                :key="item.id"
+                :label="item.title || `任务 ${idx + 1}`"
+                :value="item.id"
+              >
+                <div class="wb-select-opt">
+                  <span class="wb-dot" :class="`dot-${item.status}`" />
+                  <span class="wb-select-opt-title">{{ item.title || `任务 ${idx + 1}` }}</span>
+                </div>
+              </el-option>
+            </el-select>
+            <strong v-else class="wb-detail-title" :title="task.title || task.id">
+              {{ task.title || '子智能体分析任务' }}
+            </strong>
+          </div>
+
+          <div class="wb-detail-status-row">
+            <div class="wb-detail-status-left">
+              <span class="wb-status-pill" :class="`is-${task.status}`">
+                <el-icon
+                  v-if="['running', 'waiting_async_job'].includes(task.status)"
+                  class="is-loading"
+                  :size="12"
+                >
+                  <Loading />
+                </el-icon>
+                <span>{{ statusText }}</span>
+              </span>
+              <span v-if="elapsedDisplay" class="wb-elapsed">耗时 {{ elapsedDisplay }}</span>
+            </div>
+            <div class="wb-detail-actions">
+              <button
+                v-if="task.status === 'waiting_human'"
+                type="button"
+                class="wb-action-btn is-warn"
+                @click="emit('focus-review', task)"
+              >
+                去确认
+              </button>
+              <button
+                v-if="task.status === 'failed'"
+                type="button"
+                class="wb-action-btn is-primary"
+                :disabled="retryingTaskId === task.id"
+                @click="emit('retry-task', task)"
+              >
+                {{ retryingTaskId === task.id ? '重试中…' : '重试' }}
+              </button>
+              <button
+                v-if="canCancelActive"
+                type="button"
+                class="wb-action-btn is-danger"
+                @click="emit('cancel-task', task)"
+              >
+                {{ task.status === 'queued' ? '取消排队' : '停止任务' }}
+              </button>
+            </div>
+          </div>
         </div>
       </header>
 
-      <!-- 2. 主体弹性区：执行阶段 + 模型思考过程 + 工作区产物同屏展示 -->
-      <div class="workbench-body">
+      <!-- 视图一：多任务看板 -->
+      <TaskBoardView
+        v-if="mode === 'board'"
+        :tasks="allTasks"
+        :active-task-id="task.id"
+        :filter="boardFilter"
+        :task-meta-map="taskMetaMap"
+        :workspace-files="workspaceFiles"
+        :retrying-task-id="retryingTaskId"
+        :tool-name-map="toolNameMap"
+        :stage-name-map="stageNameMap"
+        @update:filter="emit('update:board-filter', $event)"
+        @select-task="emit('select-task', $event)"
+        @cancel-task="emit('cancel-task', $event)"
+        @retry-task="emit('retry-task', $event)"
+        @focus-review="emit('focus-review', $event)"
+        @preview-file="openFilePreviewModal"
+        @download-file="handleDownloadFile"
+        @send-mail="handleBoardSendMail"
+      />
+
+      <!-- 视图二：主体弹性区（执行阶段 + 模型思考过程默认折叠 + 工作区产物） -->
+      <div v-else class="workbench-body">
         <!-- 板块一：执行阶段 -->
         <section
           class="wb-section wb-section-stages"
@@ -251,31 +389,44 @@ const { elapsedDisplay } = useTaskElapsedTimer({
           </div>
         </section>
 
-        <!-- 板块二：模型思考过程（仅过滤并展示关键 CoT 文本，实时状态固定在标题栏） -->
+        <!-- 板块二：模型思考过程（默认折叠，整条可点击并显示单行摘要预览） -->
         <section
           v-if="cotTextBlocks.length || task.status === 'running'"
           class="wb-section wb-section-cot"
           :class="{ 'is-collapsed-section': !cotExpanded }"
         >
-          <div class="wb-section-head">
+          <button
+            type="button"
+            class="wb-cot-toggle-bar"
+            :aria-expanded="cotExpanded"
+            :title="cotPreviewText"
+            @click="toggleCot"
+          >
             <div class="wb-section-head-left">
-              <h3>
-                模型思考过程
-                <span class="wb-count-pill">{{ cotTextBlocks.length }}</span>
-              </h3>
+              <span class="wb-cot-heading">
+                <el-icon v-if="task.status === 'running'" class="is-loading wb-cot-spinner" :size="12">
+                  <Loading />
+                </el-icon>
+                <span v-else class="wb-cot-spark" aria-hidden="true">✦</span>
+                <strong>模型思考过程</strong>
+                <span class="wb-count-pill">共 {{ cotTextBlocks.length }} 条</span>
+              </span>
               <span
-                v-if="cotLiveStatusText"
-                class="wb-cot-head-live"
-                :title="cotLiveStatusText"
+                v-if="!cotExpanded"
+                class="wb-cot-preview"
+                :class="{ 'is-live': task.status === 'running' }"
               >
-                <el-icon class="is-loading" :size="12"><Loading /></el-icon>
-                <span class="wb-cot-head-live-text">{{ cotLiveStatusText }}</span>
+                {{ cotPreviewText }}
               </span>
             </div>
-            <button type="button" class="wb-link-btn" @click="cotExpanded = !cotExpanded">
-              {{ cotExpanded ? '收起' : '展开' }}
-            </button>
-          </div>
+            <span class="wb-cot-toggle-label">
+              <span>{{ cotExpanded ? '收起' : '展开' }}</span>
+              <el-icon :size="12">
+                <ArrowUp v-if="cotExpanded" />
+                <ArrowDown v-else />
+              </el-icon>
+            </span>
+          </button>
 
           <div
             v-show="cotExpanded"
@@ -330,7 +481,7 @@ const { elapsedDisplay } = useTaskElapsedTimer({
                 v-if="!isActiveTaskStatus(task.status)"
                 type="button"
                 class="wb-link-btn"
-                @click="mailDialogRef?.openMailDialog()"
+                @click="openDetailMailDialog"
               >
                 发送邮件
               </button>
@@ -443,12 +594,12 @@ const { elapsedDisplay } = useTaskElapsedTimer({
     </div>
   </el-dialog>
 
-  <!-- 发送邮件弹窗（独立组件） -->
+  <!-- 发送邮件弹窗（独立组件，看板卡片与详情区共用） -->
   <TaskMailDialog
     :id="id"
     ref="mailDialogRef"
-    :task="task"
-    :visible-files="visibleFiles"
+    :task="activeMailTask"
+    :visible-files="activeMailFiles"
   />
 </template>
 
@@ -478,7 +629,7 @@ const { elapsedDisplay } = useTaskElapsedTimer({
 
 .workbench-header {
   flex-shrink: 0;
-  padding: 13px 18px 12px;
+  padding: 10px 14px;
   border-bottom: 1px solid #edf2f8;
   background: #ffffff;
 }
@@ -490,25 +641,152 @@ const { elapsedDisplay } = useTaskElapsedTimer({
   gap: 8px;
 }
 
-.workbench-title-left {
+.wb-mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  background: #f2f6fc;
+  padding: 3px;
+  border-radius: 8px;
+  gap: 2px;
+}
+
+.wb-mode-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  color: #526782;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 5px 11px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+
+  &:hover {
+    color: #1961d4;
+  }
+
+  &.active {
+    background: #ffffff;
+    color: #1961d4;
+    font-weight: 600;
+    box-shadow: 0 1px 3px rgba(24, 52, 92, 0.08);
+  }
+}
+
+.wb-mode-count {
+  font-size: 11px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #e6effc;
+  color: #1d6fe2;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+.workbench-title-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.wb-detail-subbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid #f0f4fa;
+}
+
+.wb-detail-nav {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
 
-.workbench-heading {
-  font-size: 17px;
-  line-height: 1.35;
-  font-weight: 600;
-  color: #162338;
+.wb-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid #dce5f2;
+  background: #f9fbfe;
+  color: #3a5270;
+  font-size: 12px;
+  cursor: pointer;
   white-space: nowrap;
+
+  &:hover {
+    border-color: #3b7eff;
+    color: #1961d4;
+    background: #eef5ff;
+  }
+}
+
+.wb-task-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-select-opt {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.wb-select-opt-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-detail-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #1c2b3e;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-detail-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wb-detail-status-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wb-detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .wb-elapsed {
   font-size: 12px;
   color: #7c8da6;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .wb-status-pill {
@@ -525,12 +803,17 @@ const { elapsedDisplay } = useTaskElapsedTimer({
   &.is-waiting_async_job { background: #e8f3ff; color: #1d6fe2; }
   &.is-queued { background: #fff7e6; color: #d46b08; }
   &.is-waiting_human { background: #fff1e6; color: #cf5614; }
-  &.is-succeeded { background: #eaf8f0; color: #1a8a4b; }
+  &.is-succeeded,
+  &.is-completed,
+  &.is-success { background: #eaf8f0; color: #1a8a4b; }
   &.is-failed { background: #fff0f0; color: #cf2a2a; }
   &.is-cancelled, &.is-stopped { background: #f2f4f7; color: #6b778c; }
 }
 
 .wb-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 12px;
   padding: 3px 10px;
   border-radius: 6px;
@@ -538,55 +821,44 @@ const { elapsedDisplay } = useTaskElapsedTimer({
   background: #ffffff;
   color: #3a5270;
   cursor: pointer;
+  white-space: nowrap;
+
+  &:hover:not(:disabled) {
+    border-color: #3b7eff;
+    color: #1961d4;
+  }
+
+  &:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
+  &.is-active {
+    background: #eef5ff;
+    border-color: #3b7eff;
+    color: #1961d4;
+    font-weight: 500;
+  }
+
+  &.is-primary {
+    border-color: #2b6be6;
+    background: #2b6be6;
+    color: #ffffff;
+    &:hover:not(:disabled) { background: #1d5cd4; border-color: #1d5cd4; color: #ffffff; }
+  }
+
+  &.is-warn {
+    border-color: #ef6c00;
+    background: #ef6c00;
+    color: #ffffff;
+    &:hover { background: #d85f00; border-color: #d85f00; color: #ffffff; }
+  }
 
   &.is-danger {
     border-color: #f4d0d0;
     color: #c73c3c;
-    &:hover { background: #fff4f4; border-color: #e06c6c; }
+    &:hover { background: #fff4f4; border-color: #e06c6c; color: #c73c3c; }
   }
-}
-
-.wb-task-switcher {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 10px;
-}
-
-.wb-task-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  max-width: 220px;
-  padding: 4px 10px;
-  border-radius: 8px;
-  border: 1px solid #e2eaf5;
-  background: #f9fbfe;
-  color: #3f5571;
-  font-size: 12px;
-  cursor: pointer;
-  transition: all 0.15s;
-
-  &:hover { border-color: #4b8bff; color: #1659c7; }
-  &.active {
-    background: #edf4ff;
-    border-color: #3b7eff;
-    color: #1659c7;
-    font-weight: 600;
-  }
-}
-
-.wb-chip-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.wb-chip-pos {
-  font-size: 11px;
-  color: #d46b08;
-  font-weight: 600;
 }
 
 .wb-dot,
@@ -661,13 +933,94 @@ const { elapsedDisplay } = useTaskElapsedTimer({
   min-height: 0;
 }
 
-.wb-section-stages,
-.wb-section-cot {
+.wb-section-stages {
   flex: 1 1 0;
-  min-height: 140px;
+  min-height: 180px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+.wb-section-cot {
+  flex: 0 1 36%;
+  min-height: 150px;
+  max-height: 300px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+  background: #f8fafd;
+  border-color: #e6edf7;
+  transition: border-color 0.15s ease;
+
+  &:hover {
+    border-color: #bfd6ff;
+  }
+
+  &.is-collapsed-section {
+    flex: 0 0 auto;
+    min-height: auto;
+    max-height: none;
+  }
+}
+
+.wb-cot-toggle-bar {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 13px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  flex-shrink: 0;
+}
+
+.wb-cot-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 13px;
+  color: #24354a;
+  white-space: nowrap;
+}
+
+.wb-cot-spinner {
+  color: #1d6fe2;
+}
+
+.wb-cot-spark {
+  font-size: 12px;
+  color: #6a44cc;
+  line-height: 1;
+}
+
+.wb-cot-preview {
+  min-width: 0;
+  flex: 1;
+  font-size: 12px;
+  color: #6b7d94;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+
+  &.is-live {
+    color: #1e60cc;
+  }
+}
+
+.wb-cot-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: #2c74df;
+  white-space: nowrap;
 }
 
 .wb-section-head {
@@ -780,7 +1133,7 @@ const { elapsedDisplay } = useTaskElapsedTimer({
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 145px;
+  max-height: 210px;
   overflow-y: auto;
   padding-right: 2px;
   scrollbar-width: thin;
@@ -870,6 +1223,7 @@ const { elapsedDisplay } = useTaskElapsedTimer({
   flex-shrink: 0;
 
   &.is-pdf { background: #fff0ee; color: #cf2e2e; }
+  &.is-excel { background: #e8f7ee; color: #1a8a4b; }
   &.is-sup { background: #e8f1ff; color: #245fd6; }
   &.is-md { background: #ebf8f2; color: #18864b; }
   &.is-img { background: #f3ecff; color: #6c3fd1; }
@@ -1127,7 +1481,9 @@ const { elapsedDisplay } = useTaskElapsedTimer({
   gap: 8px;
   overflow-y: auto;
   overflow-x: hidden;
-  padding-right: 4px;
+  padding: 2px 13px 11px;
+  border-top: 1px solid #edf2f8;
+  background: #ffffff;
   min-width: 0;
   scrollbar-width: thin;
   scrollbar-color: #dce5ef transparent;

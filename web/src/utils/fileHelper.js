@@ -35,7 +35,10 @@ export function fileBadge(file) {
   if (name.endsWith('.png') || name.endsWith('.jpg') || name.endsWith('.jpeg')) {
     return { text: '图片', cls: 'is-img' }
   }
-  if (name.endsWith('.json') || name.endsWith('.csv') || name.endsWith('.xlsx')) {
+  if (name.endsWith('.xlsx') || name.endsWith('.xls')) {
+    return { text: 'Excel', cls: 'is-excel' }
+  }
+  if (name.endsWith('.json') || name.endsWith('.csv')) {
     return { text: '数据', cls: 'is-data' }
   }
   return { text: '文本', cls: 'is-txt' }

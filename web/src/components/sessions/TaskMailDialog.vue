@@ -217,6 +217,7 @@ defineExpose({ openMailDialog })
   flex-shrink: 0;
 
   &.is-pdf { background: #fff0ee; color: #cf2e2e; }
+  &.is-excel { background: #e8f7ee; color: #1a8a4b; }
   &.is-sup { background: #e8f1ff; color: #245fd6; }
   &.is-md { background: #ebf8f2; color: #18864b; }
   &.is-img { background: #f3ecff; color: #6c3fd1; }

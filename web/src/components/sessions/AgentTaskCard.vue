@@ -69,7 +69,7 @@ const inspectBtnLabel = computed(() => {
 </script>
 
 <template>
-  <div class="chat-task-unit">
+  <div class="chat-task-unit" :data-task-id="task.id">
     <!-- 上段：无框极简「执行过程」折叠条（DeepSeek 风格左竖引导线 + 中文阶段摘要） -->
     <div v-if="hasTracePanel" class="task-trace-accordion">
       <button

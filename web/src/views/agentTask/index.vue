@@ -13,9 +13,10 @@
             isMainLoad ? 'agent-task-layout1' : 'agent-task-layout',
             { 'has-task': activeTask },
             { 'isPanelCollapse': panelCollapsed },
+            { 'is-workbench-wide': activeTask && !panelCollapsed && workbenchExpandedWide },
             { 'is-resizing': isResizing }
           ]"
-          :style="splitLayoutStyle"
+          :style="effectiveSplitLayoutStyle"
       >
         <section v-if="!isMainLoad" class="panel chat-main" :class="{ 'is-empty': emptyConversation }">
           <div class="chat-heading">
@@ -25,11 +26,51 @@
             </div>
             <div class="chat-heading-right">
               <div v-if="tasks.length" class="chat-head-stats">
-                <span v-if="boardCounts.running" class="claw-stat-badge is-running">运行中 {{ boardCounts.running }}</span>
-                <span v-if="boardCounts.queued" class="claw-stat-badge is-queued">排队 {{ boardCounts.queued }}</span>
-                <span v-if="boardCounts.waitingHuman" class="claw-stat-badge is-waiting">待确认 {{ boardCounts.waitingHuman }}</span>
-                <span v-if="boardCounts.succeeded" class="claw-stat-badge is-done">已完成 {{ boardCounts.succeeded }}</span>
-                <span v-if="boardCounts.failed" class="claw-stat-badge is-failed">失败 {{ boardCounts.failed }}</span>
+                <button
+                  v-if="boardCounts.running"
+                  type="button"
+                  class="claw-stat-badge is-running"
+                  title="点击在任务看板中查看进行中任务"
+                  @click="openBoardWithFilter('active')"
+                >
+                  运行中 {{ boardCounts.running }}
+                </button>
+                <button
+                  v-if="boardCounts.queued"
+                  type="button"
+                  class="claw-stat-badge is-queued"
+                  title="点击在任务看板中查看进行中任务"
+                  @click="openBoardWithFilter('active')"
+                >
+                  排队 {{ boardCounts.queued }}
+                </button>
+                <button
+                  v-if="boardCounts.waitingHuman"
+                  type="button"
+                  class="claw-stat-badge is-waiting"
+                  title="点击在任务看板中查看待确认任务"
+                  @click="openBoardWithFilter('waiting_human')"
+                >
+                  待确认 {{ boardCounts.waitingHuman }}
+                </button>
+                <button
+                  v-if="boardCounts.succeeded"
+                  type="button"
+                  class="claw-stat-badge is-done"
+                  title="点击在任务看板中查看已完成任务"
+                  @click="openBoardWithFilter('succeeded')"
+                >
+                  已完成 {{ boardCounts.succeeded }}
+                </button>
+                <button
+                  v-if="boardCounts.failed"
+                  type="button"
+                  class="claw-stat-badge is-failed"
+                  title="点击在任务看板中查看异常中断任务"
+                  @click="openBoardWithFilter('abnormal')"
+                >
+                  失败 {{ boardCounts.failed }}
+                </button>
                 <button
                   type="button"
                   class="workbench-toggle-btn"
@@ -56,7 +97,7 @@
                       stroke-linejoin="round"
                     />
                   </svg>
-                  <span>{{ panelCollapsed ? `展开工作台 (${tasks.length})` : '收起工作台' }}</span>
+                  <span>{{ panelCollapsed ? `任务看板 (${tasks.length})` : '收起工作台' }}</span>
                 </button>
               </div>
               <small v-else>自由对话 · 复杂排查自动并行调度子智能体</small>
@@ -355,9 +396,18 @@
             :tool-name-map="toolNameMap"
             :stage-name-map="stageNameMap"
             :collapsed="panelCollapsed"
+            :mode="workbenchMode"
+            :board-filter="boardFilter"
+            :expanded-wide="workbenchExpandedWide"
+            :retrying-task-id="retryingTaskId"
             @toggle-collapse="panelCollapsed = !panelCollapsed"
             @select-task="selectTaskFromWorkbench"
             @cancel-task="handleCancelTask"
+            @retry-task="handleRetryTask"
+            @focus-review="focusHumanReview"
+            @update:mode="setWorkbenchMode"
+            @update:board-filter="setBoardFilter"
+            @toggle-wide="toggleWorkbenchWide"
           />
         </div>
       </div>
@@ -365,7 +415,7 @@
 </template>
 
 <script setup>
-import { onMounted, onActivated, ref } from 'vue'
+import { computed, onMounted, onActivated, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import useAgentStore from '@/stores/base/agent'
@@ -422,19 +472,29 @@ const {
   retryTarget
 } = useMessageDisplay({ conversation })
 
-// 3. 多子任务看板、右侧工作台与消息反向定位
+// 3. 多子任务看板、右侧工作台双视图与消息反向定位
 const {
   workspaceFiles,
   panelCollapsed,
   highlightedMessageId,
+  workbenchMode,
+  boardFilter,
+  workbenchExpandedWide,
+  retryingTaskId,
   taskMetaMap,
   tasks,
   boardCounts,
   activeTask,
+  setWorkbenchMode,
+  setBoardFilter,
+  openBoardWithFilter,
+  toggleWorkbenchWide,
   selectTask,
   selectTaskFromWorkbench,
+  focusHumanReview,
   refreshTaskBoard,
   handleCancelTask,
+  handleRetryTask,
   resetTaskBoard
 } = useConversationTaskBoard({
   conversation,
@@ -452,6 +512,15 @@ const {
 } = useSplitPaneResize({
   activeTask,
   panelCollapsed
+})
+
+const effectiveSplitLayoutStyle = computed(() => {
+  if (activeTask.value && !panelCollapsed.value && workbenchExpandedWide.value) {
+    return {
+      gridTemplateColumns: '0px 0px minmax(0, 1fr)'
+    }
+  }
+  return splitLayoutStyle.value
 })
 
 // 4. 后台轮询与终态补拉产物
@@ -2721,6 +2790,25 @@ onActivated(() => {
       transform: translateX(30px);
     }
   }
+  .agent-task-layout.is-workbench-wide {
+    gap: 0px;
+    grid-template-columns: 0px 0px minmax(0, 1fr);
+
+    .chat-main {
+      opacity: 0;
+      pointer-events: none;
+      overflow: hidden;
+      padding: 0;
+      border-width: 0;
+    }
+
+    .split-resizer {
+      width: 0;
+      opacity: 0;
+      pointer-events: none;
+      overflow: hidden;
+    }
+  }
   .agent-task-layout.is-resizing {
     transition: none !important;
     user-select: none;
@@ -3037,6 +3125,14 @@ onActivated(() => {
   font-weight: 600;
   padding: 2px 8px;
   border-radius: 999px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.15s ease, filter 0.15s ease;
+
+  &:hover {
+    filter: brightness(0.96);
+    border-color: currentColor;
+  }
 
   &.is-running { background: #e6f2ff; color: #1a6ce2; }
   &.is-queued { background: #fff7e6; color: #d46b08; }

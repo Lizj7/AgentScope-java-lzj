@@ -4,6 +4,7 @@ import {
   extractActiveRunningTool,
   extractAsyncServiceEvents,
   extractCotTextBlocks,
+  extractLatestCotPreview,
   isNearBottom,
   normalizeStageStatus
 } from './sessionTaskUtils'
@@ -37,7 +38,8 @@ const TASK_STATUS_LABELS = {
  */
 export function useTaskStagesAndCot(props) {
   const stagesExpanded = ref(true)
-  const cotExpanded = ref(true)
+  // 模型思考过程默认收起，按需点击展开
+  const cotExpanded = ref(false)
   const stagesScrollRef = ref(null)
   const cotScrollRef = ref(null)
   const stagesPinnedToBottom = ref(true)
@@ -76,13 +78,13 @@ export function useTaskStagesAndCot(props) {
   )
 
   const stages = computed(() => {
-    const results = latestStageResults(props.task.stageResults ?? []).map((item) => {
-      const isCurrent = item.stageCode === props.task.currentStage
-      const rawStatus = isCurrent ? props.task.status : item.status
+    const results = latestStageResults(props.task?.stageResults ?? []).map((item) => {
+      const isCurrent = item.stageCode === props.task?.currentStage
+      const rawStatus = isCurrent ? props.task?.status : item.status
       return {
         code: item.stageCode,
         name:
-          props.stageNameMap[item.stageCode] ||
+          props.stageNameMap?.[item.stageCode] ||
           item.stageName ||
           stageLabel(item.stageCode),
         status: normalizeStageStatus(rawStatus),
@@ -92,15 +94,15 @@ export function useTaskStagesAndCot(props) {
       }
     })
     if (
-      props.task.currentStage &&
-      !results.some((item) => item.code === props.task.currentStage)
+      props.task?.currentStage &&
+      !results.some((item) => item.code === props.task?.currentStage)
     ) {
       results.push({
-        code: props.task.currentStage,
+        code: props.task?.currentStage,
         name:
-          props.stageNameMap[props.task.currentStage] ||
-          stageLabel(props.task.currentStage),
-        status: normalizeStageStatus(props.task.status)
+          props.stageNameMap?.[props.task?.currentStage] ||
+          stageLabel(props.task?.currentStage),
+        status: normalizeStageStatus(props.task?.status)
       })
     }
     return results
@@ -126,6 +128,14 @@ export function useTaskStagesAndCot(props) {
     return '模型正在思考分析中…'
   })
 
+  const cotPreviewText = computed(() =>
+    extractLatestCotPreview(
+      cotTextBlocks.value,
+      cotLiveStatusText.value,
+      props.task?.status === 'running'
+    )
+  )
+
   function onStagesScroll() {
     stagesPinnedToBottom.value = isNearBottom(stagesScrollRef.value)
   }
@@ -148,6 +158,14 @@ export function useTaskStagesAndCot(props) {
     }
   }
 
+  function toggleCot() {
+    cotExpanded.value = !cotExpanded.value
+    if (cotExpanded.value) {
+      cotPinnedToBottom.value = true
+      scrollCotToBottom()
+    }
+  }
+
   const stagesScrollSignature = computed(() => {
     const list = stages.value
     const last = list[list.length - 1]
@@ -163,13 +181,12 @@ export function useTaskStagesAndCot(props) {
   watch(
     () => props.task?.id,
     async () => {
+      // 切换任务时强制重置思考过程为收起状态，避免跨任务铺满推理流
+      cotExpanded.value = false
       stagesPinnedToBottom.value = true
       cotPinnedToBottom.value = true
       if (stagesExpanded.value) {
         await scrollStagesToBottom()
-      }
-      if (cotExpanded.value) {
-        await scrollCotToBottom()
       }
     },
     { immediate: true }
@@ -204,6 +221,8 @@ export function useTaskStagesAndCot(props) {
     stages,
     cotTextBlocks,
     activeRunningTool,
-    cotLiveStatusText
+    cotLiveStatusText,
+    cotPreviewText,
+    toggleCot
   }
 }
