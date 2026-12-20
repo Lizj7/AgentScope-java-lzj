@@ -151,7 +151,8 @@ public class SessionCommandRepository {
                                         nullableObject(data.getWorkflowSpecJson()),
                                         nullableObject(data.getWorkflowStateJson()),
                                         jsonColumnMapper.arrayNode(data.getBindingSnapshotJson()),
-                                        data.getOperNo()));
+                                        data.getOperNo(),
+                                        data.getConversationId()));
     }
 
     /** 按人工交互 ID 加悲观行锁查询。 */
@@ -343,7 +344,25 @@ public class SessionCommandRepository {
             JsonNode workflowSpecJson,
             JsonNode workflowStateJson,
             JsonNode bindingSnapshotJson,
-            String operNo) {}
+            String operNo,
+            String conversationId) {
+
+        /** 兼容未传入 conversationId 的历史调用与测试夹具。 */
+        public LockedSession(
+                String id,
+                String agentId,
+                String status,
+                String currentStage,
+                String inputText,
+                JsonNode stateJson,
+                JsonNode workflowSpecJson,
+                JsonNode workflowStateJson,
+                JsonNode bindingSnapshotJson,
+                String operNo) {
+            this(id, agentId, status, currentStage, inputText, stateJson, workflowSpecJson,
+                    workflowStateJson, bindingSnapshotJson, operNo, null);
+        }
+    }
 
     /** 持有行锁期间读取的人工交互请求。 */
     public record LockedInteraction(

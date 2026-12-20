@@ -5,6 +5,7 @@ import com.hzbank.risk.newsagent.runtime.StageArtifactResolver.ResolvedArtifact;
 import com.hzbank.risk.newsagent.runtime.StageArtifactResolver.StageArtifactException;
 import com.hzbank.risk.newsagent.workflow.platform.WorkflowGuard;
 import io.agentscope.core.message.ToolResultBlock;
+import io.agentscope.core.message.ToolUseBlock;
 import io.agentscope.core.permission.PermissionContextState;
 import io.agentscope.core.permission.PermissionDecision;
 import io.agentscope.core.state.AgentState;
@@ -211,10 +212,15 @@ public final class PublishStageResultTool extends ToolBase {
         var pending = guard.pendingGateRejection();
         boolean alreadyPublished = guard.state().getCompletedStageOutputs().contains(stageCode);
         String stageResultId = com.hzbank.risk.newsagent.util.IdGenerator.stageResultId();
+        receipt.put("accepted", true);
+        receipt.put("stage_code", stageCode);
+        receipt.put("stage_result_id", stageResultId);
+        ToolResultBlock receiptBlock = context.gateResult(id, getName(), receipt);
         try {
             guard.recordStageOutput(stageCode);
             guard.refreshGateRejection(state);
-            persistResult(context, state, persisted, stageCode, stageResultId);
+            persistResult(context, state, persisted, stageCode, stageResultId,
+                    parameter.getToolUseBlock(), receiptBlock);
         } catch (RuntimeException exception) {
             // 落库失败不能留下准出证据，也不能移除更早已发布的产物。
             if (!alreadyPublished) {
@@ -223,15 +229,12 @@ public final class PublishStageResultTool extends ToolBase {
             guard.state().setPendingGateRejection(pending);
             throw exception;
         }
-        receipt.put("accepted", true);
-        receipt.put("stage_code", stageCode);
-        receipt.put("stage_result_id", stageResultId);
-        return Mono.just(context.gateResult(id, getName(), receipt));
+        return Mono.just(receiptBlock);
     }
 
-    /** 【响应式发布工具回调】产物与更新后的门禁检查点同时落库。 */
+    /** 【响应式发布工具回调】产物与已闭合本次回执的门禁检查点同时落库。 */
     private void persistResult(RuntimeExecutionContext context, AgentState state, Map<String, Object> input,
-            String stageCode, String stageResultId) {
+            String stageCode, String stageResultId, ToolUseBlock call, ToolResultBlock receiptBlock) {
         context.journalService()
                 .persistStageResult(
                         stageResultId,
@@ -243,7 +246,7 @@ public final class PublishStageResultTool extends ToolBase {
                         text(input, "summary"),
                         text(input, "content_markdown"),
                         input.getOrDefault("data", Map.of()),
-                        context.stateCodec().encode(state, context.checkpointEnvelope()),
+                        context.encodeStateWithToolResult(state, call, receiptBlock),
                         context.objectMapper().valueToTree(context.workflowGuard().state()));
     }
 

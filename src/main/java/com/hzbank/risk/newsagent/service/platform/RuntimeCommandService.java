@@ -180,7 +180,7 @@ public class RuntimeCommandService {
             throw conflictException(ErrorMessages.WORKFLOW_IS_ALREADY_AT_A_TERMINAL_STAGE);
         }
         String prompt = buildContinuationPrompt(guard, restoredState);
-        String conversationId = chatRepository.findConversationIdBySessionId(sessionId);
+        String conversationId = resolveConversationId(session);
         String runId =
                 sessionCommandRepository.startRecoveryRun(session, agent.modelName(), prompt);
         RuntimeCheckpoint checkpoint =
@@ -251,7 +251,7 @@ public class RuntimeCommandService {
             guard.recordHumanInteraction(interactionType);
         }
         JsonNode updatedWorkflowState = objectMapper.valueToTree(guard.state());
-        String conversationId = chatRepository.findConversationIdBySessionId(sessionId);
+        String conversationId = resolveConversationId(session);
         ResumeRun resume =
                 sessionCommandRepository.consumeInteraction(
                         session, interaction, agent.modelName(), response, updatedWorkflowState);
@@ -337,6 +337,14 @@ public class RuntimeCommandService {
         return configurationRepository
                 .findCurrentAgent(agentId)
                 .orElseThrow(() -> new ResourceNotFoundException(ErrorMessages.AGENT_NOT_FOUND));
+    }
+
+    /** 优先使用会话表自身记录的 conversation_id（主子智能体任务），缺失时回退查询旧聊天消息表。 */
+    private String resolveConversationId(LockedSession session) {
+        if (session.conversationId() != null && !session.conversationId().isBlank()) {
+            return session.conversationId().trim();
+        }
+        return chatRepository == null ? null : chatRepository.findConversationIdBySessionId(session.id());
     }
 
     /** 校验会话具备可用的 Java 运行时检查点与工作流状态，不满足时抛出 409。 */

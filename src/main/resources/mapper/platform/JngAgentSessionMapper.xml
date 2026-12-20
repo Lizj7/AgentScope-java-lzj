@@ -25,6 +25,7 @@
         <result column="binding_snapshot_json" property="bindingSnapshotJson"/>
         <result column="oper_no" property="operNo"/>
         <result column="sandbox_id" property="sandboxId"/>
+        <result column="conversation_id" property="conversationId"/>
     </resultMap>
 
     <resultMap id="expiredSessionResult" type="com.hzbank.risk.newsagent.mapper.platform.projection.ExpiredSessionProjection" autoMapping="false">
@@ -69,7 +70,8 @@
 
     <select id="lockSessionById" resultMap="lockSessionResult">
         SELECT id, agent_id, status, current_stage, input_text, state_json,
-               workflow_spec_json, workflow_state_json, binding_snapshot_json, oper_no, sandbox_id
+               workflow_spec_json, workflow_state_json, binding_snapshot_json, oper_no, sandbox_id,
+               conversation_id
         FROM jng_agent_session
         WHERE id = #{id}
         FOR UPDATE

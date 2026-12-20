@@ -44,10 +44,11 @@ public final class UpdateStageTool extends ToolBase {
         AgentState state = parameter.getRuntimeContext().getAgentState();
         String target = String.valueOf(parameter.getInput().getOrDefault("stage_code", ""));
         Map<String, Object> result = context.workflowGuard().transition(target, state);
+        ToolResultBlock receipt = context.gateResult(parameter.getToolUseBlock().getId(), getName(), result);
         if (Boolean.TRUE.equals(result.get("accepted"))) {
-            context.persistStageUpdate(state);
+            context.persistStageUpdate(state, parameter.getToolUseBlock(), receipt);
         }
-        return Mono.just(context.gateResult(parameter.getToolUseBlock().getId(), getName(), result));
+        return Mono.just(receipt);
     }
 
     /** 【响应式异步权限校验 | 返回 Mono】工作流阶段更新属于平台内部事件，默认放行。 */

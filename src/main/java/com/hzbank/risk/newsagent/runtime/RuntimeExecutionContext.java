@@ -7,9 +7,13 @@ import com.hzbank.risk.newsagent.common.platform.constant.ErrorMessages;
 import com.hzbank.risk.newsagent.runtime.RuntimeModels.PlatformEvent;
 import com.hzbank.risk.newsagent.service.platform.RuntimeJournalService;
 import com.hzbank.risk.newsagent.workflow.platform.WorkflowGuard;
+import io.agentscope.core.message.Msg;
+import io.agentscope.core.message.MsgRole;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.message.ToolResultState;
+import io.agentscope.core.message.ToolUseBlock;
 import io.agentscope.core.state.AgentState;
+import io.agentscope.core.tool.ToolResultMessageBuilder;
 import lombok.extern.slf4j.Slf4j;
 
 import java.nio.file.Path;
@@ -41,12 +45,57 @@ public record RuntimeExecutionContext(
 
     /** 【响应式阶段工具回调】持久化阶段和 SDK 状态，保证检查点可恢复。 */
     public void persistStageUpdate(AgentState state) {
+        persistStageUpdate(state, null, null);
+    }
+
+    /** 【响应式阶段工具回调】持久化阶段和包含本次工具回执的独立 SDK 状态快照。 */
+    public void persistStageUpdate(AgentState state, ToolUseBlock call, ToolResultBlock receipt) {
         journalService.persistStageUpdate(
                 sessionId,
                 runId,
                 workflowGuard.state().getCurrentStage(),
-                stateCodec.encode(state, checkpointEnvelope),
+                encodeStateWithToolResult(state, call, receipt),
                 objectMapper.valueToTree(workflowGuard.state()));
+    }
+
+    /** 克隆状态并补齐当前工具回执，避免落库检查点残留 pending tool call 且不污染运行中 state。 */
+    JsonNode encodeStateWithToolResult(AgentState state, ToolUseBlock call, ToolResultBlock receipt) {
+        if (call == null || receipt == null) {
+            return stateCodec.encode(state, checkpointEnvelope);
+        }
+        AgentState snapshot = AgentState.fromJsonString(state.toJson());
+        List<Msg> context = snapshot.contextMutable();
+        String callId = call.getId();
+        boolean alreadyPresent = context.stream()
+                .flatMap(msg -> msg.getContentBlocks(ToolResultBlock.class).stream())
+                .anyMatch(block -> callId != null && callId.equals(block.getId()));
+        if (!alreadyPresent) {
+            int assistantIndex = -1;
+            String assistantName = "platform";
+            for (int i = context.size() - 1; i >= 0; i--) {
+                Msg message = context.get(i);
+                if (message.getRole() == MsgRole.ASSISTANT
+                        && message.getContentBlocks(ToolUseBlock.class).stream()
+                                .anyMatch(block -> callId != null && callId.equals(block.getId()))) {
+                    assistantIndex = i;
+                    if (message.getName() != null && !message.getName().isBlank()) {
+                        assistantName = message.getName();
+                    }
+                    break;
+                }
+            }
+            Msg toolMsg = ToolResultMessageBuilder.buildToolResultMsg(receipt, call, assistantName);
+            if (assistantIndex >= 0) {
+                int insertAt = assistantIndex + 1;
+                while (insertAt < context.size() && context.get(insertAt).getRole() == MsgRole.TOOL) {
+                    insertAt++;
+                }
+                context.add(insertAt, toolMsg);
+            } else {
+                context.add(toolMsg);
+            }
+        }
+        return stateCodec.encode(snapshot, checkpointEnvelope);
     }
 
     /** 【工具回调或门禁异步调度】审计异常不影响原工具的拒绝结果。 */

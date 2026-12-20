@@ -54,6 +54,7 @@ import io.agentscope.harness.agent.HarnessAgent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 import reactor.core.publisher.Flux;
 
@@ -591,5 +592,144 @@ class WorkflowGuardAndGateTest {
                 codec.encode(state), checkpoint.workflowSpec(), mapper.valueToTree(completed), binding, null);
         when(commands.lockSession("session")).thenReturn(Optional.of(finished));
         assertThrows(ApiRequestException.class, () -> service.retrySession("session"));
+    }
+
+    @Test
+    void updateStageCheckpointClosesReceiptWithoutMutatingLiveState() {
+        var guard = new WorkflowGuard(new WorkflowManifestValidator().parse("""
+                ---
+                workflow:
+                  initial: first
+                  stages:
+                    first:
+                      next: [last]
+                    last:
+                      terminal: true
+                ---
+                """), null);
+        var execution = new RuntimeExecutionContext("session", "run", guard, codec, journal, mapper,
+                codec.emptyEnvelope());
+        var call = call("upd-1", "UpdateStage", Map.of("stage_code", "last", "stage_name", "last"));
+        state.contextMutable().add(Msg.builder().name("fixture").role(MsgRole.ASSISTANT).content(call).build());
+        int liveSizeBefore = state.getContext().size();
+        var runtimeContext = RuntimeContext.builder().userId("platform").sessionId("session")
+                .agentState(state).put(RuntimeExecutionContext.class, execution).build();
+
+        var result = new UpdateStageTool().callAsync(ToolCallParam.builder()
+                .runtimeContext(runtimeContext).toolUseBlock(call).input(call.getInput()).build()).block();
+        assertEquals(ToolResultState.SUCCESS, result.getState());
+        assertEquals(liveSizeBefore, state.getContext().size());
+
+        var encodedState = ArgumentCaptor.forClass(JsonNode.class);
+        verify(journal).persistStageUpdate(eq("session"), eq("run"), eq("last"), encodedState.capture(), any());
+        AgentState saved = codec.decode(encodedState.getValue(), "session");
+        var receipts = saved.getContext().stream()
+                .flatMap(msg -> msg.getContentBlocks(ToolResultBlock.class).stream())
+                .toList();
+        assertEquals(1, receipts.size());
+        assertEquals("upd-1", receipts.get(0).getId());
+        assertEquals(ToolResultState.SUCCESS, receipts.get(0).getState());
+    }
+
+    @Test
+    void recoveryClosesPendingCallsAndPreservesHandoffForHarnessAndSupervisorConversationId() throws Exception {
+        var workflowSpec = new WorkflowManifestValidator().parse("""
+                ---
+                workflow:
+                  initial: first
+                  stages:
+                    first:
+                      next: [last]
+                      exit_requires: {stage_output: true}
+                    last:
+                      terminal: true
+                ---
+                """);
+        var guard = new WorkflowGuard(workflowSpec, null);
+        var firstPub = call("pub-1", "PublishStageResult", Map.of(
+                "stage_code", "first", "stage_name", "first", "summary", "摘要", "content_markdown", "正文"));
+        var dangling = call("tool-dangling", "bd_search", Map.of("query", "恒大"));
+        state.contextMutable().add(Msg.builder().name("user").role(MsgRole.USER).textContent("go").build());
+        state.contextMutable().add(Msg.builder().name("fixture").role(MsgRole.ASSISTANT)
+                .content(List.of(firstPub, dangling)).build());
+        state.contextMutable().add(Msg.builder().name("fixture").role(MsgRole.TOOL)
+                .content(ToolResultBlock.text(
+                                "{\"accepted\":true,\"stage_code\":\"first\",\"stage_result_id\":\"sr-1\"}")
+                        .withIdAndName("pub-1", "PublishStageResult").withState(ToolResultState.SUCCESS)).build());
+        var update = call("upd-pending", "UpdateStage", Map.of("stage_code", "last", "stage_name", "last"));
+        state.contextMutable().add(Msg.builder().name("fixture").role(MsgRole.ASSISTANT).content(update).build());
+        guard.recordStageOutput("first");
+        guard.transition("last", state);
+
+        AgentScopeRuntime.closePendingToolCallsForRecovery(state, guard, mapper);
+        // 早期插入 1 条合成 ERROR 回执后，stageStartedAtContextIndex 必须同步右移 1。
+        assertEquals(5, guard.state().getStageStartedAtContextIndex());
+        var allResults = state.getContext().stream()
+                .flatMap(msg -> msg.getContentBlocks(ToolResultBlock.class).stream())
+                .collect(Collectors.toMap(ToolResultBlock::getId, Function.identity()));
+        assertEquals(ToolResultState.ERROR, allResults.get("tool-dangling").getState());
+        assertEquals(ToolResultState.SUCCESS, allResults.get("upd-pending").getState());
+        assertTrue(((TextBlock) allResults.get("upd-pending").getOutput().get(0)).getText().contains("last"));
+
+        var seenMessages = new AtomicReference<List<Msg>>();
+        Model model = new Model() {
+            @Override
+            public String getModelName() {
+                return "scripted";
+            }
+
+            @Override
+            public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+                seenMessages.set(messages);
+                return Flux.just(ChatResponse.builder().id("end")
+                        .content(List.of(TextBlock.builder().text("done").build())).build());
+            }
+        };
+        var runtimeContext = RuntimeContext.builder().userId("platform").sessionId("session").agentState(state)
+                .put(RuntimeExecutionContext.class, new RuntimeExecutionContext(
+                        "session", "run", guard, codec, journal, mapper, codec.emptyEnvelope())).build();
+        try (var agent = HarnessAgent.builder().name("fixture").agentId("fixture").sysPrompt("sys")
+                .model(model).toolkit(new Toolkit()).maxIters(3)
+                .stateStore(AgentScopeRuntime.workflowStore(state))
+                .enablePendingToolRecovery(false).disableDynamicSkills().disableDefaultWorkspaceSkills()
+                .disableMemoryTools().disableMemoryHooks().disableTranscript().disableSessionPersistence()
+                .disableWorkspaceContext().disableAtPathExpansion().disableToolsConfig().disableFilesystemTools()
+                .disableShellTool().disableSubagents().disableDynamicSubagents().disableCompaction()
+                .disableToolResultEviction().middleware(new StageContextMiddleware(2000)).build()) {
+            agent.streamEvents(List.of(Msg.builder().role(MsgRole.USER).name("user").textContent("continue").build()),
+                    runtimeContext).blockLast();
+        }
+        String joined = seenMessages.get().stream()
+                .flatMap(msg -> msg.getContentBlocks(ToolResultBlock.class).stream())
+                .map(block -> ((TextBlock) block.getOutput().get(0)).getText())
+                .collect(Collectors.joining("\n"));
+        assertTrue(joined.contains("previous_stage_results"));
+        assertTrue(joined.contains("sr-1"));
+
+        // Supervisor 任务的 conversation_id 存在 jng_agent_session 表，retrySession 必须优先使用。
+        var configuration = mock(RuntimeConfigurationRepository.class);
+        var binding = mapper.createObjectNode();
+        when(configuration.findPinnedAgent("fixture", binding)).thenReturn(
+                new AgentDefinition("fixture", "fixture", "sys", "model", 0.0, 5, List.of(), List.of()));
+        var commands = mock(SessionCommandRepository.class);
+        var queries = mock(SessionQueryRepository.class);
+        var chatRepository = mock(ChatRepository.class);
+        var view = mock(AgentSessionView.class);
+        when(queries.findById("session")).thenReturn(Optional.of(view));
+        when(chatRepository.findConversationIdBySessionId("session")).thenReturn(null);
+        var failed = new LockedSession("session", "fixture", RecordStatus.FAILED, "first", "go",
+                codec.encode(state), mapper.valueToTree(workflowSpec),
+                mapper.valueToTree(WorkflowState.initial("first")), binding, "local-dev", "conv-from-session");
+        when(commands.lockSession("session")).thenReturn(Optional.of(failed));
+        when(commands.startRecoveryRun(eq(failed), eq("model"), any())).thenReturn("run-2");
+        when(commands.checkpoint(eq(failed), eq("run-2"), any(), eq("conv-from-session"), any()))
+                .thenReturn(new RuntimeCheckpoint("session", "run-2", "fixture", "conv-from-session",
+                        "local-dev", "go", codec.encode(state), mapper.valueToTree(workflowSpec),
+                        mapper.valueToTree(WorkflowState.initial("first")), binding, null));
+        var service = new RuntimeCommandService(null, configuration, commands, queries, null, journal,
+                null, codec, mock(SessionExecutionCoordinator.class), null, null, mapper, null,
+                chatRepository, null, null);
+        assertSame(view, service.retrySession("session"));
+        verify(commands).checkpoint(eq(failed), eq("run-2"), any(), eq("conv-from-session"), any());
     }
 }

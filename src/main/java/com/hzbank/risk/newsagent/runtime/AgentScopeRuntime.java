@@ -62,6 +62,7 @@ import io.agentscope.core.permission.PermissionContextState;
 import io.agentscope.core.permission.PermissionRule;
 import io.agentscope.core.state.AgentState;
 import io.agentscope.core.state.InMemoryAgentStateStore;
+import io.agentscope.core.tool.ToolResultMessageBuilder;
 import io.agentscope.core.tool.Toolkit;
 import io.agentscope.extensions.model.openai.OpenAIChatModel;
 import io.agentscope.extensions.model.openai.exception.OpenAIException;
@@ -304,6 +305,9 @@ public class AgentScopeRuntime {
         // === 4. 构建/恢复 AgentState ===
         // 首次运行时为全新 state；恢复运行（如重试、中断恢复）时从 checkpoint 解码
         AgentState restored = stateCodec.decode(checkpoint.agentState(), checkpoint.sessionId());
+        if (restored != null && checkpoint.externalResult() == null) {
+            closePendingToolCallsForRecovery(restored, guard, objectMapper);
+        }
         AgentState agentState = restored;
         if (agentState == null) {
             agentState =
@@ -538,6 +542,102 @@ public class AgentScopeRuntime {
         // 环境时钟：事件理解等 agent 在涉及时效判断时自主调用，避免模型猜测日期。
         toolkit.registerAgentTool(new GetCurrentTimeTool());
         return toolkit;
+    }
+
+    /**
+     * 恢复失败检查点时补齐历史中缺失回执的 tool_use（人工审核恢复不调用本方法）。
+     * 对已被检查点确认生效的阶段推进/发布合成 SUCCESS，其余中断调用合成 ERROR。
+     */
+    static void closePendingToolCallsForRecovery(AgentState state, WorkflowGuard guard, ObjectMapper mapper) {
+        if (state == null || state.getContext().isEmpty()) {
+            return;
+        }
+        List<Msg> original = state.getContext();
+        Set<String> resolvedIds = new LinkedHashSet<>();
+        for (Msg message : original) {
+            for (ToolResultBlock result : message.getContentBlocks(ToolResultBlock.class)) {
+                if (result.getId() != null) {
+                    resolvedIds.add(result.getId());
+                }
+            }
+        }
+        List<Msg> rebuilt = new ArrayList<>(original.size());
+        int boundary = guard == null ? 0 : guard.state().getStageStartedAtContextIndex();
+        int boundaryShift = 0;
+        int index = 0;
+        while (index < original.size()) {
+            Msg message = original.get(index);
+            rebuilt.add(message);
+            index++;
+            if (message.getRole() != MsgRole.ASSISTANT) {
+                continue;
+            }
+            List<ToolUseBlock> pendingCalls = message.getContentBlocks(ToolUseBlock.class).stream()
+                    .filter(call -> call.getId() != null && !resolvedIds.contains(call.getId()))
+                    .toList();
+            if (pendingCalls.isEmpty()) {
+                continue;
+            }
+            while (index < original.size() && original.get(index).getRole() == MsgRole.TOOL) {
+                rebuilt.add(original.get(index));
+                index++;
+            }
+            String assistantName = message.getName() == null || message.getName().isBlank()
+                    ? "platform" : message.getName();
+            int insertedCount = 0;
+            for (ToolUseBlock call : pendingCalls) {
+                ToolResultBlock synthetic = buildRecoveryToolResult(call, guard, mapper);
+                rebuilt.add(ToolResultMessageBuilder.buildToolResultMsg(synthetic, call, assistantName));
+                resolvedIds.add(call.getId());
+                insertedCount++;
+            }
+            if (guard != null && index < boundary) {
+                boundaryShift += insertedCount;
+            }
+        }
+        if (rebuilt.size() != original.size()) {
+            List<Msg> mutable = state.contextMutable();
+            mutable.clear();
+            mutable.addAll(rebuilt);
+            if (guard != null && boundaryShift > 0) {
+                guard.state().setStageStartedAtContextIndex(boundary + boundaryShift);
+            }
+            LOGGER.warn("Closed {} pending tool call(s) in recovered checkpoint for session {}",
+                    rebuilt.size() - original.size(), state.getSessionId());
+        }
+    }
+
+    /** 根据检查点状态构造合成回执，确保已生效的阶段推进仍兼容 StageContextMiddleware 交接。 */
+    private static ToolResultBlock buildRecoveryToolResult(
+            ToolUseBlock call, WorkflowGuard guard, ObjectMapper mapper) {
+        String name = call.getName();
+        String requestedStage = ToolBatchSupport.argument(call, "stage_code").strip();
+        Map<String, Object> payload = new LinkedHashMap<>();
+        ToolResultState resultState;
+        if (guard != null && "UpdateStage".equals(name)
+                && guard.state().getCurrentStage().equals(requestedStage)) {
+            payload.put("accepted", true);
+            payload.put("current_stage", guard.state().getCurrentStage());
+            payload.put("allowed_next", guard.allowedNext());
+            payload.put("recovered_from_checkpoint", true);
+            resultState = ToolResultState.SUCCESS;
+        } else if (guard != null && "PublishStageResult".equals(name)
+                && guard.state().getCompletedStageOutputs().contains(guard.state().getCurrentStage())
+                && PublishStageResultTool.matchesCurrentStage(guard, requestedStage)) {
+            payload.put("accepted", true);
+            payload.put("stage_code", guard.state().getCurrentStage());
+            payload.put("recovered_from_checkpoint", true);
+            resultState = ToolResultState.SUCCESS;
+        } else {
+            payload.put("accepted", false);
+            payload.put("error", "interrupted_before_completion");
+            payload.put("message", "Previous run terminated before this tool call completed; "
+                    + "re-run if still required.");
+            resultState = ToolResultState.ERROR;
+        }
+        return ToolResultBlock.text(mapper.valueToTree(payload).toString())
+                .withIdAndName(call.getId(), name)
+                .withState(resultState);
     }
 
     /**

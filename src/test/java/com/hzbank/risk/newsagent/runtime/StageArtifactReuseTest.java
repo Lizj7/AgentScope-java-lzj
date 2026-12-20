@@ -492,6 +492,29 @@ class StageArtifactReuseTest {
         }
     }
 
+    @Test
+    void publishCheckpointClosesCurrentToolResultWithoutMutatingLiveState() throws Exception {
+        Files.writeString(temp.resolve(FILE), "{\"ok\":true}");
+        var request = publish(Map.of(REF, FILE));
+        state.contextMutable().add(Msg.builder().name("fixture").role(MsgRole.ASSISTANT).content(request).build());
+        int liveSizeBefore = state.getContext().size();
+
+        var result = invoke(new PublishStageResultTool(), request);
+        assertEquals(ToolResultState.SUCCESS, result.getState());
+        assertEquals(liveSizeBefore, state.getContext().size());
+
+        var encodedState = ArgumentCaptor.forClass(JsonNode.class);
+        verify(journal).persistStageResult(any(), eq("session"), eq("run"), eq("first"), any(), any(),
+                eq("摘要"), any(), any(), encodedState.capture(), any());
+        AgentState saved = codec.decode(encodedState.getValue(), "session");
+        var savedResults = saved.getContext().stream()
+                .flatMap(msg -> msg.getContentBlocks(ToolResultBlock.class).stream())
+                .toList();
+        assertEquals(1, savedResults.size());
+        assertEquals(request.getId(), savedResults.get(0).getId());
+        assertEquals(ToolResultState.SUCCESS, savedResults.get(0).getState());
+    }
+
     /** 下游从真实模型请求的交接摘要取结果 ID，再跟随工具返回的分页偏移。 */
     private final class ScriptedModel implements Model {
         private final StringBuilder fullData = new StringBuilder();
