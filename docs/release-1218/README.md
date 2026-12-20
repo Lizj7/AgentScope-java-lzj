@@ -27,7 +27,7 @@
 | 报表导出 | 排查名单 Excel 样式与表头调整 | ✅ 已完成 | 统一各列左对齐，在用信余额表头标明单位 |
 | 报表导出 | 排查报告 PDF 新模板重构与关联关系/传导路径扩展 | ✅ 已完成 | A4 横排、双字重思源宋体真粗体、页眉居中藏青「风险部预警监测中心」、经办人反查推送人、去二章且排查名单换页、PDF 10 列 & Excel 11 列（含关联关系/传导路径） |
 | 沙箱兼容 | OpenSandbox 元数据标签合规清洗修复 | ✅ 已完成 | 兼容中文/全角等非 ASCII 智能体展示名（如 v2 `舆情风险排查（阶段四Service化）`），避免 OpenSandbox 创建沙箱报 `400 INVALID_METADATA_LABEL` |
-| 前端体验 | PC 与手机端任务看板重构 + 「模型思考过程」默认隐藏（Item 9） | ✅ 已完成 | PC 双视图看板（宽屏展开 + 4 态筛选 + 卡片快捷操作与产物芯片）、手机端全屏工作台任务看板、双端 CoT 默认收起与切换重置，修复手机端 `waiting_async_job` 轮询与误显「已终止」缺陷（0 后端改动，0 新增依赖） |
+| 前端体验 | PC 与手机端任务看板重构 + 「模型思考过程」默认隐藏（Item 9 / Item 10） | ✅ 已完成 | PC 工作台升级为单页三段式统一布局（取消双 Tab，顶部默认 1/3 高度可放大/拖拽任务看板 + 中区详情与默认折叠思考过程 + 底部固定工作区产物）；手机端全屏工作台任务看板与 `waiting_async_job` 轮询/误显修复（0 后端改动，0 新增依赖） |
 | 运行时（Item 8） | 多 Run 时间线与阶段四回执 | ✅ 已完成 | 保留异步及人工恢复前的思考和进度，修复过程归档，补全分布统计与工具路径提示 |
 | v2 编排（Item 8） | 四阶段 SKILL 耗时优化 | ✅ 已完成 | 交接已核验来源与传导依据，减少重复搜索、串行读取和恢复后反复查文件 |
 
@@ -326,6 +326,7 @@
    - 聊天顶栏 `.claw-stat-badge` 改为可点击按钮，点击直达工作台看板对应筛选 Tab；
    - 新增 `TaskBoardView.vue` 与 4 层结构 `TaskBoardCard.vue`（状态+标题+智能体 / 阶段与异步进度条 / 耗时+更新时间+PDF/Excel/MD 快捷预览下载芯片 / 停止、取消排队、重试、发邮件、查看详情）；详情顶栏改为「← 返回看板 + 任务切换下拉器」并补齐失败「重试」与「去确认」入口；
    - `fileHelper.js` 与 `TaskMailDialog.vue` 将 `.xlsx/.xls` 细分为独立绿色 `Excel` 徽章；`useTaskStagesAndCot.js` 补齐 `props.task` 可选链空值防御。
+   - **单页三段式统一布局重构（Item 10）**：取消 `[任务看板 N | 当前详情]` 双 Tab 切换与详情子导航，重构为极简统一顶栏 + **顶部任务看板**（≥2 个任务默认约 1/3 高度、单任务紧凑贴合、支持「放大列表 / 还原」至 70% 与垂直拖拽分隔条调高，双击恢复 1/3，动态钳制预留中区 ≥156px 防裁切；卡片收紧为紧凑 3 行且单击即联动选中，放大态双击或点「查看进展」还原聚焦）+ **中区当前选中任务详情**（单行任务头、独立滚动阶段区保底 `min-height: 76px`、默认折叠思考过程条，展开态限高且若上区放大或超过 45% 自动还原 1/3 防压扁）+ **底部固定工作区产物区**（常驻最底部独立滚动，支持作用域切换与当前任务产物高亮、PDF/Excel/MD 徽章与预览/下载/发邮件）。涉及 6 个 `web/` 文件，内网 SQL：无。
 3. **手机端全屏工作台任务看板与 `waiting_async_job` 全链路修复（`feat(mobile)` 提交）**：
    - 保留 `FSHeaderTagBar` 右侧入口（升级为 `工作台(N)`）打开全屏独立页面 `TaskOverviewView.vue`（`van-popup position="right" width:100% height:100%`），顶部内置分段 Tab **`任务看板 (N)` | `工作区产物 (M)`** + 4 态横向滑动筛选条 + 紧凑任务卡片（状态胶囊、异步进度条、耗时、产物快捷预览芯片、停止/重试/发邮件/查看详情），点击卡片进入全屏 `SubtaskProgressView.vue` 并保留看板筛选态；
    - 升级 `SubtaskProgressView.vue`：补齐 `waiting_async_job` 进度区块与停止按钮、挂载默认折叠的 `ThoughtProcess.vue`（`v-if="visible"` 确保重进与切换任务均自动重置）与本任务产物快捷入口；
@@ -336,9 +337,10 @@
    - PC 端折叠态释放空间给执行阶段与工作区产物区（`.wb-file-rows` `max-height` 提至 `210px`），展开态限高 `36% / max-height: 300px`，不再 50/50 强压阶段区；手机端 `ThoughtProcess.vue` 补齐 `task?.status` / `events?.length` 空值防御。
 
 #### 涉及文件
-- **PC 端 `web/`（commit `1e8b2b2`）**：
+- **PC 端 `web/`（commit `1e8b2b2`；Item 10 单页三段式重构涉及 6 个文件，内网 SQL：无）**：
   - 新增：`web/src/components/sessions/TaskBoardCard.vue`、`web/src/components/sessions/TaskBoardView.vue`
   - 修改：`web/src/components/sessions/TaskProgressPanel.vue`、`web/src/components/sessions/TaskMailDialog.vue`、`web/src/components/sessions/AgentTaskCard.vue`、`web/src/composables/sessions/sessionTaskUtils.js`、`web/src/composables/sessions/useTaskStagesAndCot.js`、`web/src/composables/agentTask/conversation/useConversationTaskBoard.js`、`web/src/utils/fileHelper.js`、`web/src/views/agentTask/index.vue`、`web/tests/waitingAsyncJobComposables.test.js`
+  - Item 10 改动文件：`web/src/components/sessions/TaskBoardCard.vue`、`web/src/components/sessions/TaskBoardView.vue`、`web/src/components/sessions/TaskProgressPanel.vue`、`web/src/composables/agentTask/conversation/useConversationTaskBoard.js`、`web/src/views/agentTask/index.vue`、`web/tests/waitingAsyncJobComposables.test.js`
 - **手机端 `mobile/`（`feat(mobile)` 提交）**：
   - 新增：`mobile/FS_riskagent/utils/asyncJobUtils.js`、`mobile/FS_riskagent/tests/asyncJobUtils.test.js`
   - 修改：`mobile/FS_riskagent/composables/riskTaskPage/conversation/useConversationPolling.js`、`mobile/FS_riskagent/composables/riskTaskPage/conversation/useTaskBoard.js`、`mobile/FS_riskagent/composables/riskTaskPage/taskDisplay/useSubtaskCardView.js`、`mobile/FS_riskagent/composables/riskTaskPage/taskDisplay/useTaskDisplay.js`、`mobile/FS_riskagent/views/riskScreening/component/history/HistoryItem.vue`、`mobile/FS_riskagent/views/riskTaskPage/components/drawer/SubtaskProgressView.vue`、`mobile/FS_riskagent/views/riskTaskPage/components/drawer/TaskOverviewView.vue`、`mobile/FS_riskagent/views/riskTaskPage/components/task/SubtaskCard.vue`、`mobile/FS_riskagent/views/riskTaskPage/components/thought/ThoughtProcess.vue`、`mobile/FS_riskagent/views/riskTaskPage/components/workspace/WorkspaceFilesPanel.vue`、`mobile/FS_riskagent/views/riskTaskPage/index.vue`

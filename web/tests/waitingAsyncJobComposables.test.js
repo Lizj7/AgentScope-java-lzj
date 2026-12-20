@@ -1,6 +1,8 @@
 import './helpers/register-mocks.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { effectScope, nextTick, reactive, ref } from 'vue'
 import { apiCalls, resetApiMocks, setApiHandlers } from './helpers/mock-apis.mjs'
 import { messages as toastMessages, resetMessages } from './helpers/mock-element-plus.mjs'
@@ -8,9 +10,17 @@ import { messages as toastMessages, resetMessages } from './helpers/mock-element
 const { useConversationPolling } = await import(
   '../src/composables/agentTask/conversation/useConversationPolling.js'
 )
-const { useConversationTaskBoard } = await import(
-  '../src/composables/agentTask/conversation/useConversationTaskBoard.js'
-)
+const {
+  clampBoardHeightRatio,
+  maxBoardHeightRatioForHeight,
+  shouldResetBoardOnCotExpand,
+  DEFAULT_BOARD_HEIGHT_RATIO,
+  EXPANDED_BOARD_HEIGHT_RATIO,
+  MIN_BOARD_HEIGHT_RATIO,
+  MAX_BOARD_HEIGHT_RATIO,
+  MIN_DETAIL_ZONE_HEIGHT_PX,
+  useConversationTaskBoard
+} = await import('../src/composables/agentTask/conversation/useConversationTaskBoard.js')
 const { useHistoryFormatting } = await import(
   '../src/composables/history/useHistoryFormatting.js'
 )
@@ -429,7 +439,7 @@ test('看板 4 态分类、排序、筛选与 waitingHuman 条件展示', () => 
   )
 })
 
-test('useConversationTaskBoard 支持默认双视图、筛选跳转与失败重试', async () => {
+test('useConversationTaskBoard 单页三段式支持放大还原、拖拽比例、筛选联动、切换选中与失败重试', async () => {
   resetApiMocks()
   resetMessages()
   const scope = effectScope()
@@ -439,7 +449,10 @@ test('useConversationTaskBoard 支持默认双视图、筛选跳转与失败重�
       {
         id: 'm1',
         role: 'assistant',
-        tasks: [{ id: 's1', status: 'failed' }]
+        tasks: [
+          { id: 's1', status: 'failed', title: '任务一' },
+          { id: 's2', status: 'succeeded', title: '任务二' }
+        ]
       }
     ]
   })
@@ -450,32 +463,55 @@ test('useConversationTaskBoard 支持默认双视图、筛选跳转与失败重�
     })
   )
 
-  // 单任务默认进详情
-  assert.equal(board.workbenchMode.value, 'detail')
+  // 已移除双 Tab workbenchMode，默认单页紧凑 1/3 看板态
+  assert.equal('workbenchMode' in board, false)
+  assert.equal(board.boardExpanded.value, false)
+  assert.equal(board.boardHeightRatio.value, null)
 
-  // ≥2 任务默认进看板
-  conversation.value = {
-    id: 'conv-board',
-    messages: [
-      {
-        id: 'm1',
-        role: 'assistant',
-        tasks: [
-          { id: 's1', status: 'failed' },
-          { id: 's2', status: 'succeeded' }
-        ]
-      }
-    ]
-  }
-  await nextTick()
-  assert.equal(board.workbenchMode.value, 'board')
+  // 放大/还原看板列表区域
+  board.toggleBoardExpanded()
+  assert.equal(board.boardExpanded.value, true)
+  assert.equal(board.boardHeightRatio.value, EXPANDED_BOARD_HEIGHT_RATIO)
 
-  // 无 waiting_human 时跳 waiting_human 自动回退到 all
+  // 放大态切换选中任务立即联动 activeTask，但不强制打断放大态以便连续对比
+  board.panelCollapsed.value = true
+  board.selectTask({ id: 's1', status: 'failed' })
+  assert.equal(board.activeTask.value.id, 's1')
+  assert.equal(board.panelCollapsed.value, false)
+  assert.equal(board.boardExpanded.value, true)
+
+  board.selectTask({ id: 's2', status: 'succeeded' })
+  assert.equal(board.activeTask.value.id, 's2')
+  assert.equal(board.boardExpanded.value, true)
+
+  // 一键还原恢复默认 1/3
+  board.toggleBoardExpanded()
+  assert.equal(board.boardExpanded.value, false)
+  assert.equal(board.boardHeightRatio.value, null)
+
+  // 拖拽高度比例边界钳制与自动判定放大态
+  assert.equal(clampBoardHeightRatio('invalid'), DEFAULT_BOARD_HEIGHT_RATIO)
+  assert.equal(clampBoardHeightRatio(5), MIN_BOARD_HEIGHT_RATIO)
+  assert.equal(clampBoardHeightRatio(95), MAX_BOARD_HEIGHT_RATIO)
+  board.setBoardHeightRatio(62.4)
+  assert.equal(board.boardHeightRatio.value, 62.4)
+  assert.equal(board.boardExpanded.value, true)
+  board.setBoardHeightRatio(28)
+  assert.equal(board.boardHeightRatio.value, 28)
+  assert.equal(board.boardExpanded.value, false)
+  board.resetBoardHeight()
+  assert.equal(board.boardExpanded.value, false)
+  assert.equal(board.boardHeightRatio.value, null)
+
+  // 顶栏状态徽章联动：自动展开工作台并切换筛选，无 waiting_human 时回退 all
+  board.panelCollapsed.value = true
   board.openBoardWithFilter('waiting_human')
+  assert.equal(board.panelCollapsed.value, false)
   assert.equal(board.boardFilter.value, 'all')
-  assert.equal(board.workbenchMode.value, 'board')
 
+  board.panelCollapsed.value = true
   board.openBoardWithFilter('abnormal')
+  assert.equal(board.panelCollapsed.value, false)
   assert.equal(board.boardFilter.value, 'abnormal')
 
   // 失败重试调用 sessionsRetryApi
@@ -486,11 +522,70 @@ test('useConversationTaskBoard 支持默认双视图、筛选跳转与失败重�
   )
 
   // resetTaskBoard 重置所有看板状态
+  board.setBoardExpanded(true)
+  board.workbenchExpandedWide.value = true
   board.resetTaskBoard()
-  assert.equal(board.workbenchMode.value, 'detail')
+  assert.equal(board.boardExpanded.value, false)
+  assert.equal(board.boardHeightRatio.value, null)
   assert.equal(board.boardFilter.value, 'all')
   assert.equal(board.workbenchExpandedWide.value, false)
   scope.stop()
+})
+
+test('PC 工作台防裁切动态上限、CoT 展开自动还原与单页契约', () => {
+  // 动态拖拽上限：保证中区始终预留 >= 156px 可视空间
+  assert.equal(MIN_DETAIL_ZONE_HEIGHT_PX, 156)
+  // 768px 矮屏容器（假设 zonesHeight=500）最多 68.8%
+  assert.equal(maxBoardHeightRatioForHeight(500), 68.8)
+  // 1080p 大屏容器（假设 zonesHeight=860）仍受全局 78% 限制
+  assert.equal(maxBoardHeightRatioForHeight(860), MAX_BOARD_HEIGHT_RATIO)
+  // 极矮容器不低于 20%
+  assert.equal(maxBoardHeightRatioForHeight(180), MIN_BOARD_HEIGHT_RATIO)
+  assert.equal(maxBoardHeightRatioForHeight(0), MAX_BOARD_HEIGHT_RATIO)
+
+  // 展开 CoT 自动还原条件：放大态或自定义拖拽 > 45%
+  assert.equal(shouldResetBoardOnCotExpand({ boardExpanded: true, boardHeightRatio: null }), true)
+  assert.equal(shouldResetBoardOnCotExpand({ boardExpanded: false, boardHeightRatio: 50 }), true)
+  assert.equal(shouldResetBoardOnCotExpand({ boardExpanded: false, boardHeightRatio: 45 }), false)
+  assert.equal(shouldResetBoardOnCotExpand({ boardExpanded: false, boardHeightRatio: 33 }), false)
+  assert.equal(shouldResetBoardOnCotExpand({ boardExpanded: false, boardHeightRatio: null }), false)
+
+  const panelSrc = readFileSync(
+    fileURLToPath(new URL('../src/components/sessions/TaskProgressPanel.vue', import.meta.url)),
+    'utf8'
+  )
+  const boardViewSrc = readFileSync(
+    fileURLToPath(new URL('../src/components/sessions/TaskBoardView.vue', import.meta.url)),
+    'utf8'
+  )
+  const cardSrc = readFileSync(
+    fileURLToPath(new URL('../src/components/sessions/TaskBoardCard.vue', import.meta.url)),
+    'utf8'
+  )
+
+  // 移除双 Tab 与跳页按钮
+  assert.equal(panelSrc.includes('wb-mode-tabs'), false)
+  assert.equal(panelSrc.includes('update:mode'), false)
+  assert.equal(panelSrc.includes('wb-detail-subbar'), false)
+  assert.equal(cardSrc.includes('查看详情 →'), false)
+
+  // 三段式统一布局、防裁切上限、CoT 展开联动与 P1 收口均已就位
+  assert.equal(panelSrc.includes('wb-zone-board'), true)
+  assert.equal(panelSrc.includes('wb-board-resizer'), true)
+  assert.equal(panelSrc.includes('wb-zone-detail'), true)
+  assert.equal(panelSrc.includes('wb-artifacts-dock'), true)
+  assert.equal(panelSrc.includes('calc(100% - 156px)'), true)
+  assert.equal(panelSrc.includes('maxBoardHeightRatioForHeight'), true)
+  assert.equal(panelSrc.includes('shouldResetBoardOnCotExpand'), true)
+  assert.equal(panelSrc.includes('handleToggleCot'), true)
+  assert.equal(panelSrc.includes('min-height: 76px;'), true)
+  assert.equal(panelSrc.includes('max-height: min(45%, 196px);'), true)
+  assert.equal(panelSrc.includes('overflow-y: auto;'), true)
+  assert.equal(panelSrc.includes('function startBoardResize(event) {\n  stopBoardResize()'), true)
+  assert.equal(boardViewSrc.includes('v-if="tasks.length >= 2"'), true)
+  assert.equal(boardViewSrc.includes('放大列表'), true)
+  assert.equal(boardViewSrc.includes('toggle-expand'), true)
+  assert.equal(cardSrc.includes('@dblclick.stop'), true)
 })
 
 test('fileBadge 将 xlsx 与 xls 细分为独立 Excel 绿色徽章', () => {

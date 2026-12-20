@@ -9,11 +9,44 @@ import { sessionsRetryApi } from '@/apis/sessionsView'
 import { extractMessageTasks } from './useMessageDisplay'
 import { WAITING_ASYNC_JOB_STATUS } from '../../sessions/asyncJobUtils'
 
+export const DEFAULT_BOARD_HEIGHT_RATIO = 33
+export const EXPANDED_BOARD_HEIGHT_RATIO = 70
+export const MIN_BOARD_HEIGHT_RATIO = 20
+export const MAX_BOARD_HEIGHT_RATIO = 78
+export const MIN_DETAIL_ZONE_HEIGHT_PX = 156
+export const COT_AUTO_RESET_BOARD_THRESHOLD = 45
+
+export function clampBoardHeightRatio(value) {
+  const num = Number(value)
+  if (!Number.isFinite(num)) {
+    return DEFAULT_BOARD_HEIGHT_RATIO
+  }
+  return Math.min(MAX_BOARD_HEIGHT_RATIO, Math.max(MIN_BOARD_HEIGHT_RATIO, Math.round(num * 10) / 10))
+}
+
+export function maxBoardHeightRatioForHeight(containerHeight) {
+  const height = Number(containerHeight)
+  if (!Number.isFinite(height) || height <= 0) {
+    return MAX_BOARD_HEIGHT_RATIO
+  }
+  const byHeight = ((height - MIN_DETAIL_ZONE_HEIGHT_PX) / height) * 100
+  return Math.max(
+    MIN_BOARD_HEIGHT_RATIO,
+    Math.min(MAX_BOARD_HEIGHT_RATIO, Math.floor(byHeight * 10) / 10)
+  )
+}
+
+export function shouldResetBoardOnCotExpand({ boardExpanded, boardHeightRatio }) {
+  return Boolean(
+    boardExpanded || (boardHeightRatio !== null && boardHeightRatio > COT_AUTO_RESET_BOARD_THRESHOLD)
+  )
+}
+
 /**
- * 多子任务看板、右侧工作台双视图切换与消息反向定位（单一职责）：
+ * 多子任务看板、单页三段式工作台与消息反向定位（单一职责）：
  * - 维护 taskBoard、workspaceFiles、任务汇总计数与当前选中子任务
- * - 管理「任务看板 ↔ 当前详情」视图切换、状态筛选、宽屏展开模式
- * - 提供子任务取消/停止、失败重试、人工确认定位及点击工作台标签定位对应提问卡片
+ * - 管理看板区放大/还原、拖拽高度比例、状态筛选与宽屏展开模式
+ * - 提供子任务取消/停止、失败重试、人工确认定位及点击工作台卡片定位对应提问
  */
 export function useConversationTaskBoard({ conversation, messageList, onAfterCancel }) {
   const taskBoard = ref(null)
@@ -21,11 +54,11 @@ export function useConversationTaskBoard({ conversation, messageList, onAfterCan
   const selectedTaskId = ref('')
   const panelCollapsed = ref(false)
   const highlightedMessageId = ref('')
-  const workbenchMode = ref('detail')
   const boardFilter = ref('all')
+  const boardExpanded = ref(false)
+  const boardHeightRatio = ref(null)
   const workbenchExpandedWide = ref(false)
   const retryingTaskId = ref('')
-  const userPickedMode = ref(false)
   let highlightTimer = null
 
   const taskMetaMap = computed(() => {
@@ -115,18 +148,6 @@ export function useConversationTaskBoard({ conversation, messageList, onAfterCan
     return counts
   })
 
-  // 单任务默认进详情、≥2 子任务默认进看板（用户手动切换后尊重用户选择）
-  watch(
-    () => tasks.value.length,
-    (len) => {
-      if (userPickedMode.value || len === 0) {
-        return
-      }
-      workbenchMode.value = len >= 2 ? 'board' : 'detail'
-    },
-    { immediate: true }
-  )
-
   // 当「待确认」动态 Tab 消失时自动回退至「全部」，避免停留在空筛选项
   watch(
     () => boardCounts.value.waitingHuman,
@@ -147,13 +168,29 @@ export function useConversationTaskBoard({ conversation, messageList, onAfterCan
     return tasks.value.length > 0 ? tasks.value[tasks.value.length - 1] : undefined
   })
 
-  function setWorkbenchMode(mode) {
-    workbenchMode.value = mode === 'board' ? 'board' : 'detail'
-    userPickedMode.value = true
-  }
-
   function setBoardFilter(filterKey) {
     boardFilter.value = filterKey || 'all'
+  }
+
+  function setBoardExpanded(expanded) {
+    const next = Boolean(expanded)
+    boardExpanded.value = next
+    boardHeightRatio.value = next ? EXPANDED_BOARD_HEIGHT_RATIO : null
+  }
+
+  function toggleBoardExpanded() {
+    setBoardExpanded(!boardExpanded.value)
+  }
+
+  function setBoardHeightRatio(ratio) {
+    const clamped = clampBoardHeightRatio(ratio)
+    boardHeightRatio.value = clamped
+    boardExpanded.value = clamped >= 55
+  }
+
+  function resetBoardHeight() {
+    boardExpanded.value = false
+    boardHeightRatio.value = null
   }
 
   function openBoardWithFilter(filterKey = 'all') {
@@ -162,9 +199,7 @@ export function useConversationTaskBoard({ conversation, messageList, onAfterCan
         ? 'all'
         : filterKey || 'all'
     boardFilter.value = nextFilter
-    workbenchMode.value = 'board'
     panelCollapsed.value = false
-    userPickedMode.value = true
   }
 
   function toggleWorkbenchWide() {
@@ -178,8 +213,6 @@ export function useConversationTaskBoard({ conversation, messageList, onAfterCan
     }
     selectedTaskId.value = task.id
     panelCollapsed.value = false
-    workbenchMode.value = 'detail'
-    userPickedMode.value = true
   }
 
   function findPromptMessageForTask(taskId) {
@@ -359,11 +392,11 @@ export function useConversationTaskBoard({ conversation, messageList, onAfterCan
     selectedTaskId.value = ''
     taskBoard.value = null
     workspaceFiles.value = []
-    workbenchMode.value = 'detail'
     boardFilter.value = 'all'
+    boardExpanded.value = false
+    boardHeightRatio.value = null
     workbenchExpandedWide.value = false
     retryingTaskId.value = ''
-    userPickedMode.value = false
   }
 
   onScopeDispose(() => {
@@ -376,16 +409,20 @@ export function useConversationTaskBoard({ conversation, messageList, onAfterCan
     selectedTaskId,
     panelCollapsed,
     highlightedMessageId,
-    workbenchMode,
     boardFilter,
+    boardExpanded,
+    boardHeightRatio,
     workbenchExpandedWide,
     retryingTaskId,
     taskMetaMap,
     tasks,
     boardCounts,
     activeTask,
-    setWorkbenchMode,
     setBoardFilter,
+    setBoardExpanded,
+    toggleBoardExpanded,
+    setBoardHeightRatio,
+    resetBoardHeight,
     openBoardWithFilter,
     toggleWorkbenchWide,
     selectTask,

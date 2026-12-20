@@ -30,7 +30,7 @@
                   v-if="boardCounts.running"
                   type="button"
                   class="claw-stat-badge is-running"
-                  title="点击在任务看板中查看进行中任务"
+                  title="点击在工作台筛选进行中任务"
                   @click="openBoardWithFilter('active')"
                 >
                   运行中 {{ boardCounts.running }}
@@ -39,7 +39,7 @@
                   v-if="boardCounts.queued"
                   type="button"
                   class="claw-stat-badge is-queued"
-                  title="点击在任务看板中查看进行中任务"
+                  title="点击在工作台筛选进行中任务"
                   @click="openBoardWithFilter('active')"
                 >
                   排队 {{ boardCounts.queued }}
@@ -48,7 +48,7 @@
                   v-if="boardCounts.waitingHuman"
                   type="button"
                   class="claw-stat-badge is-waiting"
-                  title="点击在任务看板中查看待确认任务"
+                  title="点击在工作台筛选待确认任务"
                   @click="openBoardWithFilter('waiting_human')"
                 >
                   待确认 {{ boardCounts.waitingHuman }}
@@ -57,7 +57,7 @@
                   v-if="boardCounts.succeeded"
                   type="button"
                   class="claw-stat-badge is-done"
-                  title="点击在任务看板中查看已完成任务"
+                  title="点击在工作台筛选已完成任务"
                   @click="openBoardWithFilter('succeeded')"
                 >
                   已完成 {{ boardCounts.succeeded }}
@@ -66,7 +66,7 @@
                   v-if="boardCounts.failed"
                   type="button"
                   class="claw-stat-badge is-failed"
-                  title="点击在任务看板中查看异常中断任务"
+                  title="点击在工作台筛选异常中断任务"
                   @click="openBoardWithFilter('abnormal')"
                 >
                   失败 {{ boardCounts.failed }}
@@ -97,7 +97,7 @@
                       stroke-linejoin="round"
                     />
                   </svg>
-                  <span>{{ panelCollapsed ? `任务看板 (${tasks.length})` : '收起工作台' }}</span>
+                  <span>{{ panelCollapsed ? `任务工作台 (${tasks.length})` : '收起工作台' }}</span>
                 </button>
               </div>
               <small v-else>自由对话 · 复杂排查自动并行调度子智能体</small>
@@ -396,8 +396,9 @@
             :tool-name-map="toolNameMap"
             :stage-name-map="stageNameMap"
             :collapsed="panelCollapsed"
-            :mode="workbenchMode"
             :board-filter="boardFilter"
+            :board-expanded="boardExpanded"
+            :board-height-ratio="boardHeightRatio"
             :expanded-wide="workbenchExpandedWide"
             :retrying-task-id="retryingTaskId"
             @toggle-collapse="panelCollapsed = !panelCollapsed"
@@ -405,8 +406,10 @@
             @cancel-task="handleCancelTask"
             @retry-task="handleRetryTask"
             @focus-review="focusHumanReview"
-            @update:mode="setWorkbenchMode"
             @update:board-filter="setBoardFilter"
+            @toggle-board-expand="toggleBoardExpanded"
+            @update:board-height-ratio="setBoardHeightRatio"
+            @reset-board-height="resetBoardHeight"
             @toggle-wide="toggleWorkbenchWide"
           />
         </div>
@@ -472,21 +475,24 @@ const {
   retryTarget
 } = useMessageDisplay({ conversation })
 
-// 3. 多子任务看板、右侧工作台双视图与消息反向定位
+// 3. 多子任务看板、单页三段式工作台与消息反向定位
 const {
   workspaceFiles,
   panelCollapsed,
   highlightedMessageId,
-  workbenchMode,
   boardFilter,
+  boardExpanded,
+  boardHeightRatio,
   workbenchExpandedWide,
   retryingTaskId,
   taskMetaMap,
   tasks,
   boardCounts,
   activeTask,
-  setWorkbenchMode,
   setBoardFilter,
+  toggleBoardExpanded,
+  setBoardHeightRatio,
+  resetBoardHeight,
   openBoardWithFilter,
   toggleWorkbenchWide,
   selectTask,

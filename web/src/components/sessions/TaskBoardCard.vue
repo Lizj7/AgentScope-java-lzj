@@ -1,8 +1,7 @@
 <script setup>
 import { computed } from 'vue'
-import { Download, Loading } from '@element-plus/icons-vue'
+import { Loading } from '@element-plus/icons-vue'
 import { latestStageResults, stageLabel, workflowErrorText } from '@/utils/display'
-import { fileBadge } from '@/utils/fileHelper'
 import { useTaskElapsedTimer } from '@/composables/sessions/useTaskElapsedTimer'
 import {
   WAITING_ASYNC_JOB_STATUS,
@@ -37,6 +36,7 @@ const props = defineProps({
   meta: { type: Object, default: () => ({}) },
   workspaceFiles: { type: Array, default: () => [] },
   active: { type: Boolean, default: false },
+  expanded: { type: Boolean, default: false },
   retrying: { type: Boolean, default: false },
   toolNameMap: { type: Object, default: () => ({}) },
   stageNameMap: { type: Object, default: () => ({}) }
@@ -44,11 +44,10 @@ const props = defineProps({
 
 const emit = defineEmits([
   'select',
+  'focus-detail',
   'cancel',
   'retry',
   'focus-review',
-  'preview-file',
-  'download-file',
   'send-mail'
 ])
 
@@ -95,7 +94,10 @@ const stageSummary = computed(() => {
     results.length
   )
   let current = results.length
-  if (current === 0 && ['running', 'waiting_human', WAITING_ASYNC_JOB_STATUS].includes(props.task?.status)) {
+  if (
+    current === 0 &&
+    ['running', 'waiting_human', WAITING_ASYNC_JOB_STATUS].includes(props.task?.status)
+  ) {
     current = 1
   }
   const completedCount = results.filter(
@@ -127,51 +129,31 @@ const errorSummary = computed(() =>
 const timestampText = computed(() => {
   if (isSucceeded.value) {
     const doneAt = formatClockMinute(props.task?.finishedAtStr || props.task?.updatedAtStr)
-    return doneAt ? `完成于 ${doneAt}` : ''
+    return doneAt ? `完成 ${doneAt}` : ''
   }
   const updatedAt = formatClockMinute(
     props.task?.updatedAtStr || props.task?.startedAtStr || props.task?.createdAtStr
   )
-  return updatedAt ? `更新于 ${updatedAt}` : ''
+  return updatedAt ? `更新 ${updatedAt}` : ''
 })
 
-function artifactPriority(file) {
-  const name = (file?.fileName || '').toLowerCase()
-  if (name.endsWith('.pdf')) {
-return 0
-}
-  if (name.endsWith('.xlsx') || name.endsWith('.xls')) {
-return 1
-}
-  if (name.endsWith('.md')) {
-return 2
-}
-  if (file?.category === 'SUPERVISOR_DOC') {
-return 3
-}
-  return 4
-}
-
 const taskFiles = computed(() =>
-  (props.workspaceFiles ?? [])
-    .filter((file) => file.sessionId === props.task?.id)
-    .sort((a, b) => artifactPriority(a) - artifactPriority(b))
+  (props.workspaceFiles ?? []).filter((file) => file.sessionId === props.task?.id)
 )
-
-const topFiles = computed(() => taskFiles.value.slice(0, 2))
-const extraFilesCount = computed(() => Math.max(0, taskFiles.value.length - 2))
 </script>
 
 <template>
   <article
     class="tb-card"
     :class="[`is-${task.status}`, { 'is-active': active }]"
+    :title="expanded ? '单击切换选中，双击还原并聚焦进展' : '点击在中区查看执行阶段与思考过程'"
     @click="emit('select', task)"
+    @dblclick="emit('focus-detail', task)"
   >
-    <!-- 第 1 层：状态胶囊 + 标题 + 智能体标签 -->
+    <!-- 第 1 行：状态胶囊 + 任务标题 + 智能体徽标 -->
     <header class="tb-card-head">
       <span class="tb-status-pill" :class="`is-${task.status}`">
-        <el-icon v-if="isRunning || isWaitingAsync" class="is-loading" :size="11">
+        <el-icon v-if="isRunning || isWaitingAsync" class="is-loading" :size="10">
           <Loading />
         </el-icon>
         <span>{{ statusText }}</span>
@@ -184,14 +166,14 @@ const extraFilesCount = computed(() => Math.max(0, taskFiles.value.length - 2))
       </span>
     </header>
 
-    <!-- 第 2 层：实时进度与异常摘要区 -->
-    <div v-if="isWaitingAsync" class="tb-progress-box is-async">
+    <!-- 第 2 行：紧凑进度条或单行状态摘要 -->
+    <div v-if="isWaitingAsync" class="tb-progress-line is-async">
       <div class="tb-progress-top">
         <span class="tb-progress-label">
           {{ asyncJobProgress?.stageText || `${statusText}，等待后台服务返回…` }}
         </span>
         <span v-if="asyncJobProgress?.hasCount" class="tb-progress-num">
-          {{ asyncJobProgress.countText }} ({{ asyncJobProgress.percent }}%)
+          {{ asyncJobProgress.countText }}
         </span>
       </div>
       <div
@@ -210,7 +192,7 @@ const extraFilesCount = computed(() => Math.max(0, taskFiles.value.length - 2))
       </div>
     </div>
 
-    <div v-else-if="isRunning" class="tb-progress-box is-running">
+    <div v-else-if="isRunning" class="tb-progress-line is-running">
       <div class="tb-progress-top">
         <span class="tb-progress-label">
           阶段 {{ stageSummary.current }}/{{ stageSummary.total }}
@@ -225,92 +207,50 @@ const extraFilesCount = computed(() => Math.max(0, taskFiles.value.length - 2))
       </div>
     </div>
 
-    <div v-else-if="isQueued" class="tb-summary-strip is-queued">
-      已持久化排队{{ queuePosition > 0 ? `（第 ${queuePosition} 位）` : '' }}，并发槽位释放后自动执行
+    <div v-else-if="isQueued" class="tb-summary-line is-queued">
+      排队等待执行{{ queuePosition > 0 ? `（第 ${queuePosition} 位）` : '' }}
     </div>
 
-    <div v-else-if="isWaitingHuman" class="tb-summary-strip is-waiting">
-      等待人工确认排查范围，请前往审核
+    <div v-else-if="isWaitingHuman" class="tb-summary-line is-waiting">
+      等待人工确认排查范围
     </div>
 
     <div
       v-else-if="isFailed"
-      class="tb-summary-strip is-failed"
+      class="tb-summary-line is-failed"
       :title="errorSummary || '任务执行失败'"
     >
-      {{ errorSummary || '任务执行失败，请查看详情或重试' }}
+      {{ errorSummary || '任务执行失败，请重试' }}
     </div>
 
-    <div v-else-if="isSucceeded" class="tb-summary-strip is-done">
-      ✓ 已完成 {{ stageSummary.completedCount || stageSummary.current || 1 }} 个分析阶段
+    <div v-else-if="isSucceeded" class="tb-summary-line is-done">
+      <div class="tb-done-meta">
+        <span>✓ 已完成 {{ stageSummary.completedCount || stageSummary.current || 1 }} 阶段</span>
+        <div class="tb-bar is-done-bar">
+          <span class="tb-bar-fill is-done-fill" style="width: 100%" />
+        </div>
+      </div>
     </div>
 
-    <div v-else class="tb-summary-strip is-muted">
-      {{ statusText }} · 已记录 {{ stageSummary.current }} 个阶段
+    <div v-else class="tb-summary-line is-muted">
+      {{ statusText }} · {{ stageSummary.current }}/{{ stageSummary.total }} 阶段
     </div>
 
-    <!-- 第 3 层：时间元信息 + 快捷产物芯片 -->
-    <div class="tb-meta-row">
+    <!-- 第 3 行：耗时/更新时间/产物数 + 关键快捷操作 -->
+    <footer class="tb-card-foot">
       <div class="tb-time-meta">
-        <span v-if="elapsedDisplay">耗时 {{ elapsedDisplay }}</span>
+        <span v-if="elapsedDisplay">{{ elapsedDisplay }}</span>
         <span v-if="elapsedDisplay && timestampText" class="tb-meta-sep">·</span>
         <span v-if="timestampText">{{ timestampText }}</span>
+        <template v-if="taskFiles.length > 0">
+          <span v-if="elapsedDisplay || timestampText" class="tb-meta-sep">·</span>
+          <span class="tb-file-count">{{ taskFiles.length }} 产物</span>
+        </template>
       </div>
 
-      <div v-if="topFiles.length" class="tb-artifact-chips" @click.stop>
-        <div
-          v-for="file in topFiles"
-          :key="file.target"
-          class="tb-file-chip"
-          :title="`${file.fileName}（点击预览）`"
-          @click="emit('preview-file', file)"
-        >
-          <span class="tb-chip-badge" :class="fileBadge(file).cls">
-            {{ fileBadge(file).text }}
-          </span>
-          <span class="tb-chip-name">{{ file.fileName }}</span>
-          <button
-            type="button"
-            class="tb-chip-dl"
-            :title="`下载 ${file.fileName}`"
-            :aria-label="`下载 ${file.fileName}`"
-            @click.stop="emit('download-file', file)"
-          >
-            <el-icon :size="12"><Download /></el-icon>
-          </button>
-        </div>
+      <div class="tb-card-actions" @click.stop @dblclick.stop>
         <button
-          v-if="extraFilesCount > 0"
-          type="button"
-          class="tb-file-more"
-          title="查看本任务全部产物"
-          @click="emit('select', task)"
-        >
-          +{{ extraFilesCount }}
-        </button>
-      </div>
-    </div>
-
-    <!-- 第 4 层：一键快捷操作栏 -->
-    <footer class="tb-card-actions" @click.stop>
-      <button
-        v-if="isRunning || isWaitingAsync"
-        type="button"
-        class="tb-btn is-danger"
-        @click="emit('cancel', task)"
-      >
-        停止
-      </button>
-      <button
-        v-else-if="isQueued"
-        type="button"
-        class="tb-btn is-danger"
-        @click="emit('cancel', task)"
-      >
-        取消排队
-      </button>
-      <template v-else-if="isWaitingHuman">
-        <button
+          v-if="isRunning || isWaitingAsync"
           type="button"
           class="tb-btn is-danger"
           @click="emit('cancel', task)"
@@ -318,38 +258,57 @@ const extraFilesCount = computed(() => Math.max(0, taskFiles.value.length - 2))
           停止
         </button>
         <button
+          v-else-if="isQueued"
           type="button"
-          class="tb-btn is-warn"
-          @click="emit('focus-review', task)"
+          class="tb-btn is-danger"
+          @click="emit('cancel', task)"
         >
-          去确认
+          取消排队
         </button>
-      </template>
-      <button
-        v-else-if="isFailed"
-        type="button"
-        class="tb-btn is-primary-solid"
-        :disabled="retrying"
-        @click="emit('retry', task)"
-      >
-        {{ retrying ? '重试中…' : '重试' }}
-      </button>
-      <button
-        v-else-if="isSucceeded && taskFiles.length > 0"
-        type="button"
-        class="tb-btn"
-        @click="emit('send-mail', { task, files: taskFiles })"
-      >
-        发邮件
-      </button>
+        <template v-else-if="isWaitingHuman">
+          <button
+            type="button"
+            class="tb-btn is-danger"
+            @click="emit('cancel', task)"
+          >
+            停止
+          </button>
+          <button
+            type="button"
+            class="tb-btn is-warn"
+            @click="emit('focus-review', task)"
+          >
+            去确认
+          </button>
+        </template>
+        <button
+          v-else-if="isFailed"
+          type="button"
+          class="tb-btn is-primary-solid"
+          :disabled="retrying"
+          @click="emit('retry', task)"
+        >
+          {{ retrying ? '重试中…' : '重试' }}
+        </button>
+        <button
+          v-else-if="isSucceeded && taskFiles.length > 0"
+          type="button"
+          class="tb-btn"
+          @click="emit('send-mail', { task, files: taskFiles })"
+        >
+          发邮件
+        </button>
 
-      <button
-        type="button"
-        class="tb-btn is-detail"
-        @click="emit('select', task)"
-      >
-        查看详情 →
-      </button>
+        <button
+          v-if="expanded"
+          type="button"
+          class="tb-btn is-focus"
+          title="还原看板高度并聚焦中区详情"
+          @click="emit('focus-detail', task)"
+        >
+          查看进展
+        </button>
+      </div>
     </footer>
   </article>
 </template>
@@ -359,25 +318,20 @@ const extraFilesCount = computed(() => Math.max(0, taskFiles.value.length - 2))
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  padding: 12px 13px;
+  gap: 5px;
+  padding: 8px 10px;
   background: #ffffff;
   border: 1px solid #e6edf7;
   border-left: 3px solid #cbd7e8;
-  border-radius: 10px;
+  border-radius: 8px;
   cursor: pointer;
-  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
   min-width: 0;
 
   &:hover {
     border-color: #bfd6ff;
-    border-left-color: #3b7eff;
-    box-shadow: 0 3px 12px rgba(27, 107, 239, 0.08);
-  }
-
-  &.is-active {
-    border-color: #3b7eff;
-    box-shadow: 0 0 0 1px rgba(59, 126, 255, 0.18), 0 3px 12px rgba(27, 107, 239, 0.1);
+    background: #f9fbff;
+    box-shadow: 0 2px 8px rgba(27, 107, 239, 0.07);
   }
 
   &.is-running,
@@ -403,24 +357,31 @@ const extraFilesCount = computed(() => Math.max(0, taskFiles.value.length - 2))
   &.is-interrupted {
     border-left-color: #df3232;
   }
+
+  &.is-active {
+    border-color: #3b7eff;
+    background: #f2f7ff;
+    box-shadow: 0 0 0 1px rgba(59, 126, 255, 0.16), 0 2px 8px rgba(27, 107, 239, 0.09);
+  }
 }
 
 .tb-card-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
 
 .tb-status-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
-  padding: 2px 7px;
+  padding: 1px 6px;
   border-radius: 999px;
+  line-height: 1.5;
   white-space: nowrap;
 
   &.is-running,
@@ -441,9 +402,9 @@ const extraFilesCount = computed(() => Math.max(0, taskFiles.value.length - 2))
   margin: 0;
   flex: 1;
   min-width: 0;
-  font-size: 13.5px;
+  font-size: 12.5px;
   font-weight: 600;
-  line-height: 1.38;
+  line-height: 1.3;
   color: #1c2b3e;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -452,34 +413,33 @@ const extraFilesCount = computed(() => Math.max(0, taskFiles.value.length - 2))
 
 .tb-agent-tag {
   flex-shrink: 0;
-  max-width: 116px;
-  padding: 1px 7px;
-  border-radius: 6px;
-  background: #f2f6fc;
+  max-width: 96px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #eff4fb;
   color: #4b6180;
-  font-size: 11px;
+  font-size: 10.5px;
+  line-height: 1.55;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.tb-progress-box {
+.tb-progress-line {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 7px 10px;
-  border-radius: 8px;
-  background: #f5f9ff;
-  border: 1px solid #d7e6ff;
+  gap: 3px;
+  min-width: 0;
 }
 
 .tb-progress-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-  color: #244b7d;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: #365680;
   min-width: 0;
 }
 
@@ -499,8 +459,8 @@ const extraFilesCount = computed(() => Math.max(0, taskFiles.value.length - 2))
 
 .tb-tool-hint {
   flex-shrink: 0;
-  max-width: 140px;
-  font-size: 11px;
+  max-width: 116px;
+  font-size: 10.5px;
   color: #3468b8;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -509,7 +469,7 @@ const extraFilesCount = computed(() => Math.max(0, taskFiles.value.length - 2))
 
 .tb-bar {
   position: relative;
-  height: 5px;
+  height: 4px;
   border-radius: 999px;
   background: #e1ecfc;
   overflow: hidden;
@@ -525,6 +485,12 @@ const extraFilesCount = computed(() => Math.max(0, taskFiles.value.length - 2))
     background: linear-gradient(90deg, rgba(43, 123, 243, 0.15), #2b7bf3, #52a4ff, rgba(43, 123, 243, 0.15));
     animation: tbBarSlide 1.8s ease-in-out infinite;
   }
+
+  &.is-done-bar {
+    width: 54px;
+    flex-shrink: 0;
+    background: #d8f2e3;
+  }
 }
 
 .tb-bar-fill {
@@ -536,6 +502,10 @@ const extraFilesCount = computed(() => Math.max(0, taskFiles.value.length - 2))
 
   &.is-pulse {
     animation: tbBarPulse 2s ease-in-out infinite;
+  }
+
+  &.is-done-fill {
+    background: #1ea85a;
   }
 }
 
@@ -549,45 +519,31 @@ const extraFilesCount = computed(() => Math.max(0, taskFiles.value.length - 2))
   50% { opacity: 0.72; }
 }
 
-.tb-summary-strip {
-  padding: 6px 9px;
-  border-radius: 7px;
-  font-size: 12px;
-  line-height: 1.45;
+.tb-summary-line {
+  font-size: 11px;
+  line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 
-  &.is-queued {
-    background: #fff9ed;
-    color: #b45d06;
-    border: 1px solid #ffe4b5;
-  }
-  &.is-waiting {
-    background: #fff4ea;
-    color: #c24e10;
-    border: 1px solid #ffd8b5;
-  }
-  &.is-failed {
-    background: #fff3f3;
-    color: #c92a2a;
-    border: 1px solid #f7d0d0;
-  }
-  &.is-done {
-    background: #f0faf4;
-    color: #197e46;
-    border: 1px solid #cdeedd;
-  }
-  &.is-muted {
-    background: #f5f7fa;
-    color: #66758a;
-    border: 1px solid #e6ebf2;
-  }
+  &.is-queued { color: #b45d06; }
+  &.is-waiting { color: #c24e10; }
+  &.is-failed { color: #c92a2a; }
+  &.is-done { color: #197e46; }
+  &.is-muted { color: #66758a; }
 }
 
-.tb-meta-row {
+.tb-done-meta {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tb-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 6px;
   min-width: 0;
 }
@@ -595,118 +551,42 @@ const extraFilesCount = computed(() => Math.max(0, taskFiles.value.length - 2))
 .tb-time-meta {
   display: flex;
   align-items: center;
-  gap: 5px;
-  font-size: 11.5px;
+  gap: 4px;
+  font-size: 11px;
   color: #7c8da6;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .tb-meta-sep {
   color: #c2cddc;
 }
 
-.tb-artifact-chips {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  min-width: 0;
-}
-
-.tb-file-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  max-width: 210px;
-  padding: 2px 6px 2px 4px;
-  border-radius: 6px;
-  border: 1px solid #e2eaf5;
-  background: #f8fbff;
-  font-size: 11.5px;
-  color: #304560;
-  cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
-
-  &:hover {
-    border-color: #4b8bff;
-    background: #eef5ff;
-  }
-}
-
-.tb-chip-badge {
-  font-size: 10px;
-  font-weight: 600;
-  padding: 1px 5px;
-  border-radius: 4px;
-  flex-shrink: 0;
-
-  &.is-pdf { background: #fff0ee; color: #cf2e2e; }
-  &.is-excel { background: #e8f7ee; color: #1a8a4b; }
-  &.is-sup { background: #e8f1ff; color: #245fd6; }
-  &.is-md { background: #ebf8f2; color: #18864b; }
-  &.is-img { background: #f3ecff; color: #6c3fd1; }
-  &.is-data { background: #fff7e6; color: #c76b00; }
-  &.is-txt { background: #f1f4f9; color: #5c6e85; }
-}
-
-.tb-chip-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
-
-.tb-chip-dl {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  background: transparent;
-  padding: 1px 2px;
-  border-radius: 4px;
-  color: #6a7f9c;
-  cursor: pointer;
-  flex-shrink: 0;
-
-  &:hover {
-    color: #1b6bef;
-    background: #dcebff;
-  }
-}
-
-.tb-file-more {
-  border: 1px solid #dce5f2;
-  background: #f4f7fb;
-  color: #4c6280;
-  font-size: 11px;
-  font-weight: 600;
-  padding: 2px 6px;
-  border-radius: 6px;
-  cursor: pointer;
-
-  &:hover {
-    border-color: #3b7eff;
-    color: #1b6bef;
-  }
+.tb-file-count {
+  color: #3a6bb5;
+  font-weight: 500;
 }
 
 .tb-card-actions {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-  padding-top: 2px;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 .tb-btn {
-  font-size: 12px;
-  line-height: 1.25;
-  padding: 4px 10px;
-  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.2;
+  padding: 2px 7px;
+  border-radius: 5px;
   border: 1px solid #dce5f2;
   background: #ffffff;
   color: #3a5270;
   cursor: pointer;
+  white-space: nowrap;
   transition: all 0.15s ease;
 
   &:hover:not(:disabled) {
@@ -752,7 +632,7 @@ const extraFilesCount = computed(() => Math.max(0, taskFiles.value.length - 2))
     }
   }
 
-  &.is-detail {
+  &.is-focus {
     border-color: #c7dcff;
     background: #eef5ff;
     color: #1961d4;
