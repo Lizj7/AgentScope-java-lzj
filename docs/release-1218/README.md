@@ -489,6 +489,8 @@
 
 ### （十六）所有子智能体共用新任务准入
 
+**状态**　`749dba5` 已通过独立复审。以下为后端行为及离线验证基线，独立探针使用模拟依赖，不代表真实模型、OCR、数据库或容器联调结果。
+
 #### 功能和执行顺序
 - 同步 `/messages` 与 SSE `/messages/stream` 共用 `ChatController.processMessage`。先由 `ChatService.inspectIncoming` 校验操作员与对话归属、原请求身份和并发状态，再读附件、加载意图上下文和写识别日志。需要 OCR 或自动路由时，在短事务内用 `active_request_id` 和 `active_since` 临时占用会话，外调不持有行锁。消息事务校验并接管占用，失败或查询短路只释放自己的临时占用。
 - `TurnInput` 区分原请求与服务端衍生信息。用户消息保留原话和显式目标，助手消息记录实际路由目标。附件路径、识别文本及本轮请求 ID 通过已有图片日志关联。直连 `rawInputText` 为原话，任务输入附加识别内容。仅自由模式可补充同目标已成功的历史。主控收到原话和识别结果，派发工具仍负责编写子任务摘要。
@@ -498,8 +500,14 @@
 - 无主控且意图为 `FOLLOWUP_QUERY` 时，仅已有可跟进任务且明确询问进度、无新附件的消息在两种入口直接返回当前视图。误分为跟进的能力咨询继续按目标公开说明直答。
 - 独立 `POST /api/v1/sessions` 绑定对话时先核验归属，使用 `raw_input_text`，缺省使用 `input_text`。拒绝返回 HTTP 422 及公开答复，不写聊天消息。通过后保留 201。聊天和独立建会话请求兼容 snake_case 和现有驼峰字段。
 
+#### 重试和咨询边界
+- **B1　图片重试**　只有通过归属校验、对话中最新的 `failed` 轮次，才允许 PC 使用相同 `request_id`、正文、显式目标和原模型，省略 `filePath`（或传 `null`）原位重试。复用该会话该请求已绑定的原图路径与成功识别文本，不重新读图、调用 OCR 或路由。原图路径显式传空串或换图、请求载荷不符、已出现更新消息，均返回 409。带图的 `pending` 和 `succeeded` 重放仍须传原路径，省略则返回 409。越权访问返回 404。无法取得已绑定的有效识别文本时返回 422。
+- **B2　主控开关**　`platform.supervisor.enabled=false` 且失败轮次没有原先的子智能体目标时，同步和 SSE 预检均返回 HTTP 409、`application/json`，响应为 `{"detail":"主智能体已关闭，无法原位重试。请指定智能体后作为新消息发送。"}`。此时不建流、不切换目标、不派发。已有显式目标或历史路由目标的失败轮次仍可原位重试。主控开启时，未指定目标且无历史子目标的重试可进入主控。
+- **B3　能力与执行**　快筛要求范围疑问词紧跟能力动词。“你能查恒大什么报告？”“能帮我查万科什么数据？”等带实体的查询进入正常业务判定。“你能生成PDF吗？”“你能分析Excel文件吗？”“你能生成多少种文件格式？”只询问能力，不调用准入模型，不建任务、沙箱或产物。“请生成PDF”“你能分析这份Excel文件吗？”“你能分析report.pdf吗？”按明确执行请求处理。
+- **422 契约**　聊天入口的能力咨询正常返回会话或 SSE 直答。独立建会话接口没有对话消息对，准入拒绝时以 HTTP 422 JSON 的 `detail` 返回答复。首次图片不可用或识别无效时，同步返回 422，已建立的 SSE 发送 `error` 并结束。
+
 #### 修复前后证据
-在 `0b48e3e` 上先加回归，四类专项共 108 项，25 失败、1 错误。修复后补充反例、HTTP 协商与写文件工具测试，四类专项共 124 项全部通过。下表为模拟模型、仓储、工具及运行时边界的观察结果。
+`749dba5` 的四类核心专项 161 项全部通过。开发专项另含详情和异步作业两类，共 181 项，均已计入全量验证。独立复审扩展探针 80/80 通过。下表记录模拟依赖下的主要回归场景。
 
 | 检查项 | 修复前 | 修复后与测试位置 |
 | --- | --- | --- |
@@ -520,9 +528,9 @@
 #### 配置与限制
 - 沿用上一节 `platform.workflow-intake-gate` 的三个配置项及环境变量。默认开启，关闭时跳过准入，仍校验归属、附件和幂等。工作流核心门禁、SKILL、前端、依赖和本地配置均未改动。
 - 未命中快筛的短文本交轻量模型判定。超过配置长度、超时、队列满、异常或响应非法时沿用原策略放行。少见措辞可能被误判，能力回复取决于目标公开说明。主控处理不确定请求时，工具调用之前已发出的流式文本无法撤回。
-- 空白正文仍由 `@NotBlank` 拒绝。只有成功读取、有非空识别结果且有日志 ID 的附件可作为执行依据。无效附件同步返回 422，已建立的流发送 `error` 后结束。附件身份比较原始路径，不比较文件字节。重放必须携带原路径。旧版已丢失的原话或原始目标无法回填，重放不匹配时返回 409。停用的普通问答开关 `web_search_enabled` 不参与当前智能体链路的幂等判定。
+- 空白正文仍由 `@NotBlank` 拒绝。只有成功读取、有非空识别结果且有日志 ID 的附件可作为执行依据。附件身份按原始路径比较，不比较文件字节。失败重试省略路径的例外见 B1。旧版已丢失的原话或原始目标无法回填，重放不匹配时返回 409。停用的普通问答开关 `web_search_enabled` 不参与当前智能体链路的幂等判定。
 - 外调预占期间并发请求返回 409，异常退出沿用会话过期回收机制。预处理失败、查询短路等未保存消息的请求没有可复用的消息对，重新提交仍可能产生识别留痕。
-- 真实 Docker OpenSandbox 由独立隔离测试覆盖。应用端到端、真实模型及业务库待独立复审后验证。本轮未操作用户会话或业务数据。
+- 独立复审未启动真实 Docker OpenSandbox 或访问业务库。部署前应在隔离环境复核同步、SSE、附件重试和派发链路。
 
 #### 内网待执行 SQL
 无。无需 DDL、数据迁移或种子脚本。
@@ -625,13 +633,13 @@ platform:
 
 ## 六、本地验证基线
 
-- **Java 17 平台 `mvn verify -DrunOpenSandboxLive=true`** 构建成功，334 项通过，0 失败，0 错误，0 跳过，含真实 Docker OpenSandbox 隔离与非 ASCII 中文标签实测。共享准入改动的 16 个生产类和 6 个测试类均通过 Checkstyle 10.26.1。
+- **Java 17 平台 `mvn -o verify`** 在 `749dba5` 构建成功，共 371 项，369 通过、0 失败、0 错误、2 跳过。跳过的两项为 `OpenSandboxIsolationTest` 中需显式开启 `-DrunOpenSandboxLive=true` 的 Docker 测试。
 - **Java 17 独立 MCP `mvn -f risk-news-mcp/pom.xml verify`**：`BUILD SUCCESS`（**2 项测试：2 通过，0 失败，0 错误，0 跳过**）
 - **前端 `web/` 回归**：
   - `pnpm test` 共 24 项通过，0 失败，0 跳过（`asyncJobUtils.test.js`、`taskMailSelection.test.js` 和 `waitingAsyncJobComposables.test.js`）。
   - `pnpm build`：`vite build --mode production` 构建成功（0 构建错误）
 - **专项测试覆盖**：
-  - 共享准入相关测试共 124 项通过，含 `WorkflowIntakeGateServiceTest` 71 项、`ChatControllerIntakeDowngradeTest` 38 项、`SubagentIntakeDispatchTest` 9 项、`ChatServiceContextIsolationTest` 6 项。
+  - 共享准入核心专项共 161 项通过，含 `WorkflowIntakeGateServiceTest` 86 项、`ChatControllerIntakeDowngradeTest` 57 项、`SubagentIntakeDispatchTest` 12 项、`ChatServiceContextIsolationTest` 6 项。开发专项增加 `ChatControllerDetailTest` 1 项与 `AsyncServiceJobEngineTest` 19 项，合计 181 项通过。
   - `Stage4V2SeedWorkflowValidationTest`：3/3 通过（v2 YAML 合法性、5 个新版本校验和与资产复制、受控工具仅对 v2 挂载不对 v1/普通聊天挂载、v2 阶段四两节约束与 SKILL 资产零误报）
   - `Stage4ScreeningHarnessE2ETest`：3/3 通过
   - `CustomerScreeningServiceTest`：11/11 通过
