@@ -33,7 +33,7 @@ public class NasArchiveExecutorConfiguration {
         executor.setAwaitTerminationSeconds(30);
         // 队列满时静默丢弃：归档属尽力而为的旁路能力，不可反噬主流程
         executor.setRejectedExecutionHandler(
-                (r, ex) -> log.warn("[NAS-ARCHIVE] queue full, dropping one archive task"));
+                (r, ex) -> log.warn("[产物归档] 归档队列已满，丢弃一条归档任务"));
         executor.initialize();
         return executor;
     }

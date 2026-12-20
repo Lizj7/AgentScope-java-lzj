@@ -29,6 +29,7 @@ import static com.hzbank.risk.newsagent.runtime.ToolBatchSupport.argument;
 
 /** 受控工作流的批次预检和跨轮纠正。所有会话状态均来自当前运行上下文。 */
 @RequiredArgsConstructor
+@lombok.extern.slf4j.Slf4j
 final class WorkflowGateMiddleware implements HarnessRuntimeMiddleware {
 
     private static final Set<String> READ_ONLY = Set.of("read_file", "ReadStageResult", "ReadStageInput",
@@ -98,6 +99,10 @@ final class WorkflowGateMiddleware implements HarnessRuntimeMiddleware {
         if (denied.isEmpty()) {
             return next.apply(input);
         }
+        List<String> deniedTools = denied.stream().map(item -> item.call().getName()).toList();
+        Object code = denied.get(0).details() == null ? "-" : denied.get(0).details().getOrDefault("code", "-");
+        log.warn("[工作流门禁] 拦截工具调用 currentStage={} deniedCount={} deniedTools={} code={}",
+                execution.workflowGuard().state().getCurrentStage(), denied.size(), deniedTools, code);
         return ToolBatchSupport.dispatch(agent, state, execution, allowed, denied,
                 "blocked_by_workflow_gate", execution::recordGateRejectedEvent, next);
     }

@@ -1,5 +1,7 @@
 package com.hzbank.risk.newsagent.runtime;
 
+import com.hzbank.risk.newsagent.util.LogSupport;
+
 import com.hzbank.risk.newsagent.common.platform.constant.RecordStatus;
 import com.hzbank.risk.newsagent.runtime.StageArtifactResolver.ResolvedArtifact;
 import com.hzbank.risk.newsagent.runtime.StageArtifactResolver.StageArtifactException;
@@ -19,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 
 /** 校验产物所属阶段并持久化当前阶段输出。 */
+@lombok.extern.slf4j.Slf4j
 public final class PublishStageResultTool extends ToolBase {
 
     private static final String FILE_REF = "artifact_file_ref";
@@ -174,6 +177,8 @@ public final class PublishStageResultTool extends ToolBase {
         String id = parameter.getToolUseBlock().getId();
         if (!matchesCurrentStage(context.workflowGuard(), requested)) {
             var error = mismatch(context.workflowGuard(), requested, state);
+            log.warn("[阶段产物] 阶段产物发布校验失败 code=stage_output_mismatch currentStage={} requestedStage={}",
+                    stageCode, LogSupport.summary(requested));
             return Mono.just(context.gateResult(id, getName(), Map.of(
                     "accepted", false, "error", error, "current_stage", stageCode,
                     "action_required", error.get("action_required"))));
@@ -189,6 +194,8 @@ public final class PublishStageResultTool extends ToolBase {
             String action = "请将完整 JSON 写入当前任务 work/，通过正式校验后用正确的 artifact_file_ref 重试。";
             var error = Map.of("code", "invalid_stage_artifact_file", "message", failure.getMessage(),
                     "current_stage", stageCode, "action_required", action);
+            log.warn("[阶段产物] 阶段产物文件校验失败 code=invalid_stage_artifact_file currentStage={} ref={} error={}",
+                    stageCode, LogSupport.summary(ref), LogSupport.error(failure));
             return Mono.just(context.gateResult(id, getName(), Map.of("accepted", false, "error", error,
                     "current_stage", stageCode, "action_required", action)));
         }
@@ -227,8 +234,13 @@ public final class PublishStageResultTool extends ToolBase {
                 guard.state().getCompletedStageOutputs().remove(stageCode);
             }
             guard.state().setPendingGateRejection(pending);
+            log.error("[阶段产物] 阶段产物落库失败 stage={} stageResultId={}", stageCode, stageResultId, exception);
             throw exception;
         }
+        log.info("[阶段产物] 发布成功 stage={} stageResultId={} artifactRef={} bytes={}",
+                stageCode, stageResultId,
+                artifact == null ? "-" : LogSupport.summary(artifact.relativeRef()),
+                artifact == null ? 0 : artifact.bytes());
         return Mono.just(receiptBlock);
     }
 

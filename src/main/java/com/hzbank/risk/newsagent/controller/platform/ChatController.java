@@ -1,5 +1,10 @@
 package com.hzbank.risk.newsagent.controller.platform;
 
+import com.hzbank.risk.newsagent.util.MdcScope;
+import com.hzbank.risk.newsagent.util.MdcUtils;
+
+import com.hzbank.risk.newsagent.util.LogSupport;
+
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.net.URLEncoder;
@@ -133,7 +138,7 @@ public class ChatController {
     public ResultObject<List<ConversationView>> listConversations(
             @RequestParam(defaultValue = "false") boolean archived,
             @RequestParam(required = false) String keyword) {
-        log.debug("开始查询会话列表 archived={} keyword={}", archived, keyword);
+        log.debug("开始查询会话列表 archived={} hasKeyword={}", archived, keyword != null);
         List<ConversationView> list = chatService.listConversations(archived, keyword);
         return ResultObject.success(list);
     }
@@ -156,7 +161,7 @@ public class ChatController {
     @PostMapping("/{id}/rename")
     public ResultObject<ConversationView> renameConversation(
             @PathVariable String id, @Valid @RequestBody RenameConversationRequest request) {
-        log.info("重命名会话, id={}, title={}", id, request.title());
+        log.info("重命名会话, id={}", id);
         return ResultObject.success(
                 chatService.renameConversation(id, operBaseInfo.getOperNo(), request.title()));
     }
@@ -186,33 +191,43 @@ public class ChatController {
     @PostMapping("/{id}/messages")
     public ConversationView sendMessage(
             @PathVariable String id, @Valid @RequestBody ChatMessageRequest request) {
-        log.info("收到同步消息请求, conversationId={}, requestId={}, agentId={}, filePath={}",
-                id, request.requestId(), request.agentId(), request.filePath());
+        long start = System.nanoTime();
         String operNo = operBaseInfo.getOperNo();
         String nodeNo = operBaseInfo.getNodeNo();
         // 在 web 请求线程上提前提取 token，避免异步线程访问 @RequestScope OperBaseInfo bean
         final String currentToken = operBaseInfo.getToken();
 
-        ImagePreprocessOutcome imageOutcome = preprocessImageAttachment(id, request, operNo, nodeNo);
-        ChatMessageRequest effectiveReq = imageOutcome.request();
-        if (shouldRouteToSupervisor(effectiveReq)) {
-            log.info("同步消息路由至主智能体(Super-Agent), conversationId={}, requestId={}, aigcLogId={}",
-                    id, effectiveReq.requestId(), imageOutcome.aigcLogId());
-            return supervisorChatService.handleSync(
-                    id, effectiveReq, operNo, nodeNo, currentToken, imageOutcome.aigcLogId());
+        log.info("[对话受理] 收到同步请求 operNo={} nodeNo={} modelName={} contentLen={} hasAttachment={}",
+                operNo, nodeNo, LogSupport.summary(request.modelName()),
+                request.content() == null ? 0 : request.content().length(),
+                request.filePath() != null && !request.filePath().isBlank());
+        try {
+            ImagePreprocessOutcome imageOutcome = preprocessImageAttachment(id, request, operNo, nodeNo);
+            ChatMessageRequest effectiveReq = imageOutcome.request();
+            if (shouldRouteToSupervisor(effectiveReq)) {
+                log.info("同步消息路由至主智能体(Super-Agent), conversationId={}, requestId={}, aigcLogId={}",
+                        id, effectiveReq.requestId(), imageOutcome.aigcLogId());
+                return supervisorChatService.handleSync(
+                        id, effectiveReq, operNo, nodeNo, currentToken, imageOutcome.aigcLogId());
+            }
+            log.info("同步消息走直连/意图路由分支, conversationId={}, requestId={}, agentId={}",
+                    id, effectiveReq.requestId(), effectiveReq.agentId());
+            RoutingOutcome routingOutcome =
+                    resolveTargetAgentRequest(id, effectiveReq, operNo, nodeNo, true);
+            if (routingOutcome.followupShortCircuit()) {
+                log.info("同步消息命中跟进查询短路, 直接返回会话视图, conversationId={}, requestId={}",
+                        id, effectiveReq.requestId());
+                return chatService.getConversationDetail(id, operNo);
+            }
+            log.info("同步消息进入普通 LLM 对话处理, conversationId={}, requestId={}, agentId={}",
+                    id, routingOutcome.request().requestId(), routingOutcome.request().agentId());
+            return chatService.sendMessage(id, routingOutcome.request(), imageOutcome.aigcLogId());
+        } catch (RuntimeException failure) {
+            log.error("[对话受理] 同步请求异常 costMs={}", LogSupport.costMs(start), failure);
+            throw failure;
+        } finally {
+            log.info("[对话受理] 同步请求结束 costMs={}", LogSupport.costMs(start));
         }
-        log.info("同步消息走直连/意图路由分支, conversationId={}, requestId={}, agentId={}",
-                id, effectiveReq.requestId(), effectiveReq.agentId());
-        RoutingOutcome routingOutcome =
-                resolveTargetAgentRequest(id, effectiveReq, operNo, nodeNo, true);
-        if (routingOutcome.followupShortCircuit()) {
-            log.info("同步消息命中跟进查询短路, 直接返回会话视图, conversationId={}, requestId={}",
-                    id, effectiveReq.requestId());
-            return chatService.getConversationDetail(id, operNo);
-        }
-        log.info("同步消息进入普通 LLM 对话处理, conversationId={}, requestId={}, agentId={}",
-                id, routingOutcome.request().requestId(), routingOutcome.request().agentId());
-        return chatService.sendMessage(id, routingOutcome.request(), imageOutcome.aigcLogId());
     }
 
     /** 统一停止当前会话中活跃的主智能体流式生成或子智能体任务。 */
@@ -237,6 +252,8 @@ public class ChatController {
             @PathVariable String id,
             @PathVariable String sessionId,
             @RequestParam(required = false) String reason) {
+        log.info("[对话受理] 用户取消子任务 convId={} sessionId={} operNo={} reason={}",
+                id, sessionId, operBaseInfo.getOperNo(), reason == null || reason.isBlank() ? "看板取消" : "用户指定");
         return supervisorChatService.cancelConversationTask(
                 id, sessionId, operBaseInfo.getOperNo(), reason);
     }
@@ -292,7 +309,7 @@ public class ChatController {
     public ResponseEntity<byte[]> downloadConversationWorkspaceFile(
             @PathVariable String id,
             @RequestParam String target) {
-        log.info("[Workspace] workspaceFile 收到请求 conversationId={} target={}", id, target);
+        log.info("[Workspace] workspaceFile 收到请求 conversationId={} target={}", id, LogSupport.summary(target));
         // 不做登录态归属校验，operNo 取会话发起人（jng_chat_conversation.oper_no），与 docCenter/download 取值方式一致
         String ownerOperNo = chatConversationMapper.findOperNoById(id);
         if (ownerOperNo == null || ownerOperNo.isBlank()) {
@@ -302,7 +319,7 @@ public class ChatController {
         SupervisorWorkspaceService.WorkspaceFileDownload download =
                 supervisorWorkspaceService.downloadFile(ownerOperNo, id, target);
         log.info("[Workspace] workspaceFile 处理完成 fileName={} size={} bytes",
-                download.fileName(), download.bytes().length);
+                LogSupport.summary(download.fileName()), download.bytes().length);
         String safeName =
                 (download.fileName() == null || download.fileName().isBlank())
                         ? "download"
@@ -374,8 +391,8 @@ public class ChatController {
             ServletResponse response,
             @PathVariable String id,
             @Valid @RequestBody ChatMessageRequest requestDto) {
-        log.info("收到流式消息请求, conversationId={}, requestId={}, agentId={}, filePath={}",
-                id, requestDto.requestId(), requestDto.agentId(), requestDto.filePath());
+        long start = System.nanoTime();
+        var requestContext = MdcUtils.getCopyOfContextMap();
         AsyncContext asyncContext = request.startAsync();
         // 显式放宽 SSE 异步超时至 10 分钟（Tomcat 默认仅 30 秒，会导致思考模型与多轮工具调用超时断连）
         asyncContext.setTimeout(600_000L);
@@ -391,14 +408,20 @@ public class ChatController {
 
                     @Override
                     public void onTimeout(AsyncEvent event) {
-                        log.warn("SSE 流式连接达到异步超时上限, conversationId={}", id);
+                        try (MdcScope ignored = MdcScope.withSnapshot(requestContext)) {
+                            log.warn("[对话受理] SSE 达到异步超时上限 sseConnected={} costMs={}",
+                                    connected.get(), LogSupport.costMs(start));
+                        }
                         connected.set(false);
                         completeAsyncContext(asyncContext, asyncCompleted);
                     }
 
                     @Override
                     public void onError(AsyncEvent event) {
-                        log.debug("SSE 异步上下文发生错误, conversationId={}", id);
+                        try (MdcScope ignored = MdcScope.withSnapshot(requestContext)) {
+                            log.warn("[对话受理] SSE 异步上下文发生错误 sseConnected={} costMs={}",
+                                    connected.get(), LogSupport.costMs(start));
+                        }
                         connected.set(false);
                         completeAsyncContext(asyncContext, asyncCompleted);
                     }
@@ -411,6 +434,10 @@ public class ChatController {
         // 在 web 请求线程上提前提取 token，避免异步线程访问 @RequestScope OperBaseInfo bean
         final String currentToken = operBaseInfo.getToken();
 
+        log.info("[对话受理] 收到流式请求 operNo={} nodeNo={} modelName={} contentLen={} hasAttachment={}",
+                operNo, nodeNo, LogSupport.summary(requestDto.modelName()),
+                requestDto.content() == null ? 0 : requestDto.content().length(),
+                requestDto.filePath() != null && !requestDto.filePath().isBlank());
         ImagePreprocessOutcome imageOutcome = preprocessImageAttachment(id, requestDto, operNo, nodeNo);
         final ChatMessageRequest baseRequestDto = imageOutcome.request();
         final Long finalAigcLogId = imageOutcome.aigcLogId();
@@ -442,16 +469,16 @@ public class ChatController {
                                                 (eventType, payload) ->
                                                         emitSseEvent(
                                                                 writer, connected, eventType, payload));
-                                log.info("主智能体流式对话完成, conversationId={}, requestId={}",
-                                        id, baseRequestDto.requestId());
+                                log.info("[对话受理] 主智能体流式对话完成 sseConnected={} costMs={}",
+                                        connected.get(), LogSupport.costMs(start));
                                 emitSseEvent(
                                         writer,
                                         connected,
                                         "complete",
                                         filterSessionEvents(result, SLIM_EVENT_TYPES));
                             } catch (RuntimeException exception) {
-                                log.error("主智能体流式对话生成异常, conversationId={}, requestId={}",
-                                        id, baseRequestDto.requestId(), exception);
+                                log.error("[对话受理] 主智能体流式对话生成异常 sseConnected={} costMs={}",
+                                        connected.get(), LogSupport.costMs(start), exception);
                                 emitSseEvent(
                                         writer,
                                         connected,
@@ -492,12 +519,12 @@ public class ChatController {
                                                                     baseRequestDto.requestId(),
                                                                     "text",
                                                                     text)));
-                            log.info("流式对话完成, conversationId={}, requestId={}",
-                                    id, baseRequestDto.requestId());
+                            log.info("[对话受理] 流式对话完成 sseConnected={} costMs={}",
+                                    connected.get(), LogSupport.costMs(start));
                             emitSseEvent(writer, connected, "complete", result);
                         } catch (RuntimeException exception) {
-                            log.error("流式对话生成异常, conversationId={}, requestId={}",
-                                    id, baseRequestDto.requestId(), exception);
+                            log.error("[对话受理] 流式对话生成异常 sseConnected={} costMs={}",
+                                    connected.get(), LogSupport.costMs(start), exception);
                             emitSseEvent(
                                     writer,
                                     connected,
@@ -511,8 +538,8 @@ public class ChatController {
                         }
                     } catch (Exception e) {
                         completeAsyncContext(asyncContext, asyncCompleted);
-                        log.error("流式输出异步处理异常, conversationId={}, requestId={}",
-                                id, baseRequestDto.requestId(), e);
+                        log.error("[对话受理] 流式输出异步处理异常 sseConnected={} costMs={}",
+                                connected.get(), LogSupport.costMs(start), e);
                     }
                 });
     }
@@ -529,7 +556,7 @@ public class ChatController {
         }
         try {
             log.info("开始图片前置识别, conversationId={}, requestId={}, filePath={}",
-                    conversationId, request.requestId(), request.filePath());
+                    conversationId, request.requestId(), LogSupport.summary(request.filePath()));
             var file = chatService.loadLocalFile(request.filePath());
             RecognizeResult recognized =
                     imageParseService.recognizeWithLogId(
@@ -557,7 +584,8 @@ public class ChatController {
             return new ImagePreprocessOutcome(effectiveRequest, recognized.getLogId());
         } catch (Exception e) {
             log.warn("图片识别失败，保留原始 content, conversationId={}, requestId={}, filePath={}, error={}",
-                    conversationId, request.requestId(), request.filePath(), e.getMessage());
+                    conversationId, request.requestId(), LogSupport.summary(request.filePath()),
+                    LogSupport.error(e));
             return new ImagePreprocessOutcome(request, null);
         }
     }
@@ -585,11 +613,10 @@ public class ChatController {
                 LlmSessionContext.clear();
             }
             log.info(
-                    "意图识别结果: conversationId={}, intent={}, confidence={}, reason={}",
+                    "意图识别结果: conversationId={}, intent={}, confidence={}",
                     conversationId,
                     intent.intent(),
-                    intent.confidence(),
-                    intent.reason());
+                    intent.confidence());
 
             IntentRecognitionLogEntity logEntity =
                     saveIntentRecognitionLogSafely(
@@ -658,7 +685,7 @@ public class ChatController {
             intentRecognitionLogRepository.save(logEntity);
             return logEntity;
         } catch (Exception e) {
-            log.error("保存意图识别日志失败: {}", e.toString(), e);
+            log.error("保存意图识别日志失败", e);
             return null;
         }
     }
@@ -678,7 +705,7 @@ public class ChatController {
             }
             intentRecognitionLogRepository.update(logEntity);
         } catch (Exception e) {
-            log.error("更新意图识别日志失败: {}", e.toString(), e);
+            log.error("更新意图识别日志失败", e);
         }
     }
 
@@ -709,7 +736,7 @@ public class ChatController {
                         asyncContext.complete();
                         asyncCompleted.set(true);
                     } catch (IllegalStateException e) {
-                        log.debug("AsyncContext 已关闭: {}", e.getMessage());
+                        log.debug("AsyncContext 已关闭: {}", LogSupport.error(e));
                         asyncCompleted.set(true);
                     }
                 }
@@ -878,7 +905,7 @@ public class ChatController {
                     context.getLastTaskStatus() != null ? context.getLastTaskStatus() : "null");
             return mapper.writeValueAsString(contextMap);
         } catch (Exception e) {
-            log.warn("构建上下文 JSON 失败: {}", e.getMessage());
+            log.warn("构建上下文 JSON 失败: {}", LogSupport.error(e));
             return null;
         }
     }

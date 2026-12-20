@@ -1,5 +1,7 @@
 package com.hzbank.risk.newsagent.service.platform;
 
+import com.hzbank.risk.newsagent.util.LogSupport;
+
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -33,6 +35,7 @@ import java.util.Objects;
 /** 外部作业事务边界。先锁会话再锁作业，事务外执行远程调用。 */
 @Service
 @RequiredArgsConstructor
+@lombok.extern.slf4j.Slf4j
 public class AsyncServiceJobService {
     public static final String RESUME = "async_job_resume";
     private final AsyncServiceJobRepository jobs;
@@ -68,6 +71,8 @@ public class AsyncServiceJobService {
         job.setCheckpointCurrentStage(result.currentStage());
         jobs.insert(job);
         append(job, "ASYNC_SERVICE_DISPATCHED", mapper.createObjectNode());
+        log.info("[异步作业] 挂起并入队 jobId={} sessionId={} runId={} tool={} currentStage={}",
+                job.getId(), job.getSessionId(), job.getRunId(), job.getToolName(), job.getCheckpointCurrentStage());
     }
 
     /** 【调度线程】独立短事务认领一个作业，锁外投递。 */
@@ -113,6 +118,8 @@ public class AsyncServiceJobService {
                 .set(JngAgentSessionEntity::getPriority, 10)
                 .set(JngAgentSessionEntity::getQueuedAt, LocalDateTime.now()));
         publisher.publishEvent(new ResumeQueued(job.getSessionId()));
+        log.info("[异步作业] 作业完成，已生成恢复运行 jobId={} sessionId={} resumeRunId={} tool={}",
+                job.getId(), job.getSessionId(), resume.getId(), job.getToolName());
     }
 
     /** 生成工具回执，保留调用 ID，结果文件只传引用。 */
@@ -161,6 +168,9 @@ public class AsyncServiceJobService {
                 .set(JngAgentSessionEntity::getFinishedAt, LocalDateTime.now())
                 .set(JngAgentSessionEntity::getUpdatedAt, LocalDateTime.now()));
         append(job, "ASYNC_SERVICE_FAILED", mapper.createObjectNode().put("message", error));
+        log.warn("[异步作业] 作业标记失败 jobId={} sessionId={} runId={} tool={} expired={} reason={}",
+                job.getId(), job.getSessionId(), job.getRunId(), job.getToolName(), expired,
+                LogSupport.summary(error));
         return true;
     }
 
@@ -180,6 +190,8 @@ public class AsyncServiceJobService {
             return false;
         }
         if (RecordStatus.COMPLETED.equals(job.getStatus())) {
+            log.info("[异步作业] 重试复用已完成作业回执 jobId={} sessionId={} tool={}",
+                    job.getId(), sessionId, job.getToolName());
             queueResume(job, null);
         } else {
             if (!jobs.requeue(job)) {
@@ -189,6 +201,8 @@ public class AsyncServiceJobService {
             sessions.update(null, restore(job, RecordStatus.WAITING_ASYNC_JOB));
             append(job, "ASYNC_SERVICE_DISPATCHED", mapper.createObjectNode().put("retry", true));
             publisher.publishEvent(new AsyncServiceJobQueuedEvent(sessionId));
+            log.info("[异步作业] 重试重新入队异步作业 jobId={} sessionId={} tool={}",
+                    job.getId(), sessionId, job.getToolName());
         }
         return true;
     }
@@ -210,6 +224,7 @@ public class AsyncServiceJobService {
     public void cancel(String sessionId) {
         jobs.cancel(sessionId);
         publisher.publishEvent(new Cancelled(sessionId));
+        log.info("[异步作业] 已取消会话关联异步作业 sessionId={}", sessionId);
     }
 
     /** 统一串行化停止、进度、完成和超时回收。 */

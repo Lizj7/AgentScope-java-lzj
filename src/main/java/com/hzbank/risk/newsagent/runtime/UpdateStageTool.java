@@ -12,6 +12,7 @@ import reactor.core.publisher.Mono;
 import java.util.Map;
 
 /** 校验工作流准出条件并记录阶段推进结果。 */
+@lombok.extern.slf4j.Slf4j
 public final class UpdateStageTool extends ToolBase {
 
     /** 创建业务对象并返回处理结果。 */
@@ -42,11 +43,20 @@ public final class UpdateStageTool extends ToolBase {
         RuntimeExecutionContext context =
                 parameter.getRuntimeContext().get(RuntimeExecutionContext.class);
         AgentState state = parameter.getRuntimeContext().getAgentState();
+        String fromStage = context.workflowGuard().state().getCurrentStage();
         String target = String.valueOf(parameter.getInput().getOrDefault("stage_code", ""));
         Map<String, Object> result = context.workflowGuard().transition(target, state);
         ToolResultBlock receipt = context.gateResult(parameter.getToolUseBlock().getId(), getName(), result);
         if (Boolean.TRUE.equals(result.get("accepted"))) {
+            log.info("[阶段流转] 阶段推进成功 from={} -> to={}", fromStage, target);
             context.persistStageUpdate(state, parameter.getToolUseBlock(), receipt);
+        } else {
+            Object rawError = result.get("error");
+            Map<?, ?> error = rawError instanceof Map<?, ?> map ? map : Map.of();
+            log.warn("[阶段流转] 阶段推进被门禁拒绝 currentStage={} targetStage={} code={} missingTools={}"
+                            + " missingStageOutput={}",
+                    fromStage, target, error.get("code"), error.get("missing_tools"),
+                    error.get("missing_stage_output"));
         }
         return Mono.just(receipt);
     }

@@ -1,5 +1,7 @@
 package com.hzbank.risk.newsagent.service.ExternalCall.impl;
 
+import com.hzbank.risk.newsagent.util.LogSupport;
+
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.StrUtil;
 import com.dtflys.forest.http.ForestResponse;
@@ -61,8 +63,10 @@ public class MailServiceImpl implements MailService {
     public void sendMail(String appNo, String sender, String receivers,
                          String mailSubject, String messageContent,
                          List<FileAttachment> attachments) {
-        log.info("[Mail] 开始发送邮件 appNo={} sender={} receivers={} subject={}",
-                appNo, sender, receivers, mailSubject);
+        long startNanos = System.nanoTime();
+        log.info("[Mail] 开始发送邮件 appNo={} sender={} receivers={} subject={} attachmentCount={}",
+                appNo, sender, receivers, LogSupport.summary(mailSubject),
+                attachments == null ? 0 : attachments.size());
 
         ForestResponse<SendMailResponse> resp;
         try {
@@ -73,29 +77,34 @@ public class MailServiceImpl implements MailService {
         } catch (CustomException e) {
             throw e;
         } catch (Exception e) {
-            log.error("[Mail] 调用邮件发送接口异常 appNo={} sender={}", appNo, sender, e);
+            log.error("[Mail] 调用邮件发送接口异常 appNo={} sender={} costMs={}",
+                    appNo, sender, LogSupport.costMs(startNanos), e);
             throw new CustomException(SystemErrorCodeEnum.FOREST_ERROR, "邮件发送");
         }
 
         if (resp == null || !resp.isSuccess()) {
-            log.error("[Mail] 邮件发送接口调用失败 appNo={} sender={}", appNo, sender);
+            log.error("[Mail] 邮件发送接口调用失败 appNo={} sender={} costMs={}",
+                    appNo, sender, LogSupport.costMs(startNanos));
             throw new CustomException(SystemErrorCodeEnum.FOREST_ERROR, "邮件发送");
         }
 
         SendMailResponse result = resp.getResult();
         if (result == null) {
-            log.error("[Mail] 邮件发送接口返回为空 appNo={} sender={}", appNo, sender);
+            log.error("[Mail] 邮件发送接口返回为空 appNo={} sender={} costMs={}",
+                    appNo, sender, LogSupport.costMs(startNanos));
             throw new CustomException(SystemErrorCodeEnum.OTHER_SYSTEM_NON_RETURN_ERROR, "邮件发送");
         }
 
         if (!Boolean.TRUE.equals(result.getSuccess()) || !Boolean.TRUE.equals(result.getResult())) {
             String message = StrUtil.blankToDefault(result.getMessage(), "未知错误");
-            log.error("[Mail] 邮件发送业务失败 appNo={} sender={} errorCode={} message={}",
-                    appNo, sender, result.getErrorCode(), message);
+            log.error("[Mail] 邮件发送业务失败 appNo={} sender={} errorCode={} message={} costMs={}",
+                    appNo, sender, result.getErrorCode(), LogSupport.summary(message),
+                    LogSupport.costMs(startNanos));
             throw new CustomException(SystemErrorCodeEnum.EMAIL_SEND_FAILED, message);
         }
 
-        log.info("[Mail] 邮件发送成功 appNo={} sender={} receivers={}", appNo, sender, receivers);
+        log.info("[Mail] 邮件发送成功 appNo={} sender={} receivers={} costMs={}",
+                appNo, sender, receivers, LogSupport.costMs(startNanos));
     }
 
     /** {@inheritDoc} */
@@ -117,6 +126,7 @@ public class MailServiceImpl implements MailService {
     @Override
     public void sendPdfReportMail(String sendOper, List<String> receiverOperList,
                                   String conversationId, String sessionId, List<ReportMailFile> files) {
+        long startNanos = System.nanoTime();
         if (CollUtil.isEmpty(receiverOperList) || CollUtil.isEmpty(files) || StrUtil.isBlank(conversationId)) {
             throw new CustomException(SystemErrorCodeEnum.PARAMS_VALIAD_ERROR);
         }
@@ -161,6 +171,8 @@ public class MailServiceImpl implements MailService {
 
         // 7. 一次性调用 sendMail 发送包含全部附件的单封邮件（发件人仍用外部传入的 sendOper）
         this.sendMail(appNo, sendOper, receivers, mailSubject, mailContent, attachments);
+        log.info("[Mail] 报告邮件发送完成 sendOper={} conversationId={} sessionId={} attachmentCount={} costMs={}",
+                sendOper, conversationId, sessionId, attachments.size(), LogSupport.costMs(startNanos));
     }
 
     /**

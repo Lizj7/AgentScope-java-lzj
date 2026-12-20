@@ -1,5 +1,7 @@
 package com.hzbank.risk.newsagent.service.platform;
 
+import com.hzbank.risk.newsagent.util.LogSupport;
+
 import com.hzbank.risk.newsagent.util.SessionTraceCache;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -99,6 +101,7 @@ public class RuntimeCommandService {
      */
     @Transactional
     public AgentSessionView createSession(SessionCreateRequest request, String operNo, String nodeNo) {
+        long startNanos = System.nanoTime();
         cutoverService.requireSessionCreationAllowed();
         AgentDefinition agent =
                 modelCatalog.forTask(loadCurrentAgent(request.agentId()), request.modelName());
@@ -153,6 +156,9 @@ public class RuntimeCommandService {
         // 事务提交后再投递至异步执行器，避免未提交读导致的脏读问题
         SessionTraceCache.remember(created.sessionId());
         runAfterTransactionCommit(() -> executionCoordinator.submitCheckpointAsync(checkpoint));
+        LOGGER.info("[命令入口] 创建智能体会话并投递执行 operNo={} agentId={} sessionId={} runId={} convId={} costMs={}",
+                operNo, agent.id(), created.sessionId(), created.runId(), request.conversationId(),
+                LogSupport.costMs(startNanos));
         return sessionQueryRepository.findById(created.sessionId()).orElseThrow();
     }
 
@@ -163,6 +169,7 @@ public class RuntimeCommandService {
      */
     @Transactional
     public AgentSessionView retrySession(String sessionId) {
+        long startNanos = System.nanoTime();
         LockedSession session =
                 sessionCommandRepository
                         .lockSession(sessionId)
@@ -176,6 +183,8 @@ public class RuntimeCommandService {
         requireCheckpoint(session);
         if (journalService.retryAsyncJob(sessionId)) {
             SessionTraceCache.remember(sessionId);
+            LOGGER.info("[命令入口] 重试会话已转交异步作业恢复 operNo={} agentId={} sessionId={} costMs={}",
+                    session.operNo(), session.agentId(), sessionId, LogSupport.costMs(startNanos));
             return sessionQueryRepository.findById(sessionId).orElseThrow();
         }
         AgentDefinition agent =
@@ -194,6 +203,8 @@ public class RuntimeCommandService {
                 sessionCommandRepository.checkpoint(session, runId, prompt, conversationId, null);
         SessionTraceCache.remember(sessionId);
         runAfterTransactionCommit(() -> executionCoordinator.submitCheckpointAsync(checkpoint));
+        LOGGER.info("[命令入口] 重试智能体会话并投递恢复运行 operNo={} agentId={} sessionId={} runId={} costMs={}",
+                session.operNo(), session.agentId(), sessionId, runId, LogSupport.costMs(startNanos));
         return sessionQueryRepository.findById(sessionId).orElseThrow();
     }
 
@@ -205,6 +216,7 @@ public class RuntimeCommandService {
     @Transactional
     public AgentSessionView respondHumanInteraction(
             String sessionId, String interactionId, HumanInteractionResponse body) {
+        long startNanos = System.nanoTime();
         LockedSession session =
                 sessionCommandRepository
                         .lockSession(sessionId)
@@ -278,6 +290,10 @@ public class RuntimeCommandService {
                         resume.externalResult());
         SessionTraceCache.remember(sessionId);
         runAfterTransactionCommit(() -> executionCoordinator.submitCheckpointAsync(checkpoint));
+        LOGGER.info("[命令入口] 消费人工检查点并投递恢复运行 operNo={} agentId={} sessionId={} runId={}"
+                        + " interactionId={} action={} costMs={}",
+                session.operNo(), session.agentId(), sessionId, resume.runId(), interactionId,
+                response.path("action").asText("-"), LogSupport.costMs(startNanos));
         return sessionQueryRepository.findById(sessionId).orElseThrow();
     }
 
@@ -297,18 +313,17 @@ public class RuntimeCommandService {
                                 () ->
                                         new ResourceNotFoundException(
                                                 ErrorMessages.AGENT_SESSION_NOT_FOUND));
-        LOGGER.info("[STOP] sessionId={} 开始停止智能体会话，当前 status={}", sessionId, session.status());
+        LOGGER.info("[命令入口] 开始停止智能体会话 sessionId={} status={}", sessionId, session.status());
         if (RecordStatus.STOPPED.equals(session.status())) {
             throw conflictException(ErrorMessages.SESSION_IS_ALREADY_TERMINATED);
         }
         // 立即中断执行线程（若存在）；DB 状态由下方事务统一更新并返回停止前绑定的 sandboxId
         boolean interrupted = executionCoordinator.stop(sessionId);
-        LOGGER.info("[STOP] sessionId={} 线程中断结果: {}", sessionId,
+        LOGGER.info("[命令入口] 停止会话线程中断结果 sessionId={} result={}", sessionId,
                 interrupted ? "已中断活跃线程" : "无活跃执行（waiting_human/其他副本/已结束）");
         final String previousSandboxId = journalService.stopSession(sessionId);
         LOGGER.info(
-                "[STOP] sessionId={} DB 状态更新完成（run→failed, interaction→cancelled, "
-                        + "session→stopped, previousSandboxId={}）",
+                "[命令入口] 停止会话 DB 状态更新完成 sessionId={} previousSandboxId={}",
                 sessionId,
                 previousSandboxId);
         // 事务提交后再销毁 OpenSandbox 容器并触发 NAS 归档，确保 DB stopped 状态先于容器终止对其他副本可见。
@@ -325,7 +340,7 @@ public class RuntimeCommandService {
                     try {
                         runArchiveService.archive(sessionId, runId, operNo, conv);
                     } catch (RuntimeException e) {
-                        LOGGER.warn("[NAS-ARCHIVE] submit failed for session {}", sessionId, e);
+                        LOGGER.warn("[产物归档] 提交异步归档任务失败 sessionId={}", sessionId, e);
                     }
                 });
         return sessionQueryRepository.findById(sessionId).orElseThrow();
@@ -333,14 +348,21 @@ public class RuntimeCommandService {
 
     /** 创建并同步执行一次调试运行（不走会话检查点与异步执行器）。 */
     public RunView createRun(RunCreateRequest request) {
+        long startNanos = System.nanoTime();
         AgentDefinition agent = loadCurrentAgent(request.agentId());
         String runId =
                 sessionCommandRepository.insertDebugRun(
                         agent.id(), request.inputText(), agent.modelName());
+        LOGGER.info("[命令入口] 开始执行调试运行 agentId={} runId={} model={}",
+                agent.id(), runId, LogSupport.summary(agent.modelName()));
         try {
             String output = runtime.executeDebug(agent, runId, request.inputText());
             journalService.finishDebugRun(runId, RecordStatus.SUCCEEDED, output, null);
+            LOGGER.info("[命令入口] 调试运行完成 agentId={} runId={} status={} costMs={}",
+                    agent.id(), runId, RecordStatus.SUCCEEDED, LogSupport.costMs(startNanos));
         } catch (RuntimeException exception) {
+            LOGGER.error("[命令入口] 调试运行失败 agentId={} runId={} costMs={}",
+                    agent.id(), runId, LogSupport.costMs(startNanos), exception);
             journalService.finishDebugRun(runId, RecordStatus.FAILED, null, exception.getMessage());
         }
         return runQueryRepository.findById(runId).orElseThrow();

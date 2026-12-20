@@ -31,6 +31,7 @@
 | 运行时（Item 8） | 多 Run 时间线与阶段四回执 | ✅ 已完成 | 保留异步及人工恢复前的思考和进度，修复过程归档，补全分布统计与工具路径提示 |
 | v2 编排（Item 8） | 四阶段 SKILL 耗时优化 | ✅ 已完成 | 交接已核验来源与传导依据，减少重复搜索、串行读取和恢复后反复查文件 |
 | 任务耗时与进度（Item 11） | 多 Run 首次启动时间与 PC 进度展示 | ✅ 已完成 | 恢复后按首次启动时间计算耗时，兼容历史会话，移除重复的后台进度列表 |
+| 日志与链路追踪（Item 12） | 全链路 MDC 透传与中文交易日志补全 | ✅ 已完成 | 跨线程池/Reactor/心跳/MCP 全链路透传 `[risk-agent,traceId,spanId]` 与 `[operNo\|convId\|sessionId\|runId\|jobId]`，补齐 9 大交易节点中文主线日志与耗时，消除 5 秒空转 INFO 刷屏与 `SandboxRenewResponse@xxx` 脏日志 |
 
 ---
 
@@ -409,6 +410,30 @@
 
 ---
 
+### （十三）全链路跨线程 MDC 追踪与中文交易日志补全（Item 12）
+
+#### 功能说明
+1. **全链路跨线程 MDC 追踪上下文透传底座**：
+   - **Logback 格式升级与生产模板修正**：`logback-spring.xml` 与 `logback-spring-prd.xml` 统一升级为 `%d{yyyy-MM-dd HH:mm:ss.SSS} [${APP_NAME},%X{traceId:-},%X{spanId:-}] [%thread] [%X{operNo:--}|%X{convId:--}|%X{sessionId:--}|%X{runId:--}|%X{jobId:--}] %-5level %logger{60} - %msg%n`（保持行内日期时间前缀与 `[app,traceId,spanId]` 兼容）；同时修正 `logback-spring-prd.xml` 中遗留 `APP_NAME=micro-client-example` 为 `risk-agent`、`com.hzbank` 生产日志级别由 `DEBUG` 调整为 `INFO`。
+   - **MDC 工具与切面缺陷修复**：修复 `MdcUtils.remove(String key)` 误删 `spanId` 的既有 Bug，新增 `MdcScope`（`AutoCloseable`，精确快照还原、空快照清理脏值、区分衍生子线程透传与新任务权威重建），重构 `MdcRunnable`/`MdcCallable`/`MdcSupplier` 与 `MdcThreadPoolExecutor`（消除双重包装）；`XxlJobAspect` 改为 `@Around` 并在 `finally` 清理 MDC。
+   - **全线程池、Reactor、HTTP 与 MCP 透传**：新增 `ContextPropagatingTaskDecorator`（合并 `LaunchedClassLoader` TCCL 绑定与 MDC 透传）统一装配至 `agentRuntimeExecutor`、`asyncServiceJobExecutor`、`chatRuntimeExecutor`、`nasArchiveExecutor`、`chatHttpExecutor`；新增 `ReactorMdcPropagationConfiguration` 通过 `Schedulers.onScheduleHook("risk-agent-mdc", ...)` 解决 `boundedElastic-*`/`parallel-*` 脱链；新增 `TraceContextFilter` 全量兜底生成/复用 `traceId`/`spanId` 并回写 `trace-id` 响应头（覆盖 SSE 与文件下载）；`AuthJetInterceptor` 写入 `operNo`，`McpToolInvokeAspect`/`NewsPatrolCustomerQueryController` 绑定三级 ID，`McpClientFactory` 出站补齐 `traceparent`/`X-B3-*`；阶段四双并发池改用 `MdcThreadPoolExecutor`。
+   - **零 DDL 同副本 `traceId` 延续**：新增有界缓存 `SessionTraceCache`（Caffeine TTL 2h，`sessionId -> originTraceId`），同副本异步出队延续源 HTTP `traceId`，跨副本/重启自动生成新 32 位 hex `traceId` 并依赖完整业务 MDC 100% 串联。
+2. **9 大交易生命周期中文主线日志补全与降噪**：
+   - 新增无状态日志脱敏与耗时辅助类 `LogSupport`（耗时 `costMs`、单行截断脱敏摘要 ≤200 字符、命令白名单摘要），覆盖 HTTP 对话受理、主智能体流式推理与工具派发、子任务调度限流、执行协调与心跳续租、运行时 SKILL/MCP 装配与瞬时重试、OpenSandbox 全生命周期/命令/文件传输、阶段流转与门禁拦截（`UpdateStageTool`/`PublishStageResultTool`/`WorkflowGateMiddleware`/`SandboxScriptGuardMiddleware` 仅补只读中文日志，逻辑与返回值 0 改动）、异步作业与阶段四客户排查汇总（仅打汇总计数与耗时，严禁客户明细）、产物归档（`[产物归档]`）/PDF/Excel 导出/故障恢复/命令入口与邮件耗时；
+   - 删除 `OpenSandboxSandbox` 打印 `SandboxRenewResponse@xxx` 的脏日志；将 `SubagentTaskDispatcher` 每 5 秒空转心跳（`dispatched == 0`）与 `AuthJetInterceptor` `originUrl` 降级为 `DEBUG`，严禁流式 delta 打 `INFO`。
+
+#### 涉及文件
+- **日志配置**：`src/main/resources/logback-spring.xml`、`src/main/resources/logback-spring-prd.xml`
+- **追踪核心与工具（相对 `src/main/java/com/hzbank/risk/newsagent/`）**：新增 `util/MdcScope.java`、`util/SessionTraceCache.java`、`util/LogSupport.java`、`config/TraceContextFilter.java`、`config/platform/ContextPropagatingTaskDecorator.java`、`config/platform/ReactorMdcPropagationConfiguration.java`；修改 `util/{MdcUtils,MdcRunnable,MdcCallable,MdcSupplier,MdcThreadPoolExecutor}.java`
+- **线程池、Web 与切面**：修改 `config/platform/{RuntimeExecutorConfiguration,NasArchiveExecutorConfiguration,ChatWebConfiguration}.java`、`config/AuthJetInterceptor.java`、`controller/common/ResponseBodyAdviceController.java`、`controller/mcp/NewsPatrolCustomerQueryController.java`、`aop/aspect/{XxlJobAspect,McpToolInvokeAspect}.java`
+- **交易生命周期 9 大节点**：修改 `controller/platform/ChatController.java`、`service/platform/{SupervisorChatService,SubagentTaskDispatcher,RuntimeCommandService,AsyncServiceJobService,AsyncServiceJobDispatcher,RunArchiveService,PatrolReportPdfService,PatrolListExcelService}.java`、`runtime/supervisor/DispatchSubagentTool.java`、`runtime/{SessionExecutionCoordinator,AgentScopeRuntime,McpClientFactory,UpdateStageTool,PublishStageResultTool,WorkflowGateMiddleware,SandboxScriptGuardMiddleware,RuntimeRecoveryService}.java`、`service/sandbox/opensandbox/{OpenSandboxSandbox,OpenSandboxLifecycleManager}.java`、`service/screening/CustomerScreeningService.java`、`service/ExternalCall/impl/MailServiceImpl.java`
+- **专项测试（相对 `src/test/java/com/hzbank/risk/newsagent/`）**：新增 `util/MdcScopeAndUtilsTest.java`、`config/TraceContextFilterTest.java`、`config/platform/{ContextPropagatingTaskDecoratorTest,ReactorMdcPropagationTest}.java`、`runtime/SessionExecutionCoordinatorMdcTest.java`、`service/screening/CustomerScreeningMdcPropagationTest.java`
+
+#### 内网待执行 SQL
+无。
+
+---
+
 ## 三、SQL 执行顺序与内网缺失 `.py` 资产说明
 
 - **数据库表结构与发版严格执行顺序**：
@@ -500,7 +525,7 @@ platform:
 
 ## 六、本地验证基线
 
-- **Java 17 平台 `mvn verify -DrunOpenSandboxLive=true`** 构建成功，201 项通过，0 失败，0 错误，0 跳过，含真实 Docker OpenSandbox 隔离与非 ASCII 中文标签实测。
+- **Java 17 平台 `mvn verify -DrunOpenSandboxLive=true`** 构建成功，210 项通过，0 失败，0 错误，0 跳过，含真实 Docker OpenSandbox 隔离与非 ASCII 中文标签实测；Item 12 全部 41 个新增及修改生产 Java 类 Checkstyle 0 违规。
 - **Java 17 独立 MCP `mvn -f risk-news-mcp/pom.xml verify`**：`BUILD SUCCESS`（**2 项测试：2 通过，0 失败，0 错误，0 跳过**）
 - **前端 `web/` 回归**：
   - `pnpm test` 共 18 项通过，0 失败，0 跳过（`asyncJobUtils.test.js` 和 `waitingAsyncJobComposables.test.js`）。
@@ -526,6 +551,7 @@ platform:
   - `SandboxPathAndScriptGuardTest`：29/29 通过
   - `WorkflowGuardAndGateTest`：19/19 通过
   - `StageContextMiddlewareTest` + `StageBudgetMiddlewareTest`：14/14 通过
+  - Item 12 新增 6 个 MDC 专项测试类（`MdcScopeAndUtilsTest` 3/3、`ReactorMdcPropagationTest` 1/1、`ContextPropagatingTaskDecoratorTest` 1/1、`TraceContextFilterTest` 2/2、`SessionExecutionCoordinatorMdcTest` 1/1、`CustomerScreeningMdcPropagationTest` 1/1）：9/9 通过
 - **TiDB 7.5.3 隔离临时副本表幂等验证**：
   - 在 `8.0.11-TiDB-v7.5.3` 隔离临时副本表上对 `V0014__async_service_job.sql`、`V0015__patrol_customer_relation_and_path.sql` 与 `scripts/sql/intranet_seed_stage4_service_v2.sql` 均连续执行 2 遍 0 报错且完全幂等，原 v1 智能体与 SKILL 零改动，验证后所有临时表已彻底清理（残留 0）。
 - **门禁四件套核验**：`WorkflowGuard.java`、`WorkflowGateMiddleware.java`、`WorkflowState.java`、`WorkflowManifestValidator.java` 在阶段四全里程碑（M1~M4）**0 改动**。

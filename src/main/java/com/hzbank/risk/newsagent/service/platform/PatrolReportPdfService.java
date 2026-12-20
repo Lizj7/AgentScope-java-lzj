@@ -1,5 +1,7 @@
 package com.hzbank.risk.newsagent.service.platform;
 
+import com.hzbank.risk.newsagent.util.LogSupport;
+
 import com.hzbank.risk.newsagent.entity.platform.BsgNewsPatrolCustomersEntity;
 import com.hzbank.risk.newsagent.entity.platform.BsgNewsPatrolReportEntity;
 import com.openhtmltopdf.outputdevice.helper.BaseRendererBuilder.FontStyle;
@@ -147,6 +149,8 @@ public class PatrolReportPdfService {
             String reportMarkdown,
             List<BsgNewsPatrolCustomersEntity> customers,
             String pusherName) {
+        long startNanos = System.nanoTime();
+        List<BsgNewsPatrolCustomersEntity> safeCustomers = customers == null ? List.of() : customers;
         String xhtml =
                 buildXhtml(
                         reportTitle,
@@ -154,7 +158,7 @@ public class PatrolReportPdfService {
                         warningDate,
                         summaryText,
                         reportMarkdown,
-                        customers == null ? List.of() : customers);
+                        safeCustomers);
         try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             PdfRendererBuilder builder = new PdfRendererBuilder();
             builder.useFastMode();
@@ -162,8 +166,15 @@ public class PatrolReportPdfService {
             builder.withHtmlContent(xhtml, null);
             builder.toStream(out);
             builder.run();
-            return out.toByteArray();
+            byte[] pdfBytes = out.toByteArray();
+            log.info("[报告导出] 排查报告 PDF 渲染完成 sessionId={} customers={} bytes={} costMs={}",
+                    sessionId == null ? "-" : sessionId, safeCustomers.size(), pdfBytes.length,
+                    LogSupport.costMs(startNanos));
+            return pdfBytes;
         } catch (Exception e) {
+            log.error("[报告导出] 排查报告 PDF 渲染失败 sessionId={} customers={} costMs={}",
+                    sessionId == null ? "-" : sessionId, safeCustomers.size(),
+                    LogSupport.costMs(startNanos), e);
             throw new IllegalStateException("生成舆情排查 PDF 报告失败: " + e.getMessage(), e);
         }
     }

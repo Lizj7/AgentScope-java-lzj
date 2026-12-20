@@ -1,5 +1,7 @@
 package com.hzbank.risk.newsagent.service.platform;
 
+import com.hzbank.risk.newsagent.util.LogSupport;
+
 import com.hzbank.risk.newsagent.entity.platform.BsgNewsPatrolCustomersEntity;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.poi.ss.usermodel.BorderStyle;
@@ -53,6 +55,7 @@ public class PatrolListExcelService {
      * @return `.xlsx` 文件字节数组
      */
     public byte[] renderPatrolListExcel(List<BsgNewsPatrolCustomersEntity> customers) {
+        long startNanos = System.nanoTime();
         List<BsgNewsPatrolCustomersEntity> safeCustomers = customers == null ? List.of() : customers;
         try (XSSFWorkbook workbook = new XSSFWorkbook();
                 ByteArrayOutputStream out = new ByteArrayOutputStream()) {
@@ -73,8 +76,13 @@ public class PatrolListExcelService {
 
             applyColumnWidths(sheet, maxCharWidths);
             workbook.write(out);
-            return out.toByteArray();
+            byte[] xlsxBytes = out.toByteArray();
+            log.info("[报告导出] 排查名单 Excel 渲染完成 customers={} bytes={} costMs={}",
+                    safeCustomers.size(), xlsxBytes.length, LogSupport.costMs(startNanos));
+            return xlsxBytes;
         } catch (Exception e) {
+            log.error("[报告导出] 排查名单 Excel 渲染失败 customers={} costMs={}",
+                    safeCustomers.size(), LogSupport.costMs(startNanos), e);
             throw new IllegalStateException("生成排查名单 Excel 失败: " + e.getMessage(), e);
         }
     }

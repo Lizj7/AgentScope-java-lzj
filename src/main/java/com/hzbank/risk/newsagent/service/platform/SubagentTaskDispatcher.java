@@ -1,5 +1,7 @@
 package com.hzbank.risk.newsagent.service.platform;
 
+import com.hzbank.risk.newsagent.util.LogSupport;
+
 import com.hzbank.risk.newsagent.util.MdcScope;
 import com.hzbank.risk.newsagent.util.SessionTraceCache;
 
@@ -100,6 +102,7 @@ public class SubagentTaskDispatcher {
      * 派发一个子智能体任务（幂等落库为 queued，并立即尝试按三级并发配额调度执行）。
      */
     public DispatchResult dispatchSubagent(DispatchCommand cmd) {
+        long startNanos = System.nanoTime();
         // 1. 幂等校验：同一 (conversationId, dispatchRequestId, dispatchSeq) 不重复建任务
         Optional<JngAgentSessionEntity> existing =
                 supervisorTaskRepository.findByDispatchKey(
@@ -109,6 +112,8 @@ public class SubagentTaskDispatcher {
             int pos = RecordStatus.QUEUED.equals(session.getStatus())
                     ? supervisorTaskRepository.computeQueuePosition(session.getId())
                     : 0;
+            log.info("[任务调度] 命中幂等派发，复用已有任务 sessionId={} status={} queuePos={} seq={}",
+                    session.getId(), session.getStatus(), pos, cmd.dispatchSeq());
             return new DispatchResult(
                     session.getId(),
                     session.getAgentId(),
@@ -205,11 +210,13 @@ public class SubagentTaskDispatcher {
                         ? supervisorTaskRepository.computeQueuePosition(sessionId)
                         : 0;
         log.info(
-                "[DISPATCHER] 派发完成 sessionId={} agent={} status={} queuePos={}",
+                "[任务调度] 子任务派发完成 sessionId={} agent={} status={} queuePos={} refArtifactCount={} costMs={}",
                 sessionId,
                 agent.name(),
                 current.getStatus(),
-                queuePos);
+                queuePos,
+                cmd.referenceArtifactIds() == null ? 0 : cmd.referenceArtifactIds().size(),
+                LogSupport.costMs(startNanos));
         return new DispatchResult(
                 sessionId,
                 agent.id(),
@@ -239,7 +246,7 @@ public class SubagentTaskDispatcher {
         if (RecordStatus.QUEUED.equals(status)) {
             boolean cancelled = supervisorTaskRepository.cancelQueuedSession(sessionId);
             if (cancelled) {
-                log.info("[DISPATCHER] 已取消排队中子任务 sessionId={} reason={}", sessionId, reason);
+                log.info("[任务调度] 已取消排队中子任务 sessionId={} reason={}", sessionId, LogSupport.summary(reason));
                 return new CancelResult(sessionId, RecordStatus.CANCELLED, true, "已从排队队列取消");
             }
         }
@@ -249,12 +256,14 @@ public class SubagentTaskDispatcher {
         boolean sandboxKilled = openSandboxLifecycleManager.killSandboxQuietly(previousSandboxId);
         eventPublisher.publishEvent(new SubagentSlotReleasedEvent(sessionId, RecordStatus.STOPPED));
         log.info(
-                "[DISPATCHER] 已停止子任务 sessionId={} interrupted={} sandboxId={} sandboxKilled={} reason={}",
+                "[任务调度] 已停止子任务并释放槽位 sessionId={} previousStatus={} interrupted={} sandboxId={}"
+                        + " sandboxKilled={} reason={}",
                 sessionId,
+                status,
                 interrupted,
                 previousSandboxId,
                 sandboxKilled,
-                reason);
+                LogSupport.summary(reason));
         return new CancelResult(sessionId, RecordStatus.STOPPED, true, "已停止运行中的子任务并释放槽位");
     }
 
@@ -265,7 +274,7 @@ public class SubagentTaskDispatcher {
     @EventListener(SubagentSlotReleasedEvent.class)
     public void onSlotReleased(SubagentSlotReleasedEvent event) {
         log.debug(
-                "[DISPATCHER] 收到槽位释放事件 sessionId={} status={}，尝试调度排队任务",
+                "[任务调度] 收到槽位释放事件 sessionId={} status={}，尝试调度排队任务",
                 event.sessionId(),
                 event.terminalOrPausedStatus());
         tryDispatchPending();
@@ -275,7 +284,7 @@ public class SubagentTaskDispatcher {
      * 【定时异步调度 | Spring @Scheduled(fixedDelayString)】
      * 低频兜底扫描 queued 队列，确保多实例部署或重启恢复场景下不漏拉排队任务。
      *
-     * <p>INFO 级心跳日志：每轮打印一次触发时间与本轮晋升/投递数量，便于确认定时器在正常调用执行。
+     * <p>空转（本轮无投递）仅打 DEBUG，避免每 5 秒 INFO 刷屏；有投递时打 INFO 记录数量与耗时。
      */
     @Scheduled(fixedDelayString = "${platform.supervisor.concurrency.poll-interval-ms:5000}")
     public void pollQueuedTasks() {
@@ -289,14 +298,16 @@ public class SubagentTaskDispatcher {
         long startNanos = System.nanoTime();
         try {
             int dispatched = tryDispatchPending("scheduled");
-            log.info(
-                    "[DISPATCHER] 定时扫描完成 instance={} triggeredAt={} dispatched={} costMs={}",
-                    instanceId,
-                    java.time.LocalDateTime.now(),
-                    dispatched,
-                    (System.nanoTime() - startNanos) / 1_000_000L);
+            if (dispatched > 0) {
+                log.info("[任务调度] 定时扫描完成 instance={} dispatched={} costMs={}",
+                        instanceId, dispatched, LogSupport.costMs(startNanos));
+            } else {
+                log.debug("[任务调度] 定时扫描完成，本轮无投递 instance={} costMs={}",
+                        instanceId, LogSupport.costMs(startNanos));
+            }
         } catch (Exception e) {
-            log.warn("[DISPATCHER] 定时扫描 queued 队列异常: {}", e.getMessage());
+            log.warn("[任务调度] 定时扫描 queued 队列异常 instance={} costMs={} error={}",
+                    instanceId, LogSupport.costMs(startNanos), LogSupport.error(e));
         }
     }
 
@@ -315,10 +326,11 @@ public class SubagentTaskDispatcher {
         List<PromotedCandidate> promoted = promoteEligibleCandidatesUnderDbLock();
         if (promoted.isEmpty()) {
             // 常态路径（无候选/配额满/未抢到行锁）用 debug，避免 INFO 刷屏；排查时调 DEBUG 可见
-            log.info("[DISPATCHER] 本轮无可晋升任务 source={} instance={}"
-            , triggerSource, instanceId);
+            log.debug("[任务调度] 本轮无可晋升任务 source={} instance={}", triggerSource, instanceId);
             return 0;
         }
+        log.info("[任务调度] 晋升排队任务为运行态 source={} instance={} count={} globalMax={}",
+                triggerSource, instanceId, promoted.size(), supervisorProperties.getConcurrency().getGlobalMax());
         int dispatched = 0;
         for (PromotedCandidate candidate : promoted) {
             try (MdcScope ignored = MdcScope.withTaskContext(
@@ -332,14 +344,14 @@ public class SubagentTaskDispatcher {
                     }
                 } catch (RuntimeException e) {
                     log.error(
-                            "[DISPATCHER] 启动已提升子任务失败，回滚至 queued 等待其他副本接手 sessionId={}",
+                            "[任务调度] 启动已提升子任务失败，回滚至 queued 等待其他副本接手 sessionId={}",
                             candidate.sessionId(),
                             e);
                     try {
                         supervisorTaskRepository.revertRunningToQueued(candidate.sessionId());
                     } catch (RuntimeException revertEx) {
                         log.warn(
-                                "[DISPATCHER] 回滚子任务至 queued 失败 sessionId={}",
+                                "[任务调度] 回滚子任务至 queued 失败 sessionId={}",
                                 candidate.sessionId(),
                                 revertEx);
                     }
@@ -451,7 +463,10 @@ public class SubagentTaskDispatcher {
         if (conversationId != null && !conversationId.isBlank()) {
             executionCoordinator.bindConversation(sessionId, conversationId);
         }
-        return executionCoordinator.submitCheckpointAsync(checkpoint, true);
+        boolean accepted = executionCoordinator.submitCheckpointAsync(checkpoint, true);
+        log.info("[任务调度] 投递子任务检查点至执行池 sessionId={} runId={} isResume={} accepted={}",
+                sessionId, checkpoint.runId(), checkpoint.externalResult() != null, accepted);
+        return accepted;
     }
 
     /** 解析当前副本实例标识（优先 K8s Pod HOSTNAME，回退本机主机名与进程号）。 */
@@ -493,20 +508,20 @@ public class SubagentTaskDispatcher {
         try {
             Files.createDirectories(inputDir);
         } catch (IOException e) {
-            log.warn("[DISPATCHER] 创建任务 input 目录失败: {}", inputDir, e);
+            log.warn("[任务调度] 创建任务 input 目录失败 sessionId={} dir={}", sessionId, inputDir, e);
             return;
         }
         for (String artifactId : referenceArtifactIds) {
             Optional<JngTaskArtifactEntity> owned =
                     supervisorTaskRepository.findOwnedArtifact(artifactId, conversationId, operNo);
             if (owned.isEmpty()) {
-                log.warn("[DISPATCHER] 忽略无权访问或不存在的引用产物 artifactId={}", artifactId);
+                log.warn("[任务调度] 忽略无权访问或不存在的引用产物 artifactId={}", artifactId);
                 continue;
             }
             JngTaskArtifactEntity art = owned.get();
             Path source = archiveBase.resolve(art.getArchiveRelPath()).normalize();
             if (!source.startsWith(archiveBase) || !Files.isRegularFile(source)) {
-                log.warn("[DISPATCHER] 引用产物源文件不存在或路径越界: {}", source);
+                log.warn("[任务调度] 引用产物源文件不存在或路径越界 artifactId={} source={}", artifactId, source);
                 continue;
             }
             Path dest = inputDir.resolve(art.getId() + "_" + art.getFileName()).normalize();
@@ -515,9 +530,9 @@ public class SubagentTaskDispatcher {
             }
             try {
                 Files.copy(source, dest, StandardCopyOption.REPLACE_EXISTING);
-                log.info("[DISPATCHER] 已注入引用产物到子任务 input/: {} -> {}", art.getId(), dest);
+                log.info("[任务调度] 已注入引用产物到子任务 input/ artifactId={} dest={}", art.getId(), dest);
             } catch (IOException e) {
-                log.warn("[DISPATCHER] 拷贝引用产物失败 artifactId={}", artifactId, e);
+                log.warn("[任务调度] 拷贝引用产物失败 artifactId={}", artifactId, e);
             }
         }
     }

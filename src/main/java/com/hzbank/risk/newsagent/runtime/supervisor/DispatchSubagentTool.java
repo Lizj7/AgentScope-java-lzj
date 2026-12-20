@@ -1,5 +1,10 @@
 package com.hzbank.risk.newsagent.runtime.supervisor;
 
+import com.hzbank.risk.newsagent.util.MdcScope;
+import com.hzbank.risk.newsagent.util.MdcUtils;
+
+import com.hzbank.risk.newsagent.util.LogSupport;
+
 import com.hzbank.risk.newsagent.entity.platform.PmgAgentEntity;
 import com.hzbank.risk.newsagent.service.platform.SubagentTaskDispatcher.DispatchCommand;
 import com.hzbank.risk.newsagent.service.platform.SubagentTaskDispatcher.DispatchResult;
@@ -23,15 +28,20 @@ import java.util.Optional;
 public final class DispatchSubagentTool extends ToolBase {
 
     private final SupervisorExecutionContext ctx;
+    private final Map<String, String> origin = MdcUtils.getCopyOfContextMap();
 
+    /** 构造主智能体子任务派发工具，捕获当前线程 MDC 快照用于异步调用透传。 */
     public DispatchSubagentTool(SupervisorExecutionContext ctx) {
         super(
                 ToolBase.builder()
                         .name("dispatch_subagent")
                         .description(
-                                "Dispatch a specialized sub-agent to execute a domain analysis task asynchronously in the background. "
-                                        + "You may call this tool multiple times in a single turn to dispatch multiple independent tasks concurrently. "
-                                        + "Returns task_id, status (running or queued), and queue_position immediately without blocking.")
+                                "Dispatch a specialized sub-agent to execute a domain analysis task "
+                                        + "asynchronously in the background. "
+                                        + "You may call this tool multiple times in a single turn to "
+                                        + "dispatch multiple independent tasks concurrently. "
+                                        + "Returns task_id, status (running or queued), and "
+                                        + "queue_position immediately without blocking.")
                         .inputSchema(
                                 Map.of(
                                         "type", "object",
@@ -41,23 +51,37 @@ public final class DispatchSubagentTool extends ToolBase {
                                                                 Map.of(
                                                                         "type", "string",
                                                                         "description",
-                                                                                "Target sub-agent agent_id or exact name from the dispatchable sub-agents catalog."),
+                                                                                "Target sub-agent agent_id or "
+                                                                                        + "exact name from the "
+                                                                                        + "dispatchable sub-agents "
+                                                                                        + "catalog."),
                                                         "task_title",
                                                                 Map.of(
                                                                         "type", "string",
                                                                         "description",
-                                                                                "Concise Chinese title summarizing this task (<= 24 chars, e.g. '恒大清盘风险排查')."),
+                                                                                "Concise Chinese title summarizing "
+                                                                                        + "this task (<= 24 chars, "
+                                                                                        + "e.g. '恒大清盘风险排查')."),
                                                         "task_brief",
                                                                 Map.of(
                                                                         "type", "string",
                                                                         "description",
-                                                                                "Complete, self-contained task instruction for the sub-agent including target entity/event, analysis scope, and any key constraints."),
+                                                                                "Complete, self-contained task "
+                                                                                        + "instruction for the "
+                                                                                        + "sub-agent including target "
+                                                                                        + "entity/event, analysis "
+                                                                                        + "scope, and any key "
+                                                                                        + "constraints."),
                                                         "reference_artifact_ids",
                                                                 Map.of(
                                                                         "type", "array",
                                                                         "items", Map.of("type", "string"),
                                                                         "description",
-                                                                                "Optional list of artifact IDs from earlier tasks in this conversation to copy into the new task's input/ directory.")),
+                                                                                "Optional list of artifact IDs from "
+                                                                                        + "earlier tasks in this "
+                                                                                        + "conversation to copy into "
+                                                                                        + "the new task's input/ "
+                                                                                        + "directory.")),
                                         "required", List.of("subagent_id", "task_title", "task_brief")))
                         .readOnly(false)
                         .concurrencySafe(false));
@@ -67,7 +91,8 @@ public final class DispatchSubagentTool extends ToolBase {
     /** 【响应式异步工具调用 | 返回 Mono】校验子智能体白名单并经调度器异步派发子任务（超限时落库为 queued）。 */
     @Override
     public Mono<ToolResultBlock> callAsync(ToolCallParam parameter) {
-        try {
+        long start = System.nanoTime();
+        try (MdcScope ignored = MdcScope.withSnapshot(origin)) {
             Map<String, Object> input = parameter.getInput();
             String requested = SupervisorToolSupport.str(input, "subagent_id");
             String taskTitle = SupervisorToolSupport.str(input, "task_title");
@@ -106,6 +131,8 @@ public final class DispatchSubagentTool extends ToolBase {
             int seq = ctx.nextDispatchSeq();
             String effectiveTitle = taskTitle.isBlank() ? target.getName() + "任务#" + seq : taskTitle;
 
+            log.info("[主智能体] 发起子任务派发 targetAgent={} titleLen={} seq={} refArtifactCount={}",
+                    target.getId(), effectiveTitle.length(), seq, refArtifactIds.size());
             DispatchResult result =
                     ctx.taskDispatcher()
                             .dispatchSubagent(
@@ -139,7 +166,7 @@ public final class DispatchSubagentTool extends ToolBase {
             return Mono.just(
                     SupervisorToolSupport.success(parameter, getName(), ctx.objectMapper(), payload));
         } catch (Exception e) {
-            log.error("[SUPERVISOR-TOOL] dispatch_subagent 执行异常", e);
+            log.error("[主智能体] 派发子任务异常 costMs={}", LogSupport.costMs(start), e);
             return Mono.just(
                     SupervisorToolSupport.error(
                             parameter, getName(), ctx.objectMapper(), "派发子智能体失败: " + e.getMessage()));

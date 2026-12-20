@@ -1,5 +1,7 @@
 package com.hzbank.risk.newsagent.config;
 
+import com.hzbank.risk.newsagent.util.LogSupport;
+
 import com.hzbank.risk.newsagent.util.MdcScope;
 import com.hzbank.risk.newsagent.util.MdcUtils;
 
@@ -67,8 +69,15 @@ public class AuthJetInterceptor implements AsyncHandlerInterceptor {
             return true;
         }
         // 登入
-        login(request);
+        try {
+            login(request);
+        } catch (RuntimeException failure) {
+            log.warn("[身份认证] 认证失败 uri={} remoteAddr={} error={}", LogSupport.summary(request.getRequestURI()),
+                    request.getRemoteAddr(), LogSupport.error(failure));
+            throw failure;
+        }
         MdcScope.putId(MdcUtils.OPER_NO, operBaseInfo.getOperNo());
+        log.debug("[身份认证] 登录成功");
         return true;
     }
 
@@ -80,7 +89,7 @@ public class AuthJetInterceptor implements AsyncHandlerInterceptor {
      */
     private boolean whiteListUri(HttpServletRequest httpServletRequest) {
         String uri = httpServletRequest.getRequestURI();
-        log.info("originUrl:{}", uri);
+        log.debug("originUrl={}", LogSupport.summary(uri));
         if (StrUtil.isBlank(uri)) {
             return false;
         }
@@ -124,7 +133,6 @@ public class AuthJetInterceptor implements AsyncHandlerInterceptor {
                 new String(Base64.getDecoder().decode(split.get(1))),
                 SsoJwtModelDTO.class
         );
-        log.info("当前操作员为：{}", ssoJwtModelDto.getUser_name());
         operBaseInfo.setOperNo(ssoJwtModelDto.getUser_name());
         operBaseInfo.setToken(token);
     }

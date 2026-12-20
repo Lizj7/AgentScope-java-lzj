@@ -1,5 +1,7 @@
 package com.hzbank.risk.newsagent.service.sandbox.opensandbox;
 
+import com.hzbank.risk.newsagent.util.LogSupport;
+
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -123,8 +125,11 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
      */
     @Override
     public void start() throws Exception {
+        long startNanos = System.nanoTime();
         ensureSandboxRunning();
         super.start();
+        log.info("[沙箱] 沙箱工作区启动完成 sandboxId={} owned={} costMs={}",
+                sandboxState.getSandboxId(), sandboxState.isSandboxOwned(), LogSupport.costMs(startNanos));
     }
 
     /**
@@ -139,9 +144,13 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
             return;
         }
         String currentSandboxId = sandboxState.getSandboxId();
+        long startNanos = System.nanoTime();
         try {
             if (sandboxState.isSandboxOwned()) {
-                // 本适配层创建的沙箱：直接销毁释放容器与宿主机算力。
+                // 本适配层创建的沙箱：当前实现不在此处 kill/pause，仅释放句柄；
+                // 容器由异步挂起释放、用户取消、僵尸回收或 TTL 到期等其他路径销毁。
+                log.info("[沙箱] 运行收尾释放沙箱句柄 sandboxId={} owned=true action=仅释放句柄未主动销毁"
+                        + " reason=SDK沙箱生命周期结束", currentSandboxId);
 //                log.info(
 //                        "[sandbox-opensandbox] Killing sandbox: {}. Stack trace:",
 //                        currentSandboxId,
@@ -152,21 +161,22 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
                 // 外部注入的沙箱：仅暂停，保留给调用方复用。
                 current.pause();
                 log.info(
-                        "[sandbox-opensandbox] Sandbox paused 2 (externally owned): {}",
-                        currentSandboxId);
+                        "[沙箱] 已暂停外部注入沙箱 sandboxId={} owned=false reason=SDK沙箱生命周期结束 costMs={}",
+                        currentSandboxId, LogSupport.costMs(startNanos));
             }
         } catch (Exception e) {
             // 释放失败不应阻断关闭流程，记日志后继续释放句柄。
             log.warn(
-                    "[sandbox-opensandbox] Failed to release sandbox {}: {}",
+                    "[沙箱] 释放沙箱失败，继续释放句柄 sandboxId={} costMs={} error={}",
                     currentSandboxId,
-                    e.getMessage());
+                    LogSupport.costMs(startNanos),
+                    LogSupport.error(e));
         } finally {
             try {
 //                log.warn("[sandbox-opensandbox] will close: {}");
 //                current.close();
             } catch (Exception e) {
-                log.warn("[sandbox-opensandbox] Failed to close handle: {}", e.getMessage());
+                log.warn("[沙箱] 关闭沙箱句柄失败 sandboxId={} error={}", currentSandboxId, LogSupport.error(e));
             }
             this.handle = null;
             if (sandboxState.isSandboxOwned()) {
@@ -178,6 +188,7 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
     /** 优先重连既有沙箱，仅在服务端确认沙箱不存在时创建替代实例。 */
     void ensureSandboxRunning() {
         String existingId = sandboxState.getSandboxId();
+        long startNanos = System.nanoTime();
 
         if (notBlank(existingId)) {
             Sandbox existing = null;
@@ -186,32 +197,45 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
             } catch (SandboxApiException exception) {
                 if (!Integer.valueOf(404).equals(exception.getStatusCode())
                         || !isSandboxMissing(existingId)) {
+                    log.error("[沙箱] 重连已有沙箱失败 sandboxId={} status={} costMs={}",
+                            existingId, exception.getStatusCode(), LogSupport.costMs(startNanos), exception);
                     throw exception;
                 }
-                log.info("[sandbox-opensandbox] Sandbox {} no longer exists; creating a replacement",
-                        existingId);
+                log.warn("[沙箱] 已有沙箱在服务端不存在，降级重建 sandboxId={} costMs={}",
+                        existingId, LogSupport.costMs(startNanos));
             }
             if (existing != null) {
                 this.handle = existing;
-                log.debug("[sandbox-opensandbox] Reattached to sandbox: {}", existingId);
+                log.info("[沙箱] 重连已有沙箱成功 sandboxId={} expiresAt={} costMs={}",
+                        existingId, sandboxState.getExpiresAt(), LogSupport.costMs(startNanos));
                 notifySandboxCreated(existingId);
                 notifySandboxReady();
                 return;
             }
         }
 
-        Sandbox created = createSandbox();
+        log.info("[沙箱] 开始创建沙箱 image={} workspaceRoot={} volumesCount={}",
+                sandboxState.getImage(),
+                sandboxState.getWorkspaceRoot(),
+                sandboxState.getVolumes() == null ? 0 : sandboxState.getVolumes().size());
+        Sandbox created;
+        try {
+            created = createSandbox();
+        } catch (RuntimeException exception) {
+            log.error("[沙箱] 创建沙箱失败 image={} costMs={}", sandboxState.getImage(),
+                    LogSupport.costMs(startNanos), exception);
+            throw exception;
+        }
         this.handle = created;
         sandboxState.setSandboxId(created.getId());
         sandboxState.setWorkspaceRootReady(false);
         notifySandboxCreated(created.getId());
         notifySandboxReady();
         log.info(
-                "[sandbox-opensandbox] Created sandbox: id={}, image={}, workspaceRoot={}, volumesCount={}",
+                "[沙箱] 沙箱创建成功 sandboxId={} expiresAt={} costMs={}",
                 created.getId(),
-                sandboxState.getImage(),
-                sandboxState.getWorkspaceRoot(),
-                sandboxState.getVolumes() == null ? 0 : sandboxState.getVolumes().size());
+                sandboxState.getExpiresAt(),
+                LogSupport.costMs(startNanos));
     }
 
     // ------------------------------------------------------------------
@@ -230,15 +254,17 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
             throw new IllegalStateException(
                     "Sandbox not started, cannot renew: " + sandboxState.getSandboxId());
         }
+        long startNanos = System.nanoTime();
         SandboxRenewResponse response = current.renew(extension);
-        log.info("[sandbox-renewal] Renewed sandbox response:{} ", response);
         sandboxState.setExpiresAt(response.getExpiresAt());
         sandboxState.setLastRenewalAt(Instant.now());
         sandboxState.setRenewalFailures(0);
         log.info(
-                "[sandbox-renewal] Renewed sandbox {}: expiresAt={}",
+                "[沙箱续期] 续期成功 sandboxId={} newExpiresAt={} extension={} costMs={}",
                 sandboxState.getSandboxId(),
-                response.getExpiresAt());
+                response.getExpiresAt(),
+                extension,
+                LogSupport.costMs(startNanos));
         return response.getExpiresAt();
     }
 
@@ -253,7 +279,7 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         OffsetDateTime expiresAt = sandboxState.getExpiresAt();
         if (expiresAt == null) {
             log.warn(
-                    "[sandbox-renewal] Sandbox {} has no expiresAt, skipping renewal check",
+                    "[沙箱续期] 沙箱缺少到期时间，跳过续期检查 sandboxId={}",
                     sandboxState.getSandboxId());
             return false;
         }
@@ -275,9 +301,9 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
             callback.accept(sandboxId);
         } catch (RuntimeException e) {
             log.warn(
-                    "[sandbox-opensandbox] onSandboxCreated callback failed for sandbox {}: {}",
+                    "[沙箱] 沙箱创建/重连回调执行失败 sandboxId={} error={}",
                     sandboxId,
-                    e.getMessage());
+                    LogSupport.error(e));
         }
     }
 
@@ -291,9 +317,9 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
             callback.accept(this);
         } catch (RuntimeException e) {
             log.warn(
-                    "[sandbox-opensandbox] onSandboxReady callback failed for sandbox {}: {}",
+                    "[沙箱] 沙箱就绪回调执行失败 sandboxId={} error={}",
                     sandboxState.getSandboxId(),
-                    e.getMessage());
+                    LogSupport.error(e));
         }
     }
 
@@ -307,9 +333,9 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
             callback.accept(sandboxId);
         } catch (RuntimeException e) {
             log.warn(
-                    "[sandbox-opensandbox] onSandboxDestroyed callback failed for sandbox {}: {}",
+                    "[沙箱] 沙箱销毁回调执行失败 sandboxId={} error={}",
                     sandboxId,
-                    e.getMessage());
+                    LogSupport.error(e));
         }
     }
 
@@ -367,13 +393,13 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         sandboxState.setExpiresAt(created.getInfo().getExpiresAt());
         sandboxState.setLastRenewalAt(Instant.now());
         log.info(
-                "[sandbox-opensandbox] Creating sandbox: id={}, image={}, workspaceRoot={}, "
-                        + "volumes={}, extensions={}, expiresAt={}",
+                "[沙箱] 沙箱实例已由服务端创建 sandboxId={} image={} workspaceRoot={} volumesCount={}"
+                        + " extensionKeys={} expiresAt={}",
                 created.getId(),
                 sandboxState.getImage(),
                 sandboxState.getWorkspaceRoot(),
-                sandboxState.getVolumes(),
-                effectiveExtensions,
+                volumes.size(),
+                effectiveExtensions.keySet(),
                 created.getInfo().getExpiresAt());
         return created;
     }
@@ -395,7 +421,7 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
                     }
                     if (hasVolumes && "poolRef".equalsIgnoreCase(key.trim())) {
                         log.warn(
-                                "[sandbox-opensandbox] Ignore poolRef={} because mounts conflict with pooling",
+                                "[沙箱] 存在存储卷挂载，忽略互斥的池化参数 poolRef={}",
                                 value.trim());
                         return;
                     }
@@ -423,9 +449,9 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
                     if (notBlank(normalizedValue)) {
                         if (!normalizedValue.equals(value.trim())) {
                             log.debug(
-                                    "[sandbox-opensandbox] Sanitized metadata label {} from '{}' to '{}'",
+                                    "[沙箱] 清洗元数据标签 key={} from={} to={}",
                                     normalizedKey,
-                                    value,
+                                    LogSupport.summary(value),
                                     normalizedValue);
                         }
                         sanitized.put(normalizedKey, normalizedValue);
@@ -494,13 +520,13 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         List<Volume> result = new ArrayList<>();
         for (VolumeMount mount : mounts) {
             if (mount == null || !notBlank(mount.getName()) || !notBlank(mount.getMountPath())) {
-                log.warn("[sandbox-opensandbox] Skip incomplete volume mount definition: {}", mount);
+                log.warn("[沙箱] 跳过配置不完整的存储卷定义 mount={}", LogSupport.summary(mount));
                 continue;
             }
             boolean hasClaim = notBlank(mount.getClaimName());
             boolean hasHost = notBlank(mount.getHostPath());
             if (!hasClaim && !hasHost) {
-                log.warn("[sandbox-opensandbox] Skip incomplete volume mount definition: {}", mount);
+                log.warn("[沙箱] 跳过缺少存储后端的存储卷定义 mount={}", LogSupport.summary(mount));
                 continue;
             }
             if (hasClaim && hasHost) {
@@ -589,19 +615,29 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
     /** 执行命令，但保留非零退出码而不抛异常，供内部调用方自行判断。 */
     private ExecResult execRaw(String command, int timeoutSeconds) throws Exception {
         requireHandle();
+        long startNanos = System.nanoTime();
         String mapped = SandboxWorkspacePathResolver.remapLegacyWorkspaceInCommand(
                 command, sandboxState.getWorkspaceRoot());
         if (!mapped.equals(command)) {
-            log.warn("沙箱命令中的旧工作根已映射到 {}", sandboxState.getWorkspaceRoot());
+            log.warn("[沙箱] 沙箱命令中的旧工作根已映射 sandboxId={} workspaceRoot={}",
+                    sandboxState.getSandboxId(), sandboxState.getWorkspaceRoot());
         }
-        Execution execution =
-                handle.commands()
-                        .run(
-                                RunCommandRequest.builder()
-                                        .command(mapped)
-                                        .workingDirectory(sandboxState.getWorkspaceRoot())
-                                        .timeout(Duration.ofSeconds(timeoutSeconds))
-                                        .build());
+        Execution execution;
+        try {
+            execution =
+                    handle.commands()
+                            .run(
+                                    RunCommandRequest.builder()
+                                            .command(mapped)
+                                            .workingDirectory(sandboxState.getWorkspaceRoot())
+                                            .timeout(Duration.ofSeconds(timeoutSeconds))
+                                            .build());
+        } catch (Exception exception) {
+            log.error("[沙箱] 命令执行异常 sandboxId={} cmdSummary={} timeoutSeconds={} costMs={}",
+                    sandboxState.getSandboxId(), LogSupport.command(mapped), timeoutSeconds,
+                    LogSupport.costMs(startNanos), exception);
+            throw exception;
+        }
 
         // logs 是文本通道，逐条拼接 stdout / stderr。
         String stdout = collectOutput(execution.getLogs().getStdout());
@@ -611,7 +647,17 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         if (exitCode == null) {
             // 服务端未返回终态 —— 视为失败，而不是静默当作成功。
             String detail = execution.getError() != null ? execution.getError().getValue() : "";
+            log.warn("[沙箱] 命令未返回退出码，按失败处理 sandboxId={} cmdSummary={} costMs={}",
+                    sandboxState.getSandboxId(), LogSupport.command(mapped), LogSupport.costMs(startNanos));
             return new ExecResult(-1, stdout, stderr.isBlank() ? detail : stderr, false);
+        }
+        if (exitCode == 0) {
+            log.info("[沙箱] 命令执行完成 sandboxId={} cmdSummary={} exitCode=0 costMs={}",
+                    sandboxState.getSandboxId(), LogSupport.command(mapped), LogSupport.costMs(startNanos));
+        } else {
+            log.warn("[沙箱] 命令非零退出 sandboxId={} cmdSummary={} exitCode={} stderrLen={} costMs={}",
+                    sandboxState.getSandboxId(), LogSupport.command(mapped), exitCode, stderr.length(),
+                    LogSupport.costMs(startNanos));
         }
         return new ExecResult(exitCode, stdout, stderr, false);
     }
@@ -730,7 +776,8 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
     protected void doDestroyWorkspace() throws Exception {
         if (sandboxState.hasMountedWorkspace()) {
             log.debug(
-                    "[sandbox-opensandbox] Skip rm -rf on mounted task workspace: {}",
+                    "[沙箱] 工作区为外部挂载目录，跳过 rm -rf sandboxId={} workspaceRoot={}",
+                    sandboxState.getSandboxId(),
                     sandboxState.getWorkspaceRoot());
             return;
         }
@@ -738,9 +785,10 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
             execOrThrow("rm -rf " + shellQuote(sandboxState.getWorkspaceRoot()), 30);
         } catch (Exception e) {
             log.warn(
-                    "[sandbox-opensandbox] Failed to destroy workspace {}: {}",
+                    "[沙箱] 销毁工作区失败 sandboxId={} workspaceRoot={} error={}",
+                    sandboxState.getSandboxId(),
                     sandboxState.getWorkspaceRoot(),
-                    e.getMessage());
+                    LogSupport.error(e));
         }
     }
 
@@ -764,27 +812,53 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
     @Override
     public void uploadFile(String path, byte[] content) throws Exception {
         requireHandle();
-        handle.files()
-                .writeFile(
-                        WriteEntry.builder()
-                                .path(remapTransferPath(path))
-                                // 同上：data 直接接收 byte[]，无需 base64 编码。
-                                .data(content)
-                                .build());
+        long startNanos = System.nanoTime();
+        String target = remapTransferPath(path);
+        int bytes = content == null ? 0 : content.length;
+        try {
+            handle.files()
+                    .writeFile(
+                            WriteEntry.builder()
+                                    .path(target)
+                                    // 同上：data 直接接收 byte[]，无需 base64 编码。
+                                    .data(content)
+                                    .build());
+        } catch (Exception exception) {
+            log.error("[沙箱] 上传文件失败 sandboxId={} path={} bytes={} costMs={}",
+                    sandboxState.getSandboxId(), LogSupport.summary(target), bytes,
+                    LogSupport.costMs(startNanos), exception);
+            throw exception;
+        }
+        log.debug("[沙箱] 上传文件完成 sandboxId={} path={} bytes={} costMs={}",
+                sandboxState.getSandboxId(), LogSupport.summary(target), bytes, LogSupport.costMs(startNanos));
     }
 
     /** 下载单个文件，直接返回字节数组。 */
     @Override
     public byte[] downloadFile(String path) throws Exception {
         requireHandle();
-        return handle.files().readByteArray(remapTransferPath(path));
+        long startNanos = System.nanoTime();
+        String target = remapTransferPath(path);
+        try {
+            byte[] content = handle.files().readByteArray(target);
+            log.debug("[沙箱] 下载文件完成 sandboxId={} path={} bytes={} costMs={}",
+                    sandboxState.getSandboxId(), LogSupport.summary(target),
+                    content == null ? 0 : content.length, LogSupport.costMs(startNanos));
+            return content;
+        } catch (Exception exception) {
+            log.error("[沙箱] 下载文件失败 sandboxId={} path={} costMs={}",
+                    sandboxState.getSandboxId(), LogSupport.summary(target), LogSupport.costMs(startNanos),
+                    exception);
+            throw exception;
+        }
     }
 
     /** 保留迁移告警，避免记录文件内容和命令参数。 */
     private String remapTransferPath(String path) {
         String mapped = SandboxWorkspacePathResolver.remapLegacyWorkspacePath(path, sandboxState.getWorkspaceRoot());
         if (mapped != null && !mapped.equals(path)) {
-            log.warn("沙箱文件传输的旧工作根已映射到 {}", sandboxState.getWorkspaceRoot());
+            log.warn("[沙箱] 沙箱文件传输的旧工作根已映射 sandboxId={} workspaceRoot={}",
+                    sandboxState.getSandboxId(), sandboxState.getWorkspaceRoot());
         }
         return mapped;
     }
@@ -820,7 +894,8 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         try {
             current.files().deleteFiles(List.of(path));
         } catch (Exception e) {
-            log.debug("[sandbox-opensandbox] Failed to delete staging archive {}: {}", path, e.getMessage());
+            log.debug("[沙箱] 删除沙箱临时归档失败 sandboxId={} path={} error={}",
+                    sandboxState.getSandboxId(), path, LogSupport.error(e));
         }
     }
 

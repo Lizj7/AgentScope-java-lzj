@@ -1,5 +1,7 @@
 package com.hzbank.risk.newsagent.runtime;
 
+import com.hzbank.risk.newsagent.util.LogSupport;
+
 import com.hzbank.risk.newsagent.util.MdcScope;
 import com.hzbank.risk.newsagent.util.SessionTraceCache;
 
@@ -102,7 +104,7 @@ public class RuntimeRecoveryService {
                 XxlJobHelper.handleSuccess("巡检完成，回收超时会话 " + recovered + " 条");
             }
         } catch (Exception e) {
-            LOGGER.warn("XXL-Job 僵尸会话巡检执行异常", e);
+            LOGGER.warn("[故障恢复] XXL-Job 僵尸会话巡检执行异常", e);
             if (inXxlJob) {
                 XxlJobHelper.handleFail("巡检失败: " + e.getMessage());
             }
@@ -124,10 +126,15 @@ public class RuntimeRecoveryService {
 
     /** 回收调度轮次内的超时作业和会话。 */
     private int recoverSessions() {
+        long startNanos = System.nanoTime();
         int recovered = 0;
         try {
             var expiredJobs = asyncJobs.recoverExpired();
             recovered = expiredJobs.size();
+            if (!expiredJobs.isEmpty()) {
+                LOGGER.warn("[故障恢复] 已回收租约超时异步作业 count={} sessionIds={} costMs={}",
+                        expiredJobs.size(), summarizeIds(expiredJobs), LogSupport.costMs(startNanos));
+            }
             for (String sessionId : expiredJobs) {
                 try (MdcScope ignored = MdcScope.withTaskContext(SessionTraceCache.resolve(sessionId),
                         null, null, null, sessionId, null, null)) {
@@ -135,7 +142,7 @@ public class RuntimeRecoveryService {
                 }
             }
         } catch (DataAccessException exception) {
-            LOGGER.warn("[RECOVERY] Unable to scan expired async jobs", exception);
+            LOGGER.warn("[故障恢复] 扫描超时异步作业异常 costMs={}", LogSupport.costMs(startNanos), exception);
         }
         List<ExpiredSessionProjection> expiredSessions;
         try {
@@ -158,14 +165,15 @@ public class RuntimeRecoveryService {
                                                 ErrorMessages
                                                         .AGENT_RUNTIME_LEASE_EXPIRED_RETRY_FROM_THE_JAVA_CHECKPOINT);
                                 LOGGER.warn(
-                                        "[RECOVERY] Marked {} expired Java sessions and {} runs as failed (lease={}s)",
+                                        "[故障恢复] 已标记超时僵尸会话为失败 sessions={} runs={} lease={}s sessionIds={}",
                                         sessions,
                                         runs,
-                                        leaseSeconds);
+                                        leaseSeconds,
+                                        summarizeExpired(found));
                                 return found;
                             });
         } catch (DataAccessException exception) {
-            LOGGER.warn("[RECOVERY] Unable to scan expired AgentScope Java sessions", exception);
+            LOGGER.warn("[故障恢复] 扫描超时智能体会话异常 costMs={}", LogSupport.costMs(startNanos), exception);
             return recovered;
         }
 
@@ -189,15 +197,36 @@ public class RuntimeRecoveryService {
             }
         }
         LOGGER.info(
-                "[RECOVERY] Recovered {} expired sessions, remotely killed {} orphan sandboxes",
+                "[故障恢复] 僵尸会话回收完成 recoveredSessions={} killedSandboxes={} sessionIds={} costMs={}",
                 expiredSessions.size(),
-                killedSandboxes);
+                killedSandboxes,
+                summarizeExpired(expiredSessions),
+                LogSupport.costMs(startNanos));
 
         // 唤醒本副本排队调度器立即补位
         eventPublisher.publishEvent(
                 new SubagentSlotReleasedEvent(
                         "recovery:" + expiredSessions.size(), RecordStatus.FAILED));
         return recovered + expiredSessions.size();
+    }
+
+    /** 汇总超时会话 ID 摘要，最多展示前 10 条避免日志过长。 */
+    private static String summarizeExpired(List<ExpiredSessionProjection> expiredSessions) {
+        List<String> ids = expiredSessions.stream()
+                .filter(item -> item != null && item.getId() != null)
+                .map(ExpiredSessionProjection::getId)
+                .toList();
+        return summarizeIds(ids);
+    }
+
+    /** 将会话 ID 列表格式化为定长摘要。 */
+    private static String summarizeIds(List<String> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return "[]";
+        }
+        int limit = Math.min(ids.size(), 10);
+        String prefix = String.join(",", ids.subList(0, limit));
+        return ids.size() > limit ? "[" + prefix + ",...共" + ids.size() + "条]" : "[" + prefix + "]";
     }
 
     /** 获取 TiDB 僵尸巡检分布式行锁（缺失哨兵行时自动幂等初始化）。 */

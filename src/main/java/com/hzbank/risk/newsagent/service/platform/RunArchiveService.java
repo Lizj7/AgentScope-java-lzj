@@ -1,5 +1,7 @@
 package com.hzbank.risk.newsagent.service.platform;
 
+import com.hzbank.risk.newsagent.util.LogSupport;
+
 import com.hzbank.risk.newsagent.util.MdcScope;
 import com.hzbank.risk.newsagent.util.SessionTraceCache;
 import com.hzbank.risk.newsagent.util.MdcUtils;
@@ -151,16 +153,20 @@ public class RunArchiveService {
         String normalizedRunId = runId == null || runId.isBlank() ? null : runId.trim();
         String dedupKey = normalizedRunId == null ? sessionId : sessionId + ":" + normalizedRunId;
         if (!archivingRuns.add(dedupKey)) {
-            log.debug("[NAS-ARCHIVE] session {} run={} archive in progress in this JVM, skip",
+            log.debug("[产物归档] 本副本正在归档该运行，跳过重复触发 sessionId={} runId={}",
                     sessionId, normalizedRunId);
             return;
         }
+        long startNanos = System.nanoTime();
+        String resolvedConversationId = conversationId;
         try {
             // 锁外先检查已完成的归档，避免重复生成标题和渲染文件。
             if (isAlreadyArchived(sessionId, normalizedRunId)) {
+                log.debug("[产物归档] 运行已完成归档，跳过重复执行 sessionId={} runId={}",
+                        sessionId, normalizedRunId);
                 return;
             }
-            String resolvedConversationId = conversationId == null || conversationId.isBlank()
+            resolvedConversationId = conversationId == null || conversationId.isBlank()
                     ? lookupConversationId(sessionId) : conversationId;
             MdcScope.putId(MdcUtils.CONV_ID, resolvedConversationId);
             // 1. 聚合查询会话、阶段产物与跨运行的推理事件（锁外只读，避免拉长数据库锁持有时间）
@@ -204,14 +210,15 @@ public class RunArchiveService {
                             mdBytes);
             if (!claimedAndPersisted) {
                 log.info(
-                        "[NAS-ARCHIVE] session {} run={} archived concurrently by another replica, "
-                                + "skip duplicate write",
+                        "[产物归档] 其他副本已并发完成归档，跳过重复写入 sessionId={} runId={} costMs={}",
                         sessionId,
-                        normalizedRunId);
+                        normalizedRunId,
+                        LogSupport.costMs(startNanos));
                 return;
             }
-            log.info("[NAS-ARCHIVE] session {} run={} process archived to {} (ws={})",
-                    sessionId, normalizedRunId, archiveMdPath, wsMdPath);
+            log.info("[产物归档] 分析过程 Markdown 归档完成 sessionId={} runId={} bytes={} archivePath={} costMs={}",
+                    sessionId, normalizedRunId, mdBytes.length, LogSupport.summary(archiveMdPath),
+                    LogSupport.costMs(startNanos));
 
             // 4. 生成并归档排查报告 PDF 与排查名单 Excel（含分析总结 + 排查客户名单）
             archivePatrolOutputsIfApplicable(
@@ -222,13 +229,16 @@ public class RunArchiveService {
                     compactBaseName,
                     sessionSummary,
                     stages);
+            log.info("[产物归档] 会话产物归档流程完成 sessionId={} runId={} totalCostMs={}",
+                    sessionId, normalizedRunId, LogSupport.costMs(startNanos));
         } catch (Exception e) {
             log.error(
-                    "[NAS-ARCHIVE] failed for session {} run={} operNo={} conv={}",
+                    "[产物归档] 会话产物归档失败 sessionId={} runId={} operNo={} convId={} costMs={}",
                     sessionId,
                     normalizedRunId,
                     operNo,
-                    conversationId,
+                    resolvedConversationId,
+                    LogSupport.costMs(startNanos),
                     e);
         } finally {
             archivingRuns.remove(dedupKey);
@@ -388,7 +398,7 @@ public class RunArchiveService {
                                         .orderByAsc(BsgNewsPatrolCustomersEntity::getId));
             }
         } catch (Exception e) {
-            log.error("[NAS-ARCHIVE] load patrol report/customers failed for session {}", sessionId, e);
+            log.error("[产物归档] 加载排查报告或客户名单失败 sessionId={}", sessionId, e);
             return;
         }
 
@@ -423,6 +433,7 @@ public class RunArchiveService {
             List<JngAgentStageResultEntity> stages,
             BsgNewsPatrolReportEntity report,
             List<BsgNewsPatrolCustomersEntity> customers) {
+        long startNanos = System.nanoTime();
         try {
             String pusherName = pusherResolver.resolveByOperNo(operNo);
             byte[] pdfBytes;
@@ -480,13 +491,15 @@ public class RunArchiveService {
                             ? report.getReportSummary()
                             : extractBriefSummary(stages, sessionSummary));
             log.info(
-                    "[NAS-ARCHIVE] session {} PDF report archived to {} ({} bytes, customers={})",
+                    "[产物归档] 排查报告 PDF 归档完成 sessionId={} bytes={} customers={} archivePath={} costMs={}",
                     sessionId,
-                    archivePdfPath,
                     pdfBytes.length,
-                    customers.size());
+                    customers.size(),
+                    LogSupport.summary(archivePdfPath),
+                    LogSupport.costMs(startNanos));
         } catch (Exception e) {
-            log.error("[NAS-ARCHIVE] PDF report generation failed for session {}", sessionId, e);
+            log.error("[产物归档] 排查报告 PDF 生成或归档失败 sessionId={} costMs={}",
+                    sessionId, LogSupport.costMs(startNanos), e);
         }
     }
 
@@ -502,6 +515,7 @@ public class RunArchiveService {
         if (patrolListExcelService == null) {
             return;
         }
+        long startNanos = System.nanoTime();
         try {
             byte[] xlsxBytes = patrolListExcelService.renderPatrolListExcel(customers);
             String xlsxFileName = compactBaseName + "_排查名单.xlsx";
@@ -533,13 +547,15 @@ public class RunArchiveService {
                     xlsxBytes,
                     buildPatrolListSummary(customers));
             log.info(
-                    "[NAS-ARCHIVE] session {} Excel patrol list archived to {} ({} bytes, customers={})",
+                    "[产物归档] 排查名单 Excel 归档完成 sessionId={} bytes={} customers={} archivePath={} costMs={}",
                     sessionId,
-                    archiveXlsxPath,
                     xlsxBytes.length,
-                    customers == null ? 0 : customers.size());
+                    customers == null ? 0 : customers.size(),
+                    LogSupport.summary(archiveXlsxPath),
+                    LogSupport.costMs(startNanos));
         } catch (Exception e) {
-            log.error("[NAS-ARCHIVE] Excel patrol list generation failed for session {}", sessionId, e);
+            log.error("[产物归档] 排查名单 Excel 生成或归档失败 sessionId={} costMs={}",
+                    sessionId, LogSupport.costMs(startNanos), e);
         }
     }
 
@@ -585,7 +601,8 @@ public class RunArchiveService {
                 }
             }
         } catch (Exception e) {
-            log.warn("[NAS-ARCHIVE] resolveCompactBaseName failed for session {}", sessionId, e);
+            log.warn("[产物归档] 解析归档短标题失败，回退会话ID sessionId={} error={}",
+                    sessionId, LogSupport.error(e));
         }
         return sanitizeSegment(sessionId);
     }
@@ -609,11 +626,11 @@ public class RunArchiveService {
                                     .last("LIMIT 1"));
             String conv = boundMsg == null ? null : boundMsg.getConversationId();
             if (conv != null && !conv.isBlank()) {
-                log.info("[NAS-ARCHIVE] conversationId fallback resolved for session {} -> {}", sessionId, conv);
+                log.info("[产物归档] 兜底反查对话 ID 成功 sessionId={} convId={}", sessionId, conv);
                 return conv;
             }
         } catch (Exception e) {
-            log.warn("[NAS-ARCHIVE] conversationId fallback lookup failed for session {}", sessionId, e);
+            log.warn("[产物归档] 兜底反查对话 ID 失败 sessionId={} error={}", sessionId, LogSupport.error(e));
         }
         return null;
     }
@@ -711,7 +728,7 @@ public class RunArchiveService {
 
         byte[] bytes = sb.toString().getBytes(StandardCharsets.UTF_8);
         if (bytes.length > MAX_FILE_BYTES) {
-            log.warn("[NAS-ARCHIVE] session {} rendered {} bytes exceeds limit {}, truncating tail",
+            log.warn("[产物归档] 分析过程正文超出上限，执行尾部截断 sessionId={} bytes={} maxBytes={}",
                     sessionId, bytes.length, MAX_FILE_BYTES);
             String cut = new String(bytes, 0, (int) MAX_FILE_BYTES, StandardCharsets.UTF_8);
             return cut + "\n\n> [TRUNCATED BY SIZE LIMIT]\n";
@@ -846,7 +863,8 @@ public class RunArchiveService {
             art.setSummaryText(summaryText);
             supervisorTaskRepository.insertArtifact(art);
         } catch (Exception e) {
-            log.warn("[NAS-ARCHIVE] registerTaskArtifact failed for session {} type={}", sessionId, artifactType, e);
+            log.warn("[产物归档] 登记任务产物索引失败 sessionId={} artifactType={} error={}",
+                    sessionId, artifactType, LogSupport.error(e));
         }
     }
 
@@ -912,10 +930,11 @@ public class RunArchiveService {
             asset.setChecksum("");
             asset.setFileUrl(fileUrl);
             fileAssetMapper.insert(asset);
-            log.info("[NAS-ARCHIVE] file asset inserted: session={}, type={}, file_url={}",
-                    sessionId, resourceType, fileUrl);
+            log.info("[产物归档] 已登记归档文件资产 sessionId={} resourceType={} sizeBytes={} filePath={}",
+                    sessionId, resourceType, sizeBytes, LogSupport.summary(fileUrl));
         } catch (Exception e) {
-            log.warn("[NAS-ARCHIVE] persistFileAsset failed for session {} type={}", sessionId, resourceType, e);
+            log.warn("[产物归档] 登记归档文件资产失败 sessionId={} resourceType={} error={}",
+                    sessionId, resourceType, LogSupport.error(e));
         }
     }
 }

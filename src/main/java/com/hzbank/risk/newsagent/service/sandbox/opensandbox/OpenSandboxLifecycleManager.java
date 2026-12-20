@@ -1,5 +1,7 @@
 package com.hzbank.risk.newsagent.service.sandbox.opensandbox;
 
+import com.hzbank.risk.newsagent.util.LogSupport;
+
 import com.alibaba.opensandbox.sandbox.Sandbox;
 import com.alibaba.opensandbox.sandbox.config.ConnectionConfig;
 import com.hzbank.risk.newsagent.config.platform.SandboxProperties;
@@ -33,6 +35,7 @@ public class OpenSandboxLifecycleManager {
             return false;
         }
         String trimmedId = sandboxId.trim();
+        long startNanos = System.nanoTime();
         Sandbox sandbox = null;
         try {
             sandbox =
@@ -41,13 +44,15 @@ public class OpenSandboxLifecycleManager {
                             .connectionConfig(buildConnectionConfig())
                             .connect();
             sandbox.kill();
-            log.info("[sandbox-lifecycle] Remotely killed OpenSandbox container: {}", trimmedId);
+            log.info("[沙箱] 远程销毁沙箱成功 sandboxId={} owned=true reason=跨副本生命周期销毁 costMs={}",
+                    trimmedId, LogSupport.costMs(startNanos));
             return true;
         } catch (Exception e) {
             log.warn(
-                    "[sandbox-lifecycle] Failed to remotely kill OpenSandbox container {}: {}",
+                    "[沙箱] 远程销毁沙箱失败 sandboxId={} reason=跨副本生命周期销毁 costMs={} error={}",
                     trimmedId,
-                    e.getMessage());
+                    LogSupport.costMs(startNanos),
+                    LogSupport.error(e));
             return false;
         } finally {
             if (sandbox != null) {
@@ -55,9 +60,9 @@ public class OpenSandboxLifecycleManager {
                     sandbox.close();
                 } catch (Exception e) {
                     log.debug(
-                            "[sandbox-lifecycle] Failed to close OpenSandbox handle {}: {}",
+                            "[沙箱] 关闭远程沙箱句柄失败 sandboxId={} error={}",
                             trimmedId,
-                            e.getMessage());
+                            LogSupport.error(e));
                 }
             }
         }
@@ -81,6 +86,7 @@ public class OpenSandboxLifecycleManager {
         return builder.build();
     }
 
+    /** 判断字符串是否非空且非纯空白。 */
     private static boolean notBlank(String value) {
         return value != null && !value.isBlank();
     }

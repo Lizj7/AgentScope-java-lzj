@@ -1,5 +1,7 @@
 package com.hzbank.risk.newsagent.runtime;
 
+import com.hzbank.risk.newsagent.util.LogSupport;
+
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -178,11 +180,15 @@ public class AgentScopeRuntime {
             return;
         }
         try (var handle = active.handle()) {
+            long startNanos = System.nanoTime();
             if (handle != null) {
                 handle.kill();
             }
+            LOGGER.info("[沙箱] 已销毁沙箱 sandboxId={} reason=异步作业挂起释放 costMs={}",
+                    active.sandbox().getSandboxState().getSandboxId(), LogSupport.costMs(startNanos));
         } catch (Exception failure) {
-            LOGGER.warn("Failed to release async sandbox for session {}, relying on TTL", sessionId);
+            LOGGER.warn("[沙箱] 异步挂起释放沙箱失败，依赖 TTL 自动回收 sandboxId={} error={}",
+                    active.sandbox().getSandboxState().getSandboxId(), LogSupport.error(failure));
         }
     }
 
@@ -212,7 +218,7 @@ public class AgentScopeRuntime {
                     sandbox.renewIfDue(renewBeforeMinutes, sandboxProperties.getRenewal().getExtension());
             if (renewed) {
                 LOGGER.info(
-                        "[SANDBOX-RENEWAL] Renewed sandbox {}",
+                        "[沙箱续期] 心跳触发沙箱续期完成 sandboxId={}",
                         sandbox.getSandboxState().getSandboxId());
             }
         } catch (Exception e) {
@@ -220,16 +226,16 @@ public class AgentScopeRuntime {
             state.setRenewalFailures(state.getRenewalFailures() + 1);
             int maxFailures = sandboxProperties.getRenewal().getMaxFailures();
             LOGGER.warn(
-                    "[SANDBOX-RENEWAL] Failed to renew sandbox {} (failure {}/{})",
+                    "[沙箱续期] 沙箱续期失败 sandboxId={} failures={}/{}",
                     state.getSandboxId(),
                     state.getRenewalFailures(),
                     maxFailures,
                     e);
             if (state.getRenewalFailures() >= maxFailures) {
                 LOGGER.error(
-                        "[SANDBOX-RENEWAL] Sandbox {} renewal failed {} times, giving up",
-                        state.getSandboxId(),
-                        maxFailures);
+                        "[沙箱续期] 沙箱连续续期失败 {} 次，放弃续期并依赖剩余 TTL sandboxId={}",
+                        maxFailures,
+                        state.getSandboxId());
             }
         }
     }
@@ -296,8 +302,11 @@ public class AgentScopeRuntime {
                         checkpoint.agentId(), checkpoint.bindingSnapshot());
         // 预先将技能文件落盘，供 AgentScope SDK 按路径读取；operNo 透传自 checkpoint（jng_agent_session.oper_no），
         // 拼在 conversation 段之前实现操作员级隔离
+        long materializeStart = System.nanoTime();
         skillMaterializer.materializeRun(
                 checkpoint.conversationId(), checkpoint.sessionId(), checkpoint.operNo(), definition.skills());
+        LOGGER.info("[智能体运行时] SKILL 物料落盘完成 skillCount={} costMs={}",
+                definition.skills() == null ? 0 : definition.skills().size(), LogSupport.costMs(materializeStart));
         WorkflowManifestValidator.WorkflowSpec workflowSpec =
                 deserializeNullableJson(checkpoint.workflowSpec(), WorkflowManifestValidator.WorkflowSpec.class);
         boolean readOnlyResume = readOnlyResume(checkpoint, workflowSpec);
@@ -309,10 +318,16 @@ public class AgentScopeRuntime {
                         : null;
         String wsRoot = sandboxActive ? workspaceRoot() : null;
         if (wsRoot != null && sandboxProperties.isStrictAssetCheck()) {
+            long preflightStart = System.nanoTime();
             try {
                 SkillAssetIntegrityValidator.validateOrThrow(
                         definition.skills(), taskRootDir.resolve("skills"), wsRoot);
+                LOGGER.info("[智能体运行时] SKILL 资产预检通过 skillCount={} costMs={}",
+                        definition.skills() == null ? 0 : definition.skills().size(),
+                        LogSupport.costMs(preflightStart));
             } catch (IllegalStateException failure) {
+                LOGGER.error("[智能体运行时] SKILL 资产预检失败 costMs={} error={}",
+                        LogSupport.costMs(preflightStart), LogSupport.error(failure));
                 auditAssetFailure(checkpoint, failure);
                 throw failure;
             }
@@ -337,6 +352,11 @@ public class AgentScopeRuntime {
                     deserializeNullableJson(checkpoint.workflowState(), WorkflowState.class);
             guard = new WorkflowGuard(workflowSpec, workflowState);
         }
+        LOGGER.info("[智能体运行时] 开始装配执行环境 agent={} model={} currentStage={} sandboxActive={}"
+                        + " readOnlyResume={} isResume={}",
+                definition.id(), LogSupport.summary(definition.modelName()),
+                guard != null ? guard.state().getCurrentStage() : "-",
+                sandboxActive, readOnlyResume, checkpoint.externalResult() != null);
         // === 4. 构建/恢复 AgentState ===
         // 首次运行时为全新 state；恢复运行（如重试、中断恢复）时从 checkpoint 解码
         AgentState restored = stateCodec.decode(checkpoint.agentState(), checkpoint.sessionId());
@@ -430,6 +450,9 @@ public class AgentScopeRuntime {
                 Map<String, Object> payload = new LinkedHashMap<>();
                 payload.put("attempt", continuation);
                 payload.put("error", guard.completionError(currentState));
+                LOGGER.warn("[智能体运行时] 触发工作流未达终态自动延续 attempt={}/{} currentStage={} error={}",
+                        continuation, MAX_GUARD_CONTINUATIONS, guard.state().getCurrentStage(),
+                        LogSupport.summary(payload.get("error")));
                 events.add(new PlatformEvent("WORKFLOW_GUARD_CONTINUATION", payload));
                 outcome =
                         streamAgentTurn(
@@ -453,8 +476,9 @@ public class AgentScopeRuntime {
             // DB 终态已由 stopSession 事务标记，直接返回，不再走 finish/fail 落库（避免覆盖 STOPPED）。
             if (outcome.interrupted()) {
                 LOGGER.info(
-                        "[STOP] session {} 已被 agent.interrupt() 中断，agent 已恢复状态并终止",
-                        checkpoint.sessionId());
+                        "[智能体运行时] 运行已被用户中断，状态已恢复并终止 status={} currentStage={}",
+                        RecordStatus.STOPPED,
+                        guard != null ? guard.state().getCurrentStage() : "-");
                 return new RuntimeResult(
                         RecordStatus.STOPPED,
                         outcome.output(),
@@ -467,6 +491,8 @@ public class AgentScopeRuntime {
             }
 
             if (outcome.asyncJob() != null) {
+                LOGGER.info("[智能体运行时] 运行挂起等待异步作业 status={} tool={} currentStage={}",
+                        RecordStatus.WAITING_ASYNC_JOB, outcome.asyncJob().toolName(), guard.state().getCurrentStage());
                 return new RuntimeResult(RecordStatus.WAITING_ASYNC_JOB, null,
                         stateCodec.encode(finalState, checkpoint.agentState()), objectMapper.valueToTree(guard.state()),
                         guard.state().getCurrentStage(), null, null, List.copyOf(events), outcome.asyncJob());
@@ -474,6 +500,9 @@ public class AgentScopeRuntime {
 
             // 12b. 等待人工交互：agent 调用了 request_human_input 工具，需外部确认后继续
             if (outcome.pending() != null) {
+                LOGGER.info("[智能体运行时] 运行挂起等待人工交互 status={} tool={} currentStage={}",
+                        RecordStatus.WAITING_HUMAN, outcome.pending().toolName(),
+                        guard != null ? guard.state().getCurrentStage() : "-");
                 return new RuntimeResult(
                         RecordStatus.WAITING_HUMAN,
                         null,
@@ -488,6 +517,8 @@ public class AgentScopeRuntime {
             if (guard != null && !guard.canFinish(finalState)) {
                 Map<String, Object> error = new LinkedHashMap<>(guard.completionError(finalState));
                 error.put("continuation_attempts", continuation);
+                LOGGER.warn("[智能体运行时] 自动延续已用尽仍未满足终态准出 status={} currentStage={} attempts={}",
+                        RecordStatus.FAILED, guard.state().getCurrentStage(), continuation);
                 return new RuntimeResult(
                         RecordStatus.FAILED,
                         null,
@@ -503,6 +534,9 @@ public class AgentScopeRuntime {
             JsonNode workflowStateJson =
                     guard != null ? objectMapper.valueToTree(guard.state()) : objectMapper.nullNode();
             String currentStage = guard != null ? guard.state().getCurrentStage() : null;
+            LOGGER.info("[智能体运行时] 运行正常完成 status={} currentStage={} outputLen={}",
+                    RecordStatus.SUCCEEDED, currentStage == null ? "-" : currentStage,
+                    outcome.output() == null ? 0 : outcome.output().length());
             return new RuntimeResult(
                     RecordStatus.SUCCEEDED,
                     outcome.output(),
@@ -645,7 +679,7 @@ public class AgentScopeRuntime {
             if (guard != null && boundaryShift > 0) {
                 guard.state().setStageStartedAtContextIndex(boundary + boundaryShift);
             }
-            LOGGER.warn("Closed {} pending tool call(s) in recovered checkpoint for session {}",
+            LOGGER.warn("[智能体运行时] 恢复检查点时自动闭合 {} 个未完成工具调用 sessionId={}",
                     rebuilt.size() - original.size(), state.getSessionId());
         }
     }
@@ -1104,7 +1138,7 @@ public class AgentScopeRuntime {
                         sandbox -> {
                             trackSandbox(sessionId, sandbox);
                             LOGGER.info(
-                                    "[SANDBOX] Active sandbox registered for renewal: {}",
+                                    "[沙箱] 沙箱就绪并登记心跳续期 sandboxId={}",
                                     sandbox.getSandboxState().getSandboxId());
                         });
 
@@ -1279,6 +1313,7 @@ public class AgentScopeRuntime {
         RuntimeExecutionContext execution = context.get(RuntimeExecutionContext.class);
         String sessionId = execution.sessionId();
         String runId = execution.runId();
+        long turnStart = System.nanoTime();
         AtomicBoolean started = new AtomicBoolean(false);
         List<AgentEvent> sdkEvents =
                 journalEvents(
@@ -1298,12 +1333,11 @@ public class AgentScopeRuntime {
                                         .doBeforeRetry(
                                                 retrySignal ->
                                                         LOGGER.warn(
-                                                                "Retrying model stream after transient "
-                                                                        + "network error for session {} "
-                                                                        + "and run {}, attempt {}",
-                                                                sessionId,
-                                                                runId,
-                                                                retrySignal.totalRetries() + 1)))
+                                                                "[智能体运行时] 模型流式调用遇瞬时网络/限流异常，"
+                                                                        + "准备第 {}/{} 次重试 error={}",
+                                                                retrySignal.totalRetries() + 1,
+                                                                STREAM_MAX_RETRIES,
+                                                                LogSupport.error(retrySignal.failure()))))
                         .collectList()
                         .block();
         String output = null;
@@ -1383,6 +1417,10 @@ public class AgentScopeRuntime {
                     maxItersExceeded != null ? maxItersExceeded.getMaxIters() : "",
                     maxItersExceeded != null ? maxItersExceeded.getCurrentIter() : "");
         }
+        LOGGER.info("[智能体运行时] 轮次流式执行完成 modelCalls={} eventCount={} hasPendingHuman={} hasAsyncJob={}"
+                        + " interrupted={} costMs={}",
+                modelCalls, sdkEvents == null ? 0 : sdkEvents.size(), pending != null, asyncJob != null,
+                interrupted, LogSupport.costMs(turnStart));
         return new TurnOutcome(output, pending, asyncJob, interrupted);
     }
 

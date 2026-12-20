@@ -81,6 +81,10 @@ final class SandboxScriptGuardMiddleware implements HarnessRuntimeMiddleware {
         if (denied.isEmpty()) {
             return next.apply(input);
         }
+        List<String> deniedTools = denied.stream().map(item -> item.call().getName()).toList();
+        Object code = denied.get(0).details() == null ? "-" : denied.get(0).details().getOrDefault("code", "-");
+        log.warn("[脚本门禁] 拦截工具调用 currentStage={} deniedCount={} deniedTools={} code={}",
+                guard == null ? "-" : guard.state().getCurrentStage(), denied.size(), deniedTools, code);
         return ToolBatchSupport.dispatch(agent, state, execution, allowed, denied,
                 "blocked_by_script_guard", payload -> audit(execution, payload), next);
     }

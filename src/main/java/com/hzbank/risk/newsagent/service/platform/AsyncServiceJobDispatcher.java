@@ -1,5 +1,7 @@
 package com.hzbank.risk.newsagent.service.platform;
 
+import com.hzbank.risk.newsagent.util.LogSupport;
+
 import com.hzbank.risk.newsagent.util.MdcScope;
 import com.hzbank.risk.newsagent.util.SessionTraceCache;
 import com.hzbank.risk.newsagent.util.MdcUtils;
@@ -101,6 +103,8 @@ public class AsyncServiceJobDispatcher {
                     }
                 });
             } catch (RejectedExecutionException full) {
+                log.warn("[异步作业] 执行池饱和，归还作业等待下次调度 jobId={} tool={}",
+                        job.getId(), job.getToolName());
                 jobs.requeue(job);
                 return;
             }
@@ -115,12 +119,15 @@ public class AsyncServiceJobDispatcher {
 
     /** 【asyncServiceJobExecutor】外部调用全程不持有事务，不占用模型槽位或沙箱。 */
     private void execute(JngAsyncServiceJobEntity job) {
+        long startNanos = System.nanoTime();
         var execution = new Execution(job);
         active.put(job.getOwnerInstance(), execution);
         ScheduledFuture<?> heartbeat = null;
         boolean failed = false;
         try {
             if (execution.isCancelled()) {
+                log.info("[异步作业] 执行前检测到取消信号，中止执行 tool={} costMs={}",
+                        job.getToolName(), LogSupport.costMs(startNanos));
                 return;
             }
             heartbeat = scheduler.scheduleAtFixedRate(execution::heartbeat,
@@ -129,10 +136,14 @@ public class AsyncServiceJobDispatcher {
             MdcScope.putId(MdcUtils.OPER_NO, session.getOperNo());
             MdcScope.putId(MdcUtils.CONV_ID, session.getConversationId());
             execution.snapshot = MdcUtils.getCopyOfContextMap();
+            log.info("[异步作业] 开始执行 tool={} stage={}",
+                    job.getToolName(), job.getCheckpointCurrentStage());
             execution.workDir = materializer.resolveTaskWorkDir(
                     session.getConversationId(), job.getSessionId(), session.getOperNo());
             var handler = registry.require(job.getToolName());
             if (execution.isCancelled()) {
+                log.info("[异步作业] 执行前检测到取消信号，中止执行 tool={} costMs={}",
+                        job.getToolName(), LogSupport.costMs(startNanos));
                 return;
             }
             var result = handler.execute(execution, mapper.readTree(job.getRequestJson()));
@@ -141,6 +152,13 @@ public class AsyncServiceJobDispatcher {
             Thread.interrupted();
             if (!execution.isCancelled()) {
                 service.complete(job, result);
+                log.info("[异步作业] 执行完成 tool={} fileRef={} costMs={}",
+                        job.getToolName(),
+                        result == null ? "-" : LogSupport.summary(result.resultFileRef()),
+                        LogSupport.costMs(startNanos));
+            } else {
+                log.info("[异步作业] 执行后检测到取消信号，丢弃回执 tool={} costMs={}",
+                        job.getToolName(), LogSupport.costMs(startNanos));
             }
         } catch (Exception exception) {
             execution.detach();
@@ -149,8 +167,12 @@ public class AsyncServiceJobDispatcher {
             // 外部异常可能含凭据或请求正文，只持久化错误类别。
             if (!execution.cancelled) {
                 String error = "Async service failed: " + exception.getClass().getSimpleName();
-                log.warn("Job {} {}", job.getId(), error);
+                log.error("[异步作业] 执行失败 tool={} costMs={} error={}",
+                        job.getToolName(), LogSupport.costMs(startNanos), LogSupport.error(exception), exception);
                 failed = service.fail(job, error);
+            } else {
+                log.info("[异步作业] 执行因取消中断退出 tool={} costMs={}",
+                        job.getToolName(), LogSupport.costMs(startNanos));
             }
         } finally {
             execution.detach();
@@ -224,7 +246,8 @@ public class AsyncServiceJobDispatcher {
                         cancel();
                     }
                 } catch (RuntimeException unavailable) {
-                    log.warn("Unable to check async lease for {}", jobId());
+                    log.warn("[异步作业] 异步作业租约续租或取消检测异常 jobId={} error={}",
+                            jobId(), LogSupport.error(unavailable));
                 }
             }
         }

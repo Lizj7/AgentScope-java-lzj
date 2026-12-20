@@ -1,5 +1,10 @@
 package com.hzbank.risk.newsagent.service.platform;
 
+import com.hzbank.risk.newsagent.util.MdcScope;
+import com.hzbank.risk.newsagent.util.MdcUtils;
+
+import com.hzbank.risk.newsagent.util.LogSupport;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hzbank.risk.newsagent.common.platform.constant.ChatLimits;
 import com.hzbank.risk.newsagent.common.platform.constant.ErrorMessages;
@@ -243,6 +248,7 @@ public class SupervisorChatService {
 
         String conversationId = turn.conversationId();
         String requestId = turn.request().requestId();
+        long start = System.nanoTime();
         List<PmgAgentEntity> subagents = contextAssembler.listDispatchableSubagents();
         String sysPrompt = contextAssembler.buildSystemPrompt(conversationId, subagents);
         List<Msg> inputMessages =
@@ -278,6 +284,10 @@ public class SupervisorChatService {
         AtomicBoolean interrupted = new AtomicBoolean(false);
         AtomicLong lastSavedNanos = new AtomicLong(0L);
 
+        var snapshot = MdcUtils.getCopyOfContextMap();
+        Map<String, Long> toolStarts = new java.util.concurrent.ConcurrentHashMap<>();
+        log.info("[主智能体] 开始流式推理 model={} subagentCount={} historyMsgCount={}",
+                LogSupport.summary(turn.modelName()), subagents.size(), inputMessages.size());
         LlmSessionContext.set(conversationId);
         try (HarnessAgent agent = buildSupervisorAgent(turn, sysPrompt, toolkit, allowedTools)) {
             activeSupervisorAgents.put(conversationId, agent);
@@ -297,7 +307,8 @@ public class SupervisorChatService {
 
             agent.streamEvents(inputMessages, runtimeContext)
                     .doOnNext(
-                            event ->
+                            event -> {
+                                try (MdcScope ignored = MdcScope.withSnapshot(snapshot)) {
                                     handleSupervisorEvent(
                                             event,
                                             turn,
@@ -305,7 +316,9 @@ public class SupervisorChatService {
                                             streamedText,
                                             finalResultText,
                                             interrupted,
-                                            lastSavedNanos))
+                                            lastSavedNanos, toolStarts);
+                                }
+                            })
                     .blockLast();
 
             String output = resolveFinalOutput(finalResultText.get(), streamedText.toString(), execCtx);
@@ -334,7 +347,7 @@ public class SupervisorChatService {
             boolean stoppedByUser = interrupted.get() || Thread.interrupted();
             String partial = streamedText.toString();
             if (stoppedByUser) {
-                log.info("[SUPERVISOR] 主智能体流式执行已响应用户停止 conversationId={} requestId={}", conversationId, requestId);
+                log.info("[主智能体] 主智能体流式执行已响应用户停止 conversationId={} requestId={}", conversationId, requestId);
                 transactions.executeWithoutResult(
                         s -> {
                             if (!partial.isBlank()) {
@@ -344,7 +357,8 @@ public class SupervisorChatService {
                             chatRepository.stop(conversationId, requestId);
                         });
             } else {
-                log.error("[SUPERVISOR] 执行失败 conversationId={} requestId={}", conversationId, requestId, e);
+                log.error("[主智能体] 执行失败 conversationId={} requestId={} costMs={}",
+                        conversationId, requestId, LogSupport.costMs(start), e);
                 transactions.executeWithoutResult(
                         s -> {
                             if (!partial.isBlank()) {
@@ -360,6 +374,10 @@ public class SupervisorChatService {
                         });
             }
         } finally {
+            String output = finalResultText.get();
+            log.info("[主智能体] 轮次结束 interrupted={} outputLen={} dispatchedCount={} costMs={}",
+                    interrupted.get(), output == null ? streamedText.length() : output.length(),
+                    execCtx.dispatchedTasks().size(), LogSupport.costMs(start));
             activeSupervisorAgents.remove(conversationId);
             activeSupervisorThreads.remove(conversationId);
             activeInterruptFlags.remove(conversationId);
@@ -376,7 +394,7 @@ public class SupervisorChatService {
         if (active == null && worker == null) {
             return false;
         }
-        log.info("[SUPERVISOR] 中断正在流式生成的主智能体 conversationId={}", conversationId);
+        log.info("[主智能体] 中断正在流式生成的主智能体 conversationId={}", conversationId);
         if (flag != null) {
             flag.set(true);
         }
@@ -384,7 +402,8 @@ public class SupervisorChatService {
             try {
                 active.interrupt();
             } catch (Exception e) {
-                log.warn("[SUPERVISOR] interrupt 异常 conversationId={}: {}", conversationId, e.getMessage());
+                log.warn("[主智能体] interrupt 异常 conversationId={}: {}", conversationId,
+                        LogSupport.error(e));
             }
         }
         if (worker != null) {
@@ -496,7 +515,7 @@ public class SupervisorChatService {
             StringBuilder streamedText,
             AtomicReference<String> finalResultText,
             AtomicBoolean interrupted,
-            AtomicLong lastSavedNanos) {
+            AtomicLong lastSavedNanos, Map<String, Long> toolStarts) {
         if (event instanceof TextBlockDeltaEvent delta) {
             String chunk = delta.getDelta();
             if (chunk != null && !chunk.isEmpty()) {
@@ -524,6 +543,8 @@ public class SupervisorChatService {
             }
         } else if (event instanceof ToolCallStartEvent toolStart) {
             String toolName = toolStart.getToolCallName();
+            toolStarts.put(String.valueOf(toolStart.getToolCallId()), System.nanoTime());
+            log.info("[主智能体] 调用工具开始 tool={}", LogSupport.summary(toolName));
             execCtx.emitSse(
                     "tool_status",
                     Map.of(
@@ -533,6 +554,9 @@ public class SupervisorChatService {
                             "status", "running"));
         } else if (event instanceof ToolResultEndEvent toolEnd) {
             String toolName = toolEnd.getToolCallName();
+            Long start = toolStarts.remove(String.valueOf(toolEnd.getToolCallId()));
+            log.info("[主智能体] 调用工具完成 tool={} costMs={}", LogSupport.summary(toolName),
+                    start == null ? "-" : LogSupport.costMs(start));
             execCtx.emitSse(
                     "tool_status",
                     Map.of(
@@ -656,7 +680,7 @@ public class SupervisorChatService {
                     return compressed.strip();
                 }
             } catch (Exception e) {
-                log.warn("[SUPERVISOR] 生成标题降级截断: {}", e.getMessage());
+                log.warn("[主智能体] 生成标题降级截断: {}", LogSupport.error(e));
             } finally {
                 LlmSessionContext.clear();
             }

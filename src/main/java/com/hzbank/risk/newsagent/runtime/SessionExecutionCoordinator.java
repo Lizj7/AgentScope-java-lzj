@@ -1,5 +1,7 @@
 package com.hzbank.risk.newsagent.runtime;
 
+import com.hzbank.risk.newsagent.util.LogSupport;
+
 import com.hzbank.risk.newsagent.util.MdcScope;
 import com.hzbank.risk.newsagent.util.SessionTraceCache;
 import com.hzbank.risk.newsagent.util.MdcUtils;
@@ -143,8 +145,7 @@ public class SessionExecutionCoordinator {
     /** 认领后向 agentRuntimeExecutor 异步提交，拒绝时依原策略处理。 */
     private boolean claimAndSubmit(RuntimeCheckpoint checkpoint, boolean requeueOnReject, String trace) {
         if (!journalService.claimExecution(checkpoint)) {
-            LOGGER.warn(
-                    "Ignoring an execution that was already claimed for session {} and run {}",
+            LOGGER.warn("[执行协调] 子任务已被其他线程或副本认领，忽略本次投递 sessionId={} runId={}",
                     checkpoint.sessionId(),
                     checkpoint.runId());
             return false;
@@ -154,6 +155,8 @@ public class SessionExecutionCoordinator {
         ActiveExecution existing = activeExecutions.putIfAbsent(checkpoint.sessionId(), placeholder);
         if (existing != null) {
             // 短作业可能在前一轮提交后、释放本机槽位前完成。
+            LOGGER.warn("[执行协调] 本副本已存在同会话活跃执行 sessionId={} runId={} requeue={}",
+                    checkpoint.sessionId(), checkpoint.runId(), requeueOnReject);
             if (requeueOnReject) {
                 journalService.requeueClaimedExecution(checkpoint);
                 return false;
@@ -167,18 +170,23 @@ public class SessionExecutionCoordinator {
                     runCheckpointExecution(checkpoint);
                 }
             });
+            LOGGER.info("[执行协调] 已认领并投递子任务执行 agentId={} isResume={} heartbeatInterval={}s",
+                    checkpoint.agentId(), checkpoint.externalResult() != null,
+                    computeHeartbeatInterval().toSeconds());
             return true;
         } catch (RuntimeException exception) {
             activeExecutions.remove(checkpoint.sessionId());
             if (requeueOnReject) {
                 LOGGER.warn(
-                        "Local runtime executor rejected session {} run {}, requeuing for another replica",
+                        "[执行协调] 本副本执行池拒绝子任务，退回 queued 交由其他副本 sessionId={} runId={}",
                         checkpoint.sessionId(),
                         checkpoint.runId(),
                         exception);
                 journalService.requeueClaimedExecution(checkpoint);
                 return false;
             }
+            LOGGER.error("[执行协调] 本副本执行池已满，子任务标记失败 sessionId={} runId={}",
+                    checkpoint.sessionId(), checkpoint.runId(), exception);
             journalService.fail(checkpoint, "Agent runtime queue is full");
             throw exception;
         }
@@ -207,7 +215,7 @@ public class SessionExecutionCoordinator {
             return false;
         }
         execution.agent().interrupt("platform", sessionId);
-        LOGGER.info("[STOP] session {} 已调用 agent.interrupt()", sessionId);
+        LOGGER.info("[执行协调] 已向子任务发起中断 sessionId={}", sessionId);
         return true;
     }
 
@@ -222,6 +230,10 @@ public class SessionExecutionCoordinator {
         // 终态跟踪：finish 分支取 result.status()（SUCCEEDED/FAILED/STOPPED/WAITING_HUMAN），
         // fail 分支固定为 FAILED。在 finally 中据此触发 NAS 归档（releaseExecutionSlot 之前，operNo/conversationId 仍有效）。
         String terminalStatus = null;
+        String finalStage = null;
+        long startNanos = System.nanoTime();
+        LOGGER.info("[执行协调] 子任务开始执行 agentId={} isResume={}",
+                checkpoint.agentId(), checkpoint.externalResult() != null);
         try {
             String trace = MdcUtils.getTraceId();
             heartbeat =
@@ -244,11 +256,13 @@ public class SessionExecutionCoordinator {
                             });
             journalService.finish(checkpoint, result);
             terminalStatus = result.status();
+            finalStage = result.currentStage();
         } catch (RuntimeException exception) {
             LOGGER.error(
-                    "Agent runtime failed for session {} and run {}",
+                    "[执行协调] 子任务执行失败 sessionId={} runId={} costMs={}",
                     sessionId,
                     checkpoint.runId(),
+                    LogSupport.costMs(startNanos),
                     exception);
             journalService.fail(checkpoint, exception.getMessage());
             terminalStatus = RecordStatus.FAILED;
@@ -256,6 +270,9 @@ public class SessionExecutionCoordinator {
             if (heartbeat != null) {
                 heartbeat.cancel(false);
             }
+            LOGGER.info("[执行协调] 子任务执行结束 terminalStatus={} finalStage={} costMs={}",
+                    terminalStatus == null ? RecordStatus.FAILED : terminalStatus,
+                    finalStage == null ? "-" : finalStage, LogSupport.costMs(startNanos));
             triggerArchiveIfTerminal(checkpoint, terminalStatus);
             releaseExecutionSlot(sessionId);
             if (RecordStatus.WAITING_ASYNC_JOB.equals(terminalStatus)) {
@@ -289,7 +306,8 @@ public class SessionExecutionCoordinator {
                     checkpoint.conversationId());
         } catch (RuntimeException e) {
             LOGGER.warn(
-                    "[NAS-ARCHIVE] sync archive failed for session {}", checkpoint.sessionId(), e);
+                    "[产物归档] 终态同步归档失败（不影响主流程） sessionId={} status={}",
+                    checkpoint.sessionId(), status, e);
         }
     }
 
@@ -308,17 +326,19 @@ public class SessionExecutionCoordinator {
         try {
             if (!journalService.heartbeat(checkpoint)) {
                 LOGGER.warn(
-                        "Runtime lease is no longer current for session {} and run {}, triggering local interrupt",
+                        "[执行协调] 运行租约已失效（已被停止或僵尸回收），触发本副本中断 sessionId={} runId={}",
                         checkpoint.sessionId(),
                         checkpoint.runId());
                 stop(checkpoint.sessionId());
                 return;
             }
+            LOGGER.debug("[执行协调] 运行租约续租成功 sessionId={} runId={}",
+                    checkpoint.sessionId(), checkpoint.runId());
             // 同步续期沙箱 TTL（如果有沙箱且即将到期）
             runtime.renewSandboxIfDue(checkpoint.sessionId());
         } catch (RuntimeException exception) {
             LOGGER.warn(
-                    "Unable to renew runtime lease for session {} and run {}",
+                    "[执行协调] 运行租约续租异常 sessionId={} runId={}",
                     checkpoint.sessionId(),
                     checkpoint.runId(),
                     exception);

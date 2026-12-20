@@ -1,5 +1,7 @@
 package com.hzbank.risk.newsagent.service.screening;
 
+import com.hzbank.risk.newsagent.util.LogSupport;
+
 import cn.hutool.core.util.StrUtil;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -116,6 +118,7 @@ public class CustomerScreeningService {
      * @return 精简摘要、结果文件引用与 SHA-256 指纹
      */
     public AsyncJobOutcome execute(AsyncJobContext ctx, String transmissionArtifactRef) {
+        long totalStart = System.nanoTime();
         CancellationMonitor cancelMonitor = new CancellationMonitor(ctx, DEFAULT_CANCEL_CHECK_INTERVAL_MS);
         cancelMonitor.check();
         String effectiveRef = StrUtil.isBlank(transmissionArtifactRef)
@@ -134,10 +137,11 @@ public class CustomerScreeningService {
 
         if (STATUS_NO_ANALYZABLE.equals(analysisStatus) || allowedCards.isEmpty()) {
             String skipReason = buildSkipReason(analysisStatus, root);
-            log.info("[screening] 短路跳过正式排查 jobId={} status={} reason={}",
-                    ctx.jobId(), analysisStatus, skipReason);
+            log.info("[客户排查] 短路跳过正式排查 jobId={} status={} reason={} costMs={}",
+                    ctx.jobId(), analysisStatus, LogSupport.summary(skipReason), LogSupport.costMs(totalStart));
             return writeAndBuildOutcome(
-                    ctx, transmission.relativeRef(), false, skipReason, stats, warnings, List.of(), List.of());
+                    ctx, transmission.relativeRef(), false, skipReason, stats, warnings, List.of(), List.of(),
+                    totalStart);
         }
 
         List<NamedEnterpriseTarget> namedTargets = extractNamedEnterprises(allowedCards);
@@ -146,6 +150,8 @@ public class CustomerScreeningService {
         int concurrency = Math.max(1, screeningProperties.getPerTaskConcurrency());
         long timeoutMs = Math.max(10L, screeningProperties.getSingleCallTimeoutMs());
         int callPoolSize = Math.max(4, concurrency * 2);
+        log.info("[客户排查] 开始阶段四客户排查 namedTargets={} industryKeywords={} concurrency={} timeoutMs={}",
+                namedTargets.size(), industryTargets.size(), concurrency, timeoutMs);
         Semaphore semaphore = new Semaphore(concurrency);
         ExecutorService workerPool = screeningPool(concurrency, "screening-worker-");
         ExecutorService callPool = screeningPool(callPoolSize, "screening-call-");
@@ -176,6 +182,7 @@ public class CustomerScreeningService {
 
             // Step 3: 去重合并 + 宽表核验 + 排序汇总 + 原子落盘
             cancelMonitor.check();
+            long verifyStart = System.nanoTime();
             Map<String, MergedCandidate> mergedMap = mergeCandidates(allHits);
             stats.totalCandidatesBeforeSnapshot = mergedMap.size();
 
@@ -201,11 +208,15 @@ public class CustomerScreeningService {
                     notFoundCustNos.addAll(batchResult.getNotFoundCustNos());
                 }
             }
+            log.info("[客户排查] 宽表核验完成 candidates={} verified={} notFound={} costMs={}",
+                    stats.totalCandidatesBeforeSnapshot, verifiedRecords.size(), notFoundCustNos.size(),
+                    LogSupport.costMs(verifyStart));
 
             verifiedRecords.sort(RECORD_COMPARATOR);
             cancelMonitor.check();
             return writeAndBuildOutcome(
-                    ctx, transmission.relativeRef(), true, null, stats, warnings, verifiedRecords, notFoundCustNos);
+                    ctx, transmission.relativeRef(), true, null, stats, warnings, verifiedRecords, notFoundCustNos,
+                    totalStart);
         } finally {
             workerPool.shutdownNow();
             callPool.shutdownNow();
@@ -390,6 +401,8 @@ public class CustomerScreeningService {
         if (targets.isEmpty()) {
             return channelASeeds;
         }
+        long channelStart = System.nanoTime();
+        int warningsBefore = warnings.size();
         stats.channelAQueries = targets.size();
         safeReportProgress(ctx, "channel_a_lookup", 0, targets.size(), "具名企业查号 0/" + targets.size());
 
@@ -427,6 +440,9 @@ public class CustomerScreeningService {
             mergeSeed(channelASeeds, custNo, target.impactDegree(), displayName, conductionPath);
         }
         stats.channelAHits = channelASeeds.size();
+        log.info("[客户排查] 渠道A具名企业查号完成 queries={} hits={} warnings={} costMs={}",
+                stats.channelAQueries, stats.channelAHits, Math.max(0, warnings.size() - warningsBefore),
+                LogSupport.costMs(channelStart));
         return channelASeeds;
     }
 
@@ -480,6 +496,8 @@ public class CustomerScreeningService {
         if (targets.isEmpty()) {
             return channelBSeeds;
         }
+        long channelStart = System.nanoTime();
+        int warningsBefore = warnings.size();
         stats.channelBKeywords = targets.size();
         int done = 0;
         for (IndustryTarget target : targets) {
@@ -508,7 +526,7 @@ public class CustomerScreeningService {
                 throw cancelled;
             } catch (Exception ex) {
                 String msg = "渠道B行业检索失败[" + keyword + "]：" + safeErrorMessage(ex);
-                log.warn("[screening] {}", msg);
+                log.warn("[客户排查] {}", msg);
                 warnings.add(msg);
             }
             done++;
@@ -516,6 +534,9 @@ public class CustomerScreeningService {
                     "行业宽表检索 " + done + "/" + targets.size());
         }
         stats.channelBHits = channelBSeeds.size();
+        log.info("[客户排查] 渠道B行业检索完成 keywords={} hits={} warnings={} costMs={}",
+                stats.channelBKeywords, stats.channelBHits, Math.max(0, warnings.size() - warningsBefore),
+                LogSupport.costMs(channelStart));
         return channelBSeeds;
     }
 
@@ -543,6 +564,8 @@ public class CustomerScreeningService {
         if (seeds.isEmpty()) {
             return;
         }
+        long channelStart = System.nanoTime();
+        int warningsBefore = warnings.size();
         List<String> seedIds = new ArrayList<>(seeds.keySet());
         stats.channelCSeeds = seedIds.size();
 
@@ -562,7 +585,7 @@ public class CustomerScreeningService {
                 throw cancelled;
             } catch (Exception ex) {
                 String msg = "渠道C上下游批次查询失败[batch=" + (batchIndex + 1) + "]：" + safeErrorMessage(ex);
-                log.warn("[screening] {}", msg);
+                log.warn("[客户排查] {}", msg);
                 warnings.add(msg);
                 continue;
             }
@@ -610,6 +633,9 @@ public class CustomerScreeningService {
             }
         }
         stats.channelCHits = channelCHitCustNos.size();
+        log.info("[客户排查] 渠道C上下游拓展完成 seeds={} hits={} reverseLookups={} warnings={} costMs={}",
+                stats.channelCSeeds, stats.channelCHits, stats.channelCReverseLookups,
+                Math.max(0, warnings.size() - warningsBefore), LogSupport.costMs(channelStart));
     }
 
     /** 处理单条上下游关系记录：有客户号直接纳入，无客户号按企业名登记反查队列。 */
@@ -679,6 +705,8 @@ public class CustomerScreeningService {
         if (seeds.isEmpty()) {
             return;
         }
+        long channelStart = System.nanoTime();
+        int warningsBefore = warnings.size();
 
         List<Map.Entry<String, SeedInfo>> seedEntries = new ArrayList<>(seeds.entrySet());
         int total = seedEntries.size();
@@ -700,11 +728,11 @@ public class CustomerScreeningService {
                     throw cancelled;
                 } catch (TimeoutException timeout) {
                     String msg = "渠道D关联图谱查询超时[" + seedCustNo + "]（>" + timeoutMs + "ms）";
-                    log.warn("[screening] {}", msg);
+                    log.warn("[客户排查] 渠道D关联图谱查询超时 timeoutMs={}", timeoutMs);
                     warnings.add(msg);
                 } catch (Exception ex) {
                     String msg = "渠道D关联图谱查询失败[" + seedCustNo + "]：" + safeErrorMessage(ex);
-                    log.warn("[screening] {}", msg);
+                    log.warn("[客户排查] 渠道D关联图谱查询失败 error={}", LogSupport.error(ex));
                     warnings.add(msg);
                 }
                 safeReportConcurrentProgress(
@@ -723,6 +751,9 @@ public class CustomerScreeningService {
             collectAtlasHits(outcome, knownCustNames, channelDHitCustNos, allHits);
         }
         stats.channelDHits = channelDHitCustNos.size();
+        log.info("[客户排查] 渠道D关联图谱扩围完成 seeds={} hits={} warnings={} costMs={}",
+                stats.channelDSeeds, stats.channelDHits, Math.max(0, warnings.size() - warningsBefore),
+                LogSupport.costMs(channelStart));
     }
 
     /** 按确定性规则解析单个中心客户的关联图谱节点，忽略 hop <= 0 的中心或未连通节点。 */
@@ -853,7 +884,8 @@ public class CustomerScreeningService {
             ChannelStats stats,
             List<String> warnings,
             List<ScreeningRecord> verifiedRecords,
-            List<String> notFoundCustNos) {
+            List<String> notFoundCustNos,
+            long totalStartNanos) {
         int directCount = 0;
         int indirectCount = 0;
         int conductionCount = 0;
@@ -914,6 +946,11 @@ public class CustomerScreeningService {
         fullDoc.set("not_found_cust_nos", notFoundNode);
 
         String sha256 = writeAtomicallyAndHash(ctx.taskWorkDir(), fullDoc);
+        log.info("[客户排查] 排查结果原子落盘完成 fileRef={} sha256={} executed={} totalCustomers={}"
+                        + " direct={} indirect={} conduction={} totalUsedAmt={} warnings={} costMs={}",
+                SCREENING_RESULT_REF, sha256, formalScreeningExecuted, verifiedRecords.size(),
+                directCount, indirectCount, conductionCount, totalUsedAmt, warnings.size(),
+                LogSupport.costMs(totalStartNanos));
         ObjectNode compactSummary = buildCompactSummary(
                 sha256, formalScreeningExecuted, skipReason, summaryNode, channelStatsNode,
                 warnings, verifiedRecords);
@@ -1165,12 +1202,12 @@ public class CustomerScreeningService {
             throw cancelled;
         } catch (TimeoutException timeout) {
             String msg = channelLabel + "超时[" + keyword + "]（>" + timeoutMs + "ms）";
-            log.warn("[screening] {}", msg);
+            log.warn("[客户排查] {}超时 timeoutMs={}", channelLabel, timeoutMs);
             warnings.add(msg);
             return Optional.empty();
         } catch (Exception ex) {
             String msg = channelLabel + "失败[" + keyword + "]：" + safeErrorMessage(ex);
-            log.warn("[screening] {}", msg);
+            log.warn("[客户排查] {}失败 error={}", channelLabel, LogSupport.error(ex));
             warnings.add(msg);
             return Optional.empty();
         }

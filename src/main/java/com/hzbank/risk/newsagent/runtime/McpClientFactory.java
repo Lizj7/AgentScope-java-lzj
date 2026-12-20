@@ -1,5 +1,7 @@
 package com.hzbank.risk.newsagent.runtime;
 
+import com.hzbank.risk.newsagent.util.LogSupport;
+
 import com.hzbank.risk.newsagent.util.MdcUtils;
 
 import com.hzbank.risk.newsagent.common.platform.constant.ErrorMessages;
@@ -26,6 +28,7 @@ import java.util.Map;
 /** McpClientFactory 类型，封装当前模块的数据与行为。 */
 @Component
 @lombok.RequiredArgsConstructor
+@lombok.extern.slf4j.Slf4j
 public class McpClientFactory {
 
     /** HTTP 请求头：用户对话会话 ID（jng_chat_conversation），直连 /sessions 接口与 debug run 为空。 */
@@ -56,13 +59,25 @@ public class McpClientFactory {
         List<McpClientWrapper> clients = new ArrayList<>();
         try {
             for (McpBinding binding : bindings) {
-                McpClientWrapper client = build(binding, conversationId, sessionId, runId);
-                clients.add(client);
-                Toolkit.ToolRegistration registration = toolkit.registration().mcpClient(client);
-                if (!binding.enabledTools().isEmpty()) {
-                    registration.enableTools(binding.enabledTools());
+                long startNanos = System.nanoTime();
+                try {
+                    McpClientWrapper client = build(binding, conversationId, sessionId, runId);
+                    clients.add(client);
+                    Toolkit.ToolRegistration registration = toolkit.registration().mcpClient(client);
+                    if (!binding.enabledTools().isEmpty()) {
+                        registration.enableTools(binding.enabledTools());
+                    }
+                    registration.apply();
+                } catch (RuntimeException failure) {
+                    // 只记录服务名、传输类型与脱敏后的异常摘要，不输出 URL 凭据、请求头或环境变量值
+                    log.error("[MCP] 连接外部工具服务失败 server={} transport={} costMs={} error={}",
+                            binding.name(), binding.transport(), LogSupport.costMs(startNanos),
+                            LogSupport.error(failure));
+                    throw failure;
                 }
-                registration.apply();
+                log.info("[MCP] 连接外部工具服务成功 server={} transport={} allowToolsCount={} costMs={}",
+                        binding.name(), binding.transport(), binding.enabledTools().size(),
+                        LogSupport.costMs(startNanos));
             }
             return new ConnectedMcps(clients);
         } catch (RuntimeException exception) {
