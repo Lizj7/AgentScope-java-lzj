@@ -13,18 +13,20 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 主智能体受控工具：{@code cancel_task} —— 取消排队中（queued）或停止运行中（running/waiting_human）的子任务并释放并发槽位。
+ * 主智能体受控工具：{@code cancel_task} —— 取消排队中（queued）或停止运行中（running/waiting_human/waiting_async_job）的子任务并释放并发槽位。
  */
 public final class CancelTaskTool extends ToolBase {
 
     private final SupervisorExecutionContext ctx;
 
+    /** 绑定当前对话中允许取消的任务范围。 */
     public CancelTaskTool(SupervisorExecutionContext ctx) {
         super(
                 ToolBase.builder()
                         .name("cancel_task")
                         .description(
-                                "Cancel a queued sub-agent task or stop a running/waiting_human sub-agent task belonging to the current conversation, releasing its concurrency slot immediately.")
+                                "Cancel a queued, running, waiting_human or waiting_async_job task"
+                                        + " in this conversation, including its pending external job.")
                         .inputSchema(
                                 Map.of(
                                         "type", "object",
@@ -34,12 +36,14 @@ public final class CancelTaskTool extends ToolBase {
                                                                 Map.of(
                                                                         "type", "string",
                                                                         "description",
-                                                                                "Target task_id (session-...) to cancel or stop."),
+                                                                                "Target task_id (session-...) "
+                                                                                        + "to cancel or stop."),
                                                         "reason",
                                                                 Map.of(
                                                                         "type", "string",
                                                                         "description",
-                                                                                "Brief reason for cancelling this task.")),
+                                                                                "Brief reason for cancelling "
+                                                                                        + "this task.")),
                                         "required", List.of("task_id")))
                         .readOnly(false)
                         .concurrencySafe(false));

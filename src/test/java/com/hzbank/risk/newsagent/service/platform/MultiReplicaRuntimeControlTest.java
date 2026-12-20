@@ -354,7 +354,8 @@ class MultiReplicaRuntimeControlTest {
                         lifecycleManager,
                         props,
                         noopTransactions(),
-                        publisher);
+                        publisher,
+                        mock(AsyncServiceJobService.class));
 
         int count = recoveryService.recoverExpiredExecutions();
 

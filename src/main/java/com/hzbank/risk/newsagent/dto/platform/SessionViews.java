@@ -1,6 +1,7 @@
 package com.hzbank.risk.newsagent.dto.platform;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.annotation.JsonProperty;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -33,7 +34,13 @@ public final class SessionViews {
             List<AgentMessageView> messages,
             List<AgentStageResultView> stageResults,
             List<RunEventView> events,
-            String modelName) {}
+            String modelName,
+            @JsonProperty("active_async_job") AsyncServiceJobView activeAsyncJob) {}
+
+    /** 仅暴露进行中作业的进度，不返回请求、租约和 SDK 检查点。 */
+    public record AsyncServiceJobView(@JsonProperty("job_id") String jobId,
+            @JsonProperty("tool_name") String toolName, String status,
+            @JsonProperty("progress_json") JsonNode progressJson) {}
 
     /** RunEventView 类型，封装当前模块的数据与行为。 */
     public record RunEventView(

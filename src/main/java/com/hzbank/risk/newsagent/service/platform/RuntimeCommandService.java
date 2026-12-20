@@ -171,6 +171,9 @@ public class RuntimeCommandService {
             throw conflictException(ErrorMessages.ONLY_A_FAILED_SESSION_CAN_BE_RETRIED);
         }
         requireCheckpoint(session);
+        if (journalService.retryAsyncJob(sessionId)) {
+            return sessionQueryRepository.findById(sessionId).orElseThrow();
+        }
         AgentDefinition agent =
                 configurationRepository.findPinnedAgent(
                         session.agentId(), session.bindingSnapshotJson());

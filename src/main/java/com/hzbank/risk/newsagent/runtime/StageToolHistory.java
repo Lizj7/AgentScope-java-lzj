@@ -1,5 +1,6 @@
 package com.hzbank.risk.newsagent.runtime;
 
+import com.hzbank.risk.newsagent.runtime.async.AsyncServiceJobRegistry;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.MsgRole;
@@ -32,12 +33,18 @@ final class StageToolHistory {
             return List.of();
         }
         int boundary = execution.workflowGuard().state().getStageStartedAtContextIndex();
-        return pairs(context.getAgentState().getContext()).stream()
+        return pairs(context.getAgentState().getContext(), controlledTools(context)).stream()
                 .filter(pair -> pair.start() >= boundary).toList();
     }
 
+    /** 保护同轮所有本地调用，防止压缩后丢失外部工具的输入依据。 */
+    static Set<String> controlledTools(RuntimeContext context) {
+        var registry = context.get(AsyncServiceJobRegistry.class);
+        return registry == null ? Set.of() : registry.names();
+    }
+
     /** 返回原始消息的下标和一一配对的调用，调用 ID 重复时整组跳过。 */
-    static List<Pair> pairs(List<Msg> messages) {
+    static List<Pair> pairs(List<Msg> messages, Set<String> controlled) {
         Map<String, Integer> counts = new HashMap<>();
         for (Msg msg : messages) {
             for (ToolUseBlock call : msg.getContentBlocks(ToolUseBlock.class)) {
@@ -49,7 +56,7 @@ final class StageToolHistory {
         for (int i = messages.size() - 1; i >= 0; i--) {
             Msg msg = messages.get(i);
             if (msg.getRole() == MsgRole.ASSISTANT) {
-                collectBatch(messages, i, newerRounds++, counts, pairs);
+                collectBatch(messages, i, newerRounds++, counts, pairs, controlled);
             }
         }
         return pairs;
@@ -57,11 +64,11 @@ final class StageToolHistory {
 
     /** 工具结果可能乱序或在一个 TOOL 消息内返回。整组完整后才允许精简其中的本地工具。 */
     private static void collectBatch(List<Msg> messages, int start, int newer, Map<String, Integer> counts,
-            List<Pair> pairs) {
+            List<Pair> pairs, Set<String> controlled) {
         Map<String, ToolUseBlock> pending = new HashMap<>();
         for (ToolUseBlock call : messages.get(start).getContentBlocks(ToolUseBlock.class)) {
             if (call.getId() == null || call.getId().isBlank() || counts.get(call.getId()) != 1
-                    || "RequestHumanInput".equals(call.getName())) {
+                    || "RequestHumanInput".equals(call.getName()) || controlled.contains(call.getName())) {
                 return;
             }
             pending.put(call.getId(), call);

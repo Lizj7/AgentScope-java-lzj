@@ -27,6 +27,9 @@ public final class RecordStatus {
     /** running 协议状态。 */
     public static final String RUNNING = "running";
 
+    /** 异步外部服务挂起，释放模型并发槽。 */
+    public static final String WAITING_ASYNC_JOB = "waiting_async_job";
+
     /** waiting_human 协议状态。 */
     public static final String WAITING_HUMAN = "waiting_human";
 

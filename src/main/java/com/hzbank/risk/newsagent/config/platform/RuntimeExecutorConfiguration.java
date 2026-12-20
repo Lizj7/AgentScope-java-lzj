@@ -52,6 +52,19 @@ public class RuntimeExecutorConfiguration {
         return executor;
     }
 
+    /** 外部服务独立线程池，容量不足时留在数据库中排队。 */
+    @Bean("asyncServiceJobExecutor")
+    public ThreadPoolTaskExecutor asyncServiceJobExecutor(PlatformProperties properties) {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(properties.getAsyncJobCorePoolSize());
+        executor.setMaxPoolSize(properties.getAsyncJobMaxPoolSize());
+        executor.setQueueCapacity(0);
+        executor.setThreadNamePrefix("async-service-job-");
+        executor.setTaskDecorator(appClassLoaderDecorator());
+        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
+        return executor;
+    }
+
     /** 处理 chatRuntimeExecutor 对应的业务逻辑。 */
     @Bean("chatRuntimeExecutor")
     public TaskExecutor chatRuntimeExecutor(PlatformProperties properties) {
@@ -72,7 +85,7 @@ public class RuntimeExecutorConfiguration {
     @Bean("agentRuntimeHeartbeatScheduler")
     public TaskScheduler agentRuntimeHeartbeatScheduler() {
         ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
-        scheduler.setPoolSize(1);
+        scheduler.setPoolSize(4);
         scheduler.setThreadNamePrefix("agent-runtime-heartbeat-");
         scheduler.setWaitForTasksToCompleteOnShutdown(true);
         scheduler.setAwaitTerminationSeconds(RuntimeLimits.HEARTBEAT_SHUTDOWN_SECONDS);

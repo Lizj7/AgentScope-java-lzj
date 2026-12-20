@@ -317,6 +317,7 @@ public class ChatController {
     //     return ResultObject.success(docCenterService.getPreviewInfo(id, target));
     // }
 
+    /** 按字符上限截断可空文本。 */
     private static String truncate(String value, int maxLen) {
         if (value == null) {
             return null;
@@ -324,6 +325,7 @@ public class ChatController {
         return value.length() <= maxLen ? value : value.substring(0, maxLen);
     }
 
+    /** 构造文件预览或下载响应，无法解析媒体类型时使用二进制类型。 */
     private ResponseEntity<Resource> buildFileStreamResponse(
             java.nio.file.Path physicalPath, String fileName, String rawMediaType, boolean inline) {
         MediaType mediaType = MediaType.APPLICATION_OCTET_STREAM;
@@ -441,7 +443,8 @@ public class ChatController {
                                         "complete",
                                         filterSessionEvents(result, SLIM_EVENT_TYPES));
                             } catch (RuntimeException exception) {
-                                log.error("主智能体流式对话生成异常, conversationId={}, requestId={}",id, baseRequestDto.requestId(), exception);
+                                log.error("主智能体流式对话生成异常, conversationId={}, requestId={}",
+                                        id, baseRequestDto.requestId(), exception);
                                 emitSseEvent(
                                         writer,
                                         connected,
@@ -482,10 +485,12 @@ public class ChatController {
                                                                     baseRequestDto.requestId(),
                                                                     "text",
                                                                     text)));
-                            log.info("流式对话完成, conversationId={}, requestId={}",id, baseRequestDto.requestId());
+                            log.info("流式对话完成, conversationId={}, requestId={}",
+                                    id, baseRequestDto.requestId());
                             emitSseEvent(writer, connected, "complete", result);
                         } catch (RuntimeException exception) {
-                            log.error("流式对话生成异常, conversationId={}, requestId={}",id, baseRequestDto.requestId(), exception);
+                            log.error("流式对话生成异常, conversationId={}, requestId={}",
+                                    id, baseRequestDto.requestId(), exception);
                             emitSseEvent(
                                     writer,
                                     connected,
@@ -499,7 +504,8 @@ public class ChatController {
                         }
                     } catch (Exception e) {
                         completeAsyncContext(asyncContext, asyncCompleted);
-                        log.error("流式输出异步处理异常, conversationId={}, requestId={}",id, baseRequestDto.requestId(), e);
+                        log.error("流式输出异步处理异常, conversationId={}, requestId={}",
+                                id, baseRequestDto.requestId(), e);
                     }
                 });
     }
@@ -753,7 +759,7 @@ public class ChatController {
                 view.hasUnreadResult(),
                 view.runningTaskCount(),
                 view.queuedTaskCount(),
-                view.waitingHumanCount());
+                view.waitingHumanCount(), view.waitingAsyncJobCount());
     }
 
     /** 按端过滤子任务事件，并合并同一文本块的增量。 */
@@ -784,7 +790,7 @@ public class ChatController {
                 t.messages(),
                 t.stageResults(),
                 compacted,
-                t.modelName());
+                t.modelName(), t.activeAsyncJob());
     }
 
     /** 按首次出现顺序返回白名单事件，同一文本块的片段按原顺序完整拼接。 */
@@ -870,8 +876,10 @@ public class ChatController {
         }
     }
 
+    /** 图片预处理后的请求和对应识别日志。 */
     private record ImagePreprocessOutcome(ChatMessageRequest request, Long aigcLogId) {}
 
+    /** 路由后的请求和追问短路标记。 */
     private record RoutingOutcome(ChatMessageRequest request, boolean followupShortCircuit) {}
 
    

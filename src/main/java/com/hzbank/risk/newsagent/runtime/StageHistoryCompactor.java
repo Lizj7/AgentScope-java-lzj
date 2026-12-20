@@ -38,7 +38,7 @@ final class StageHistoryCompactor {
         Map<Invocation, Pair> successes = new HashMap<>();
         boolean canRead = input.tools() != null && input.tools().stream()
                 .anyMatch(tool -> ReadStageInputTool.NAME.equals(tool.getName()));
-        for (Pair pair : StageToolHistory.pairs(input.messages())) {
+        for (Pair pair : StageToolHistory.pairs(input.messages(), StageToolHistory.controlledTools(context))) {
             var call = pair.call();
             Pair raw = original.get(call.getId());
             if (raw == null || !raw.call().getName().equals(call.getName())

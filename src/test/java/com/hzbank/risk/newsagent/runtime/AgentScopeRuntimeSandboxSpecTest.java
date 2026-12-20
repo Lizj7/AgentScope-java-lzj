@@ -42,7 +42,9 @@ class AgentScopeRuntimeSandboxSpecTest {
                 null,
                 null,
                 null,
-                new ObjectMapper());
+                new ObjectMapper(),
+                new com.hzbank.risk.newsagent.runtime.async.AsyncServiceJobRegistry(
+                        java.util.List.of(), java.util.List.of()));
     }
 
     @Test

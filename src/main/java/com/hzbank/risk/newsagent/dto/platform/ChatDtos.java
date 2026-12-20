@@ -1,5 +1,6 @@
 package com.hzbank.risk.newsagent.dto.platform;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.hzbank.risk.newsagent.common.platform.constant.ChatLimits;
 import com.hzbank.risk.newsagent.common.platform.constant.ValidationLimits;
 import com.hzbank.risk.newsagent.dto.platform.SessionViews.AgentSessionView;
@@ -67,7 +68,8 @@ public final class ChatDtos {
             // 当前会话排队中的子任务数
             Integer queuedTaskCount,
             // 当前会话等待人工审核的子任务数
-            Integer waitingHumanCount) {}
+            Integer waitingHumanCount,
+            @JsonProperty("waiting_async_job_count") Integer waitingAsyncJobCount) {}
 
     /** ChatMessageView 类型，封装当前模块的数据与行为。 */
     public record ChatMessageView(
@@ -95,6 +97,7 @@ public final class ChatDtos {
             int runningCount,
             int queuedCount,
             int waitingHumanCount,
+            @JsonProperty("waiting_async_job_count") int waitingAsyncJobCount,
             int succeededCount,
             int failedCount,
             List<ConversationTaskItemView> tasks) {}
@@ -114,6 +117,7 @@ public final class ChatDtos {
             String finishedAtStr,
             String createdAtStr,
             AgentSessionView detail,
+            @JsonProperty("active_async_job") SessionViews.AsyncServiceJobView activeAsyncJob,
             List<TaskArtifactView> artifacts) {}
 
     /** 任务或主智能体归档产物视图。 */

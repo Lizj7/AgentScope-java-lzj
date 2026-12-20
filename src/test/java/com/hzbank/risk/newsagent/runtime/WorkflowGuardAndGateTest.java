@@ -549,7 +549,9 @@ class WorkflowGuardAndGateTest {
         var coordinator = mock(SessionExecutionCoordinator.class);
         var runtime = new AgentScopeRuntime(properties, mock(SandboxProperties.class), configuration,
                 mock(SkillPackageMaterializer.class), mock(SessionPinnedSkillRepository.class),
-                mock(McpClientFactory.class), codec, journal, null, mapper);
+                mock(McpClientFactory.class), codec, journal, null, mapper,
+                new com.hzbank.risk.newsagent.runtime.async.AsyncServiceJobRegistry(
+                        java.util.List.of(), java.util.List.of()));
         ReflectionTestUtils.setField(runtime, "executionCoordinator", coordinator);
         var checkpoint = new RuntimeCheckpoint("session", "run", "fixture", null, null, "go",
                 codec.emptyEnvelope(), mapper.valueToTree(spec), mapper.valueToTree(WorkflowState.initial("last")),

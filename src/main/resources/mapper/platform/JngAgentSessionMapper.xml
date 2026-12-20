@@ -60,7 +60,7 @@
                 WHERE interaction.session_id = session.id
                   AND interaction.status = 'pending') AS pending_interactions
         FROM jng_agent_session session
-        WHERE session.status IN ('running', 'waiting_human', 'failed')
+        WHERE session.status IN ('running', 'waiting_human', 'waiting_async_job', 'failed')
         ORDER BY session.created_at, session.id
     </select>
 

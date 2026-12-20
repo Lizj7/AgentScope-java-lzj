@@ -8,6 +8,7 @@ import com.hzbank.risk.newsagent.runtime.RuntimeModels.RuntimeResult;
 import com.hzbank.risk.newsagent.service.platform.RunArchiveService;
 import com.hzbank.risk.newsagent.service.platform.RuntimeJournalService;
 import com.hzbank.risk.newsagent.service.platform.SubagentSlotReleasedEvent;
+import com.hzbank.risk.newsagent.service.platform.AsyncServiceJobQueuedEvent;
 
 import io.agentscope.harness.agent.HarnessAgent;
 
@@ -133,6 +134,11 @@ public class SessionExecutionCoordinator {
         ActiveExecution placeholder = new ActiveExecution(null);
         ActiveExecution existing = activeExecutions.putIfAbsent(checkpoint.sessionId(), placeholder);
         if (existing != null) {
+            // 短作业可能在前一轮提交后、释放本机槽位前完成。
+            if (requeueOnReject) {
+                journalService.requeueClaimedExecution(checkpoint);
+                return false;
+            }
             journalService.fail(checkpoint, "Another execution is already active for this session");
             return false;
         }
@@ -224,6 +230,9 @@ public class SessionExecutionCoordinator {
             }
             triggerArchiveIfTerminal(checkpoint, terminalStatus);
             releaseExecutionSlot(sessionId);
+            if (RecordStatus.WAITING_ASYNC_JOB.equals(terminalStatus)) {
+                eventPublisher.publishEvent(new AsyncServiceJobQueuedEvent(sessionId));
+            }
             // 无论任务到达终态还是进入 waiting_human，均释放并发计算槽位并事件唤醒排队调度器
             eventPublisher.publishEvent(
                     new SubagentSlotReleasedEvent(
@@ -278,7 +287,7 @@ public class SessionExecutionCoordinator {
                 return;
             }
             // 同步续期沙箱 TTL（如果有沙箱且即将到期）
-            runtime.renewSandboxIfDue();
+            runtime.renewSandboxIfDue(checkpoint.sessionId());
         } catch (RuntimeException exception) {
             LOGGER.warn(
                     "Unable to renew runtime lease for session {} and run {}",

@@ -24,6 +24,10 @@ public class PlatformProperties {
 
     private String llmModels = "";
 
+    /** 独立外部作业线程池容量。 */
+    private int asyncJobCorePoolSize = 4;
+    private int asyncJobMaxPoolSize = 8;
+
     private int runtimeWorkers = RuntimeLimits.DEFAULT_WORKERS;
 
     private int runtimeQueueCapacity = RuntimeLimits.DEFAULT_QUEUE_CAPACITY;

@@ -18,6 +18,8 @@ import com.hzbank.risk.newsagent.runtime.RuntimeModels.PendingInteraction;
 import com.hzbank.risk.newsagent.runtime.RuntimeModels.PlatformEvent;
 import com.hzbank.risk.newsagent.runtime.RuntimeModels.RuntimeCheckpoint;
 import com.hzbank.risk.newsagent.runtime.RuntimeModels.RuntimeResult;
+import com.hzbank.risk.newsagent.runtime.RuntimeModels.PendingAsyncJob;
+import com.hzbank.risk.newsagent.runtime.async.AsyncServiceJobRegistry;
 import com.hzbank.risk.newsagent.runtime.RuntimeModels.SkillPackage;
 import com.hzbank.risk.newsagent.runtime.taskworkspace.StructuredToolResultOffloadMiddleware;
 import com.hzbank.risk.newsagent.runtime.taskworkspace.TaskFilterJsonTool;
@@ -146,6 +148,8 @@ public class AgentScopeRuntime {
 
     private final ObjectMapper objectMapper;
 
+    private final AsyncServiceJobRegistry registry;
+
     /**
      * 会话执行协调器：registeringExecute 开始时读取 sessionId → conversationId 映射，注入 MCP
      * 请求头。coordinator 构造依赖本类，故此处用 @Lazy 字段注入打破初始化顺序约束（运行期才访问）。
@@ -154,8 +158,33 @@ public class AgentScopeRuntime {
     @org.springframework.context.annotation.Lazy
     private SessionExecutionCoordinator executionCoordinator;
 
-    /** 当前活跃的 OpenSandbox 沙箱（仅 sandbox.enabled 时有效）。 */
-    private volatile OpenSandboxSandbox activeSandbox;
+    /** SDK 关闭适配器时会清空句柄。按会话保留到本轮结束，避免并发任务互相续期或销毁。 */
+    private final Map<String, ActiveSandbox> activeSandboxes = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 控制权仅限平台自己创建的容器。 */
+    private record ActiveSandbox(OpenSandboxSandbox sandbox, com.alibaba.opensandbox.sandbox.Sandbox handle) {}
+
+    /** 【沙箱就绪回调】保存当前轮句柄，调试运行不占会话注册表。 */
+    void trackSandbox(String sessionId, OpenSandboxSandbox sandbox) {
+        if (sessionId != null && !sessionId.isBlank() && !sessionId.startsWith("debug-")) {
+            activeSandboxes.put(sessionId, new ActiveSandbox(sandbox, sandbox.getHandle()));
+        }
+    }
+
+    /** SDK 完成快照且工具和 MCP 已关闭后释放异步等待中的容器。NAS 任务目录保持不变。 */
+    void releaseSandbox(String sessionId, boolean asyncPause) {
+        ActiveSandbox active = activeSandboxes.remove(sessionId);
+        if (!asyncPause || active == null || !active.sandbox().getSandboxState().isSandboxOwned()) {
+            return;
+        }
+        try (var handle = active.handle()) {
+            if (handle != null) {
+                handle.kill();
+            }
+        } catch (Exception failure) {
+            LOGGER.warn("Failed to release async sandbox for session {}, relying on TTL", sessionId);
+        }
+    }
 
     /**
      * 续期当前会话的沙箱 TTL（如果即将到期）。
@@ -168,11 +197,12 @@ public class AgentScopeRuntime {
      *   <li>连续失败 {@code platform.sandbox.renewal-max-failures} 次后不再重试</li>
      * </ul>
      */
-    void renewSandboxIfDue() {
-        OpenSandboxSandbox sandbox = activeSandbox;
-        if (sandbox == null) {
+    void renewSandboxIfDue(String sessionId) {
+        var active = activeSandboxes.get(sessionId);
+        if (active == null) {
             return;
         }
+        OpenSandboxSandbox sandbox = active.sandbox();
         if (!sandboxProperties.getRenewal().isEnabled()) {
             return;
         }
@@ -241,10 +271,13 @@ public class AgentScopeRuntime {
             RuntimeCheckpoint checkpoint, Consumer<HarnessAgent> onAgentReady) {
         // === 0. 设置 LLM 请求头会话上下文（x-session-id = taskSessionId） ===
         com.hzbank.risk.newsagent.util.LlmSessionContext.set(checkpoint.sessionId());
+        RuntimeResult result = null;
         try {
-            return doRegisteringExecute(checkpoint, onAgentReady);
+            result = doRegisteringExecute(checkpoint, onAgentReady);
+            return result;
         } finally {
             com.hzbank.risk.newsagent.util.LlmSessionContext.clear();
+            releaseSandbox(checkpoint.sessionId(), result != null && result.pendingAsyncJob() != null);
         }
     }
 
@@ -265,12 +298,16 @@ public class AgentScopeRuntime {
         // 拼在 conversation 段之前实现操作员级隔离
         skillMaterializer.materializeRun(
                 checkpoint.conversationId(), checkpoint.sessionId(), checkpoint.operNo(), definition.skills());
+        WorkflowManifestValidator.WorkflowSpec workflowSpec =
+                deserializeNullableJson(checkpoint.workflowSpec(), WorkflowManifestValidator.WorkflowSpec.class);
+        boolean readOnlyResume = readOnlyResume(checkpoint, workflowSpec);
+        boolean sandboxActive = sandboxProperties.isEnabled() && !readOnlyResume;
         Path taskRootDir =
-                (properties.isToolOffloadEnabled() || sandboxProperties.isEnabled())
+                (properties.isToolOffloadEnabled() || sandboxActive || readOnlyResume)
                         ? skillMaterializer.resolveTaskRootDir(
                                 checkpoint.conversationId(), checkpoint.sessionId(), checkpoint.operNo())
                         : null;
-        String wsRoot = sandboxProperties.isEnabled() ? workspaceRoot() : null;
+        String wsRoot = sandboxActive ? workspaceRoot() : null;
         if (wsRoot != null && sandboxProperties.isStrictAssetCheck()) {
             try {
                 SkillAssetIntegrityValidator.validateOrThrow(
@@ -281,20 +318,18 @@ public class AgentScopeRuntime {
             }
         }
         String taskRelativeSubPath =
-                sandboxProperties.isEnabled()
+                sandboxActive
                         ? skillMaterializer.resolveTaskRelativeSubPath(
                                 checkpoint.conversationId(), checkpoint.sessionId(), checkpoint.operNo())
                         : null;
         // 沙箱即使未开工具结果卸载，也需要同一任务目录来发布和回查阶段文件。
         Path artifactWorkDir = taskRootDir != null ? taskRootDir.resolve("work").normalize() : null;
-        Path taskWorkDir = properties.isToolOffloadEnabled() ? artifactWorkDir : null;
+        Path taskWorkDir = (properties.isToolOffloadEnabled() || readOnlyResume) ? artifactWorkDir : null;
         var scriptsBySkill = wsRoot != null && sandboxProperties.isEnforceOfficialValidationScript()
                 ? SkillAssetIntegrityValidator.collectOfficialValidationScripts(definition.skills())
                 : Map.<String, List<String>>of();
 
-        // === 3. 反序列化工作流定义与状态 ===
-        WorkflowManifestValidator.WorkflowSpec workflowSpec =
-                deserializeNullableJson(checkpoint.workflowSpec(), WorkflowManifestValidator.WorkflowSpec.class);
+        // === 3. 反序列化工作流状态 ===
         WorkflowGuard guard = null;
         if (workflowSpec != null) {
             // 受控模式：spec 非空则 state 必非空（创建期成对落库）；防御性判空兜底
@@ -324,6 +359,7 @@ public class AgentScopeRuntime {
                         .userId("platform")
                         .sessionId(checkpoint.sessionId())
                         .agentState(agentState)
+                        .put(AsyncServiceJobRegistry.class, registry)
                         .put(
                                 RuntimeExecutionContext.class,
                                 new RuntimeExecutionContext(
@@ -367,7 +403,7 @@ public class AgentScopeRuntime {
                                 checkpoint.operNo(),
                                 taskRootDir,
                                 taskRelativeSubPath,
-                                taskWorkDir, scriptsBySkill)) {
+                                taskWorkDir, scriptsBySkill, readOnlyResume)) {
 
             // === 9. agent 就绪回调 ===
             // agent 构建完成即注册到协调器，使 stop() 可通过 agent.interrupt() 触发 SDK 中断；
@@ -386,6 +422,7 @@ public class AgentScopeRuntime {
             // 自由模式（guard==null）不进入 continuation 循环：无阶段流转、无工具门控
             while (guard != null
                     && outcome.pending() == null
+                    && outcome.asyncJob() == null
                     && !outcome.interrupted()
                     && !guard.canFinish(currentState)
                     && continuation < MAX_GUARD_CONTINUATIONS) {
@@ -427,6 +464,12 @@ public class AgentScopeRuntime {
                         null,
                         null,
                         List.copyOf(events));
+            }
+
+            if (outcome.asyncJob() != null) {
+                return new RuntimeResult(RecordStatus.WAITING_ASYNC_JOB, null,
+                        stateCodec.encode(finalState, checkpoint.agentState()), objectMapper.valueToTree(guard.state()),
+                        guard.state().getCurrentStage(), null, null, List.copyOf(events), outcome.asyncJob());
             }
 
             // 12b. 等待人工交互：agent 调用了 request_human_input 工具，需外部确认后继续
@@ -652,6 +695,36 @@ public class AgentScopeRuntime {
         return store;
     }
 
+    /** 只有处理器和本轮后续可达阶段都无需容器时，才允许只读恢复。 */
+    boolean readOnlyResume(RuntimeCheckpoint checkpoint, WorkflowManifestValidator.WorkflowSpec spec) {
+        var result = checkpoint == null ? null : checkpoint.externalResult();
+        if (result == null || !result.fromAsyncJob() || spec == null || spec.stages() == null
+                || result.checkpointCurrentStage() == null
+                || registry.require(result.toolName()).requiresSandboxOnResume(result.checkpointCurrentStage())) {
+            return false;
+        }
+        var containerTools = Set.of("execute", "write_file", "edit_file");
+        var pending = new java.util.ArrayDeque<String>();
+        var visited = new LinkedHashSet<String>();
+        pending.add(result.checkpointCurrentStage());
+        while (!pending.isEmpty()) {
+            String code = pending.remove();
+            if (!visited.add(code)) {
+                continue;
+            }
+            var stage = spec.stages().get(code);
+            // 旧检查点缺少阶段定义时保留原沙箱策略，避免错误降级为只读。
+            if (stage == null || stage.exitRequires() == null || stage.exitRequires().tools() == null
+                    || stage.next() == null || stage.next().stream().anyMatch(Objects::isNull)
+                    || stage.exitRequires().tools().stream()
+                            .anyMatch(tool -> tool == null || containerTools.contains(tool))) {
+                return false;
+            }
+            pending.addAll(stage.next());
+        }
+        return true;
+    }
+
     /** 装配标准会话使用的子智能体 HarnessAgent，并按工具白名单裁剪未审批内置工具。 */
     private HarnessAgent buildAgent(
             AgentDefinition definition,
@@ -664,7 +737,9 @@ public class AgentScopeRuntime {
             String operNo,
             Path taskRootDir,
             String taskRelativeSubPath,
-            Path taskWorkDir, Map<String, List<String>> scriptsBySkill) {
+            Path taskWorkDir, Map<String, List<String>> scriptsBySkill, boolean readOnlyResume) {
+        boolean sandboxActive = sandboxProperties.isEnabled() && !readOnlyResume;
+        registry.mount(toolkit, spec);
         // 自由模式移除 workflow 专属工具：guard 为 null 时这些工具必然 NPE，
         // 裁剪后模型无法误调，避免无效重试。buildRuntimeToolkit() 每次新建实例，remove 不影响其它会话。
         if (spec == null) {
@@ -674,7 +749,7 @@ public class AgentScopeRuntime {
         }
         boolean stageContext = spec != null && properties.isStageContextEnabled();
         boolean stageBudget = spec != null && properties.isStageBudgetEnabled();
-        if (stageBudget && sandboxProperties.isEnabled()) {
+        if (stageBudget && sandboxActive) {
             toolkit.registerAgentTool(new ReadStageInputTool());
         }
         if (stageContext) {
@@ -696,10 +771,10 @@ public class AgentScopeRuntime {
                                         sessionId,
                                         runId,
                                         offloadActive,
-                                        sandboxProperties.isEnabled()))
+                                        sandboxActive))
                         .model(buildChatModel(definition))
                         .toolkit(toolkit)
-                        .permissionContext(buildWorkflowPermissionContext())
+                        .permissionContext(buildWorkflowPermissionContext(sandboxActive, readOnlyResume))
                         .maxIters(definition.maxIterations())
                         .enablePendingToolRecovery(false)
                         .disableDynamicSkills()
@@ -718,7 +793,7 @@ public class AgentScopeRuntime {
         if (spec != null) {
             builder.stateStore(workflowStore(restored));
             SandboxScriptGuardMiddleware scripts =
-                    sandboxProperties.isEnabled() && sandboxProperties.isEnforceOfficialValidationScript()
+                    sandboxActive && sandboxProperties.isEnforceOfficialValidationScript()
                             ? new SandboxScriptGuardMiddleware(workspaceRoot(), scriptsBySkill)
                             : null;
             builder.middleware(new WorkflowGateMiddleware(scripts));
@@ -736,14 +811,14 @@ public class AgentScopeRuntime {
                             objectMapper,
                             properties.getToolOffloadMaxChars(),
                             properties.getToolOffloadMaxArrayItems(),
-                            properties.getToolOffloadPreviewItems()));
+                            properties.getToolOffloadPreviewItems(), registry.names()));
         }
         if (stageBudget) {
             String model = definition.modelName();
             String effective = model == null || model.isBlank() ? properties.getLlmModel() : model.strip();
             builder.middleware(new StageBudgetMiddleware(properties.getStageModelBudgets().get(effective)));
         }
-        if (sandboxProperties.isEnabled()) {
+        if (sandboxActive) {
             builder.filesystem(
                     buildSandboxFilesystemSpec(
                             taskRootDir,
@@ -754,7 +829,7 @@ public class AgentScopeRuntime {
                             definition.name(),
                             SkillAssetIntegrityValidator.collectContainerProbeFiles(definition.skills()),
                             sandboxProperties.isStrictAssetCheck()));
-        } else if (offloadActive) {
+        } else if (offloadActive || readOnlyResume) {
             // 复用 AgentScope 原生 LocalFilesystemSpec(SANDBOXED)，将 project 与 workspace 严格锁死在当前任务 work/，
             // 禁用 shell，并仅在白名单放行只读检索工具（read_file/grep_files/glob_files/list_files）。
             builder.workspace(taskWorkDir)
@@ -775,7 +850,7 @@ public class AgentScopeRuntime {
             LOGGER.info("HarnessAgent 构建完成，可用工具：{}", agent.getToolkit().getToolNames());
         }
         
-        removeUnapprovedHarnessTools(agent, allowedTools);
+        removeUnapprovedHarnessTools(agent, allowedTools, sandboxActive);
         
         // 调试日志：打印过滤后的工具列表
         if (LOGGER.isInfoEnabled()) {
@@ -801,7 +876,7 @@ public class AgentScopeRuntime {
      * 构建工作流权限上下文，按配置项 {@code platform.runtime-auto-allow-tools} 放行受控写工具，
      * 避免在运行时代码中硬编码具体业务工具名。
      */
-    private PermissionContextState buildWorkflowPermissionContext() {
+    private PermissionContextState buildWorkflowPermissionContext(boolean sandboxActive, boolean readOnlyResume) {
         PermissionContextState.Builder builder = PermissionContextState.builder();
         List<String> autoAllowTools = properties.getRuntimeAutoAllowTools();
         if (autoAllowTools != null) {
@@ -819,7 +894,7 @@ public class AgentScopeRuntime {
             }
         }
         // 子智能体开启容器沙箱时，放行容器内全部受隔离的文件与命令工具（主智能体绝不进入此路径）。
-        if (sandboxProperties.isEnabled()) {
+        if (sandboxActive) {
             for (String sandboxTool : SANDBOX_BUILTIN_TOOLS) {
                 builder.addAllowRule(
                         sandboxTool,
@@ -829,7 +904,7 @@ public class AgentScopeRuntime {
                                 PermissionBehavior.ALLOW,
                                 "subagent-sandbox"));
             }
-        } else if (properties.isToolOffloadEnabled()) {
+        } else if (properties.isToolOffloadEnabled() || readOnlyResume) {
             for (String roTool : TaskWorkspaceToolSupport.NATIVE_READONLY_FS_TOOLS) {
                 builder.addAllowRule(
                         roTool,
@@ -889,7 +964,7 @@ public class AgentScopeRuntime {
             builder.disableFilesystemTools().disableShellTool();
         }
         HarnessAgent agent = builder.build();
-        removeUnapprovedHarnessTools(agent, allowedTools);
+        removeUnapprovedHarnessTools(agent, allowedTools, sandboxProperties.isEnabled());
         return agent;
     }
 
@@ -993,7 +1068,7 @@ public class AgentScopeRuntime {
         spec.getOptions()
                 .setOnSandboxReady(
                         sandbox -> {
-                            activeSandbox = sandbox;
+                            trackSandbox(sessionId, sandbox);
                             LOGGER.info(
                                     "[SANDBOX] Active sandbox registered for renewal: {}",
                                     sandbox.getSandboxState().getSandboxId());
@@ -1108,8 +1183,9 @@ public class AgentScopeRuntime {
     }
 
     /** 移除未经审批的 Harness 内置工具（开启沙箱时保留受控文件与命令工具）。 */
-    private void removeUnapprovedHarnessTools(HarnessAgent agent, Set<String> allowedTools) {
-        if (sandboxProperties.isEnabled()) {
+    private void removeUnapprovedHarnessTools(HarnessAgent agent, Set<String> allowedTools,
+            boolean sandboxActive) {
+        if (sandboxActive) {
             allowedTools = new LinkedHashSet<>(allowedTools);
             allowedTools.addAll(SANDBOX_BUILTIN_TOOLS);
         }
@@ -1198,6 +1274,7 @@ public class AgentScopeRuntime {
                         .block();
         String output = null;
         PendingInteraction pending = null;
+        PendingAsyncJob asyncJob = null;
         boolean interrupted = false;
         boolean sawToolCallStart = false;
         int modelCalls = 0;
@@ -1219,6 +1296,21 @@ public class AgentScopeRuntime {
             } else if (event instanceof RequireExternalExecutionEvent requireEvent
                     && !requireEvent.getToolCalls().isEmpty()) {
                 ToolUseBlock call = requireEvent.getToolCalls().get(0);
+                // 保留历史人工表单取首项的行为。异步调用不得和其它外部回执共用检查点。
+                boolean humanOnly = requireEvent.getToolCalls().stream()
+                        .allMatch(tool -> "RequestHumanInput".equals(tool.getName()));
+                if (asyncJob != null || (!humanOnly && (pending != null || requireEvent.getToolCalls().size() != 1))) {
+                    throw new IllegalStateException("Only one async call per checkpoint is supported");
+                }
+                if (!"RequestHumanInput".equals(call.getName())) {
+                    registry.require(call.getName());
+                    if (!agent.getToolkit().getToolNames().contains(call.getName())) {
+                        throw new IllegalStateException("External tool is not mounted");
+                    }
+                    asyncJob = new PendingAsyncJob(requireEvent.getReplyId(), call.getId(),
+                            call.getName(), objectMapper.valueToTree(call.getInput()));
+                    continue;
+                }
                 pending =
                         new PendingInteraction(
                                 requireEvent.getReplyId(),
@@ -1231,7 +1323,7 @@ public class AgentScopeRuntime {
         // 轮次以工具调用结束、却没有最终文本回复、也不是等待人工输入：说明模型生成了 tool-call
         // 但本轮迭代预算已耗尽，框架未派发该工具（典型场景：终端落库工具被静默丢弃）。
         // 此处显式记录 ERROR 并落到审计事件，避免再次无声丢失落库调用。
-        if (sawToolCallStart && output == null && pending == null) {
+        if (sawToolCallStart && output == null && pending == null && asyncJob == null) {
             Map<String, Object> truncation = new LinkedHashMap<>();
             truncation.put(
                     "reason",
@@ -1257,7 +1349,7 @@ public class AgentScopeRuntime {
                     maxItersExceeded != null ? maxItersExceeded.getMaxIters() : "",
                     maxItersExceeded != null ? maxItersExceeded.getCurrentIter() : "");
         }
-        return new TurnOutcome(output, pending, interrupted);
+        return new TurnOutcome(output, pending, asyncJob, interrupted);
     }
 
     /**
@@ -1605,5 +1697,6 @@ public class AgentScopeRuntime {
     }
 
     /** TurnOutcome 类型：单轮流式执行结果，含输出文本、待人工交互项及是否被用户中断标记。 */
-    private record TurnOutcome(String output, PendingInteraction pending, boolean interrupted) {}
+    private record TurnOutcome(String output, PendingInteraction pending, PendingAsyncJob asyncJob,
+            boolean interrupted) {}
 }

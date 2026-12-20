@@ -1,6 +1,7 @@
 package com.hzbank.risk.newsagent.runtime;
 
 import com.hzbank.risk.newsagent.service.skillbuilder.SkillResourceSupport;
+import com.hzbank.risk.newsagent.common.platform.constant.RecordStatus;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
@@ -97,7 +98,26 @@ public final class RuntimeModels {
             JsonNode response,
             JsonNode checkpointState,
             JsonNode checkpointWorkflowState,
-            String checkpointCurrentStage) {}
+            String checkpointCurrentStage,
+            String sourceType,
+            String asyncJobId) {
+
+        /** 兼容旧版人工检查点构造。 */
+        public ExternalResult(String interactionId, String replyId, String toolCallId, String toolName,
+                JsonNode response, JsonNode checkpointState, JsonNode checkpointWorkflowState,
+                String checkpointCurrentStage) {
+            this(interactionId, replyId, toolCallId, toolName, response, checkpointState,
+                    checkpointWorkflowState, checkpointCurrentStage, "human_interaction", null);
+        }
+
+        /** 老版本 JSON 没有来源，按人工检查点处理。 */
+        public boolean fromAsyncJob() {
+            return "async_service_job".equals(sourceType);
+        }
+    }
+
+    /** 异步外部工具的原始请求，不使用人工交互表单。 */
+    public record PendingAsyncJob(String replyId, String toolCallId, String toolName, JsonNode request) {}
 
     /** PendingInteraction 类型，封装当前模块的数据与行为。 */
     public record PendingInteraction(
@@ -115,5 +135,23 @@ public final class RuntimeModels {
             String currentStage,
             PendingInteraction pendingInteraction,
             String errorMessage,
-            List<PlatformEvent> events) {}
+            List<PlatformEvent> events,
+            PendingAsyncJob pendingAsyncJob) {
+
+        /** 保留原有非异步作业调用入口。 */
+        public RuntimeResult(String status, String outputText, JsonNode stateJson, JsonNode workflowStateJson,
+                String currentStage, PendingInteraction pendingInteraction, String errorMessage,
+                List<PlatformEvent> events) {
+            this(status, outputText, stateJson, workflowStateJson, currentStage, pendingInteraction,
+                    errorMessage, events, null);
+        }
+
+        /** 一次挂起只允许一个外部结果来源。 */
+        public RuntimeResult {
+            if ((pendingAsyncJob != null && pendingInteraction != null)
+                    || (pendingAsyncJob != null) != RecordStatus.WAITING_ASYNC_JOB.equals(status)) {
+                throw new IllegalArgumentException("Invalid async checkpoint");
+            }
+        }
+    }
 }

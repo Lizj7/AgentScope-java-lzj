@@ -25,12 +25,14 @@ public final class ListConversationTasksTool extends ToolBase {
     private static final DateTimeFormatter TS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private final SupervisorExecutionContext ctx;
 
+    /** 绑定任务列表查询所用的对话上下文。 */
     public ListConversationTasksTool(SupervisorExecutionContext ctx) {
         super(
                 ToolBase.builder()
                         .name("list_conversation_tasks")
                         .description(
-                                "List all sub-agent tasks in the current conversation with live status (running/queued/waiting_human/succeeded/failed/stopped/cancelled), current stage, queue position, and archived artifacts.")
+                                "List tasks in this conversation with live status, current stage,"
+                                        + " waiting_async_job progress, queue position and archived artifacts.")
                         .inputSchema(Map.of("type", "object", "properties", Map.of(), "required", List.of()))
                         .readOnly(true)
                         .concurrencySafe(true));
@@ -59,6 +61,9 @@ public final class ListConversationTasksTool extends ToolBase {
             artByTask.computeIfAbsent(art.getTaskSessionId(), k -> new ArrayList<>()).add(item);
         }
 
+        var active = ctx.sessionQueryRepository().activeJobs(sessions.stream()
+                .filter(s -> RecordStatus.WAITING_ASYNC_JOB.equals(s.getStatus()))
+                .map(JngAgentSessionEntity::getId).toList());
         List<Map<String, Object>> tasks = new ArrayList<>();
         for (JngAgentSessionEntity s : sessions) {
             Map<String, Object> item = new LinkedHashMap<>();
@@ -67,6 +72,9 @@ public final class ListConversationTasksTool extends ToolBase {
             item.put("agent_name", agentNames.getOrDefault(s.getAgentId(), s.getAgentId()));
             item.put("title", s.getTitle());
             item.put("status", s.getStatus());
+            if (active.containsKey(s.getId())) {
+                item.put("active_async_job", active.get(s.getId()));
+            }
             item.put("current_stage", s.getCurrentStage());
             if (RecordStatus.QUEUED.equals(s.getStatus())) {
                 item.put("queue_position", ctx.taskRepository().computeQueuePosition(s.getId()));

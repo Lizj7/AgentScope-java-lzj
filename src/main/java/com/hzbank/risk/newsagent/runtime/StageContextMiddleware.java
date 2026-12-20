@@ -57,7 +57,8 @@ final class StageContextMiddleware implements HarnessRuntimeMiddleware {
         }
         ReasoningInput projected = input;
         try {
-            projected = project(input, execution, workflow, transition, history.subList(0, start));
+            projected = project(input, execution, workflow, transition, history.subList(0, start),
+                    StageToolHistory.controlledTools(context));
         } catch (JsonProcessingException exception) {
             log.warn("Unable to encode stage context for session {}, retaining original messages",
                     execution.sessionId());
@@ -67,7 +68,8 @@ final class StageContextMiddleware implements HarnessRuntimeMiddleware {
 
     /** 通过消息 ID 对齐可能额外带系统提示的推理输入。边界或历史回执不完整时保留原请求。 */
     private ReasoningInput project(ReasoningInput input, RuntimeExecutionContext execution, WorkflowState workflow,
-            Msg transition, List<Msg> previous) throws JsonProcessingException {
+            Msg transition, List<Msg> previous, java.util.Set<String> controlled)
+            throws JsonProcessingException {
         ObjectMapper mapper = execution.objectMapper();
         List<Msg> messages = input.messages();
         int start = 0;
@@ -91,18 +93,20 @@ final class StageContextMiddleware implements HarnessRuntimeMiddleware {
         for (StagePublication publication : published.values()) {
             summaries.add(publication.handoff(mapper, dataBudget / published.size(), execution.sandboxWorkspaceRoot()));
         }
-        return attachHandoff(messages, start, mapper, workflow, summaries, input);
+        return attachHandoff(messages, start, mapper, workflow, summaries, input, controlled);
     }
 
     /** 将摘要附加在本次推进的工具回执中，避免把模型生成的历史内容提升为系统指令。 */
     private ReasoningInput attachHandoff(List<Msg> messages, int start, ObjectMapper mapper, WorkflowState workflow,
-            List<Map<String, Object>> summaries, ReasoningInput input) throws JsonProcessingException {
+            List<Map<String, Object>> summaries, ReasoningInput input, java.util.Set<String> controlled)
+            throws JsonProcessingException {
         List<Msg> result = new ArrayList<>();
         boolean keepReview = false;
         for (Msg msg : messages.subList(0, start)) {
             if (msg.getRole() == MsgRole.ASSISTANT) {
                 keepReview = msg.getContentBlocks(ToolUseBlock.class).stream()
-                        .anyMatch(tool -> "RequestHumanInput".equals(tool.getName()));
+                        .anyMatch(tool -> "RequestHumanInput".equals(tool.getName())
+                                || controlled.contains(tool.getName()));
             }
             // 旧阶段的自动续跑提示携带当时的缺项，不能继续作为用户指令。
             boolean user = msg.getRole() == MsgRole.USER && !"workflow_guard".equals(msg.getName());

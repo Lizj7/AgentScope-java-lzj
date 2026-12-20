@@ -81,8 +81,11 @@ import java.util.function.BiConsumer;
  * <ul>
  *   <li>简单咨询/概念解释/快速联网检索：直接流式作答，不拉起任何重型子智能体；</li>
  *   <li>专业长流程分析任务：自主调用 {@code dispatch_subagent}（支持单轮并发派发多笔）投递到后台三级并发调度器；</li>
- *   <li>Claw 模式监测与控制：随时通过看板快照与 {@code list_conversation_tasks}/{@code inspect_task_progress}/{@code cancel_task} 汇报或取消子任务；</li>
- *   <li>受控原生文件能力：通过 {@code workspace_list_files}/{@code workspace_read_file} 只读分析子任务 PDF/TXT 产物，通过 {@code workspace_write_file}/{@code workspace_edit_file} 在 {@code supervisor/} 目录撰写和修订汇总文档。</li>
+ *   <li>Claw 模式监测与控制：随时通过看板快照与
+ *       {@code list_conversation_tasks}/{@code inspect_task_progress}/{@code cancel_task} 汇报或取消子任务；</li>
+ *   <li>受控原生文件能力：通过 {@code workspace_list_files}/{@code workspace_read_file} 
+ *       只读分析子任务 PDF/TXT 产物，通过 {@code workspace_write_file}/{@code workspace_edit_file} 
+ *       在 {@code supervisor/} 目录撰写和修订汇总文档。</li>
  * </ul>
  */
 @Slf4j
@@ -412,6 +415,10 @@ public class SupervisorChatService {
 
         int running = 0;
         int queued = 0;
+        var active = sessionQueryRepository.activeJobs(sessions.stream()
+                .filter(s -> RecordStatus.WAITING_ASYNC_JOB.equals(s.getStatus()))
+                .map(JngAgentSessionEntity::getId).toList());
+        int waitingAsync = 0;
         int waitingHuman = 0;
         int succeeded = 0;
         int failed = 0;
@@ -422,9 +429,12 @@ public class SupervisorChatService {
                 case RecordStatus.RUNNING -> running++;
                 case RecordStatus.QUEUED -> queued++;
                 case RecordStatus.WAITING_HUMAN -> waitingHuman++;
+                case RecordStatus.WAITING_ASYNC_JOB -> waitingAsync++;
                 case RecordStatus.SUCCEEDED -> succeeded++;
                 case RecordStatus.FAILED -> failed++;
-                default -> {}
+                default -> {
+                    // 取消和停止不占用活跃任务计数。
+                }
             }
             int queuePos =
                     RecordStatus.QUEUED.equals(status)
@@ -446,10 +456,11 @@ public class SupervisorChatService {
                             formatTs(s.getFinishedAt()),
                             formatTs(s.getCreatedAt()),
                             null,
+                            active.get(s.getId()),
                             artByTask.getOrDefault(s.getId(), List.of())));
         }
         return new ConversationTaskBoardView(
-                conversationId, running, queued, waitingHuman, succeeded, failed, items);
+                conversationId, running, queued, waitingHuman, waitingAsync, succeeded, failed, items);
     }
 
     /** 查询指定对话下的全部归档产物（含子任务 PDF/TXT 与主智能体撰写的 MD 文档）。 */
@@ -604,6 +615,7 @@ public class SupervisorChatService {
         return agent;
     }
 
+    /** 优先返回最终结果，缺失时使用流式文本或已派发任务摘要。 */
     private String resolveFinalOutput(
             String resultText, String streamed, SupervisorExecutionContext execCtx) {
         if (resultText != null && !resultText.isBlank()) {
@@ -627,6 +639,7 @@ public class SupervisorChatService {
         return "已完成处理。";
     }
 
+    /** 生成新对话标题，生成失败时截取原始内容。 */
     private String resolveConversationTitle(
             String conversationId, ChatConversation conversation, String content) {
         String rawTitle = content.strip().replaceAll("[\\r\\n]+", " ");
@@ -648,6 +661,7 @@ public class SupervisorChatService {
                 : rawTitle.substring(0, Math.min(ChatLimits.MAX_TITLE_LENGTH, rawTitle.length()));
     }
 
+    /** 从模型目录选择并校验本轮模型。 */
     private String selectModel(String requested) {
         String selected =
                 requested == null || requested.isBlank()
@@ -659,6 +673,7 @@ public class SupervisorChatService {
         return selected;
     }
 
+    /** 将归档产物转换为看板摘要。 */
     private TaskArtifactView toArtifactView(JngTaskArtifactEntity art) {
         return new TaskArtifactView(
                 art.getId(),
@@ -673,6 +688,7 @@ public class SupervisorChatService {
                 formatTs(art.getCreatedAt()));
     }
 
+    /** 将当前工具名转换为面向用户的进度提示。 */
     private String describeToolAction(String toolName) {
         if (toolName == null) {
             return "正在处理...";
@@ -693,10 +709,12 @@ public class SupervisorChatService {
         };
     }
 
+    /** 按看板格式输出非空时间。 */
     private String formatTs(LocalDateTime time) {
         return time == null ? null : TS.format(time);
     }
 
+    /** 取异常消息，消息为空时使用异常类名。 */
     private String safeMessage(Exception e) {
         return e.getMessage() == null || e.getMessage().isBlank()
                 ? e.getClass().getSimpleName()

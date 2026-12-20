@@ -107,6 +107,7 @@ public class ChatService {
     private static final int WEB_SEARCH_REFERENCE_CONTENT_LIMIT = 1200;
     */
 
+    /** 装配对话持久化、任务调度和模型调用依赖。 */
     public ChatService(
             ChatRepository repository,
             SessionQueryRepository sessions,
@@ -205,7 +206,7 @@ public class ChatService {
      * 【事件驱动 | Spring @EventListener(SubagentSlotReleasedEvent.class)】
      * 监听子智能体运行结束或进入待人工确认事件：当子任务自动完成（succeeded）、失败（failed）或待确认（waiting_human）时，
      * 点亮所属会话的未读结果提醒（read_status=1）并刷新 updated_at，使其自动按修改时间降序浮到侧栏顶部；
-     * 用户主动停止/取消（stopped/cancelled）不触发未读红点。
+     * 等待外部作业、主动停止及取消不触发未读红点。
      */
     @EventListener(SubagentSlotReleasedEvent.class)
     public void onSubagentTaskSettled(SubagentSlotReleasedEvent event) {
@@ -255,7 +256,9 @@ public class ChatService {
                             .filter(m -> MessageRoles.USER.equals(m.role()))
                             .map(Message::requestId)
                             .toList();
-                    Map<String, String> filePathMap = jngAigcImageParseLogRepository.findFilePathsByConversationAndRequestIds(id, userRequestIds);
+                    Map<String, String> filePathMap =
+                            jngAigcImageParseLogRepository
+                                    .findFilePathsByConversationAndRequestIds(id, userRequestIds);
 
                     // 批量查主子智能体架构下每条 assistant 消息派发的多任务关联（jng_chat_message_task）
                     List<String> messageIds = rawMessages.stream().map(Message::id).toList();
@@ -314,7 +317,9 @@ public class ChatService {
                                         primaryTask,
                                         List.copyOf(linkedTasks),
                                         // user 消息从 aigc_image_parse_log 取 file_path，assistant 为 null
-                                        MessageRoles.USER.equals(message.role()) ? filePathMap.get(message.requestId()) : null));
+                                        MessageRoles.USER.equals(message.role())
+                                                ? filePathMap.get(message.requestId())
+                                                : null));
                     }
                     ActiveTaskCounts activeCounts =
                             supervisorTaskRepository
@@ -525,6 +530,7 @@ public class ChatService {
             Optional<AgentSessionView> sessionOpt = sessions.findById(taskSessionId);
             if (sessionOpt.isPresent()
                     && (RecordStatus.RUNNING.equals(sessionOpt.get().status())
+                            || RecordStatus.WAITING_ASYNC_JOB.equals(sessionOpt.get().status())
                             || RecordStatus.WAITING_HUMAN.equals(sessionOpt.get().status()))) {
                 LOGGER.info(
                         "[STOP] conversationId={} 路由到智能体停止, taskSessionId={}, sessionStatus={}",
@@ -776,6 +782,7 @@ public class ChatService {
         return switch (task.status()) {
             case RecordStatus.FAILED -> "智能体分析失败，可在任务卡片中重试。";
             case RecordStatus.STOPPED -> "智能体分析已被手动停止。";
+            case RecordStatus.WAITING_ASYNC_JOB -> "智能体正在等待外部服务完成。";
             case RecordStatus.WAITING_HUMAN -> "智能体分析正在等待人工审核。";
             default -> "智能体分析正在进行，完成后结果会加入当前对话。";
         };
@@ -822,7 +829,7 @@ public class ChatService {
                 hasUnread,
                 counts.running(),
                 counts.queued(),
-                counts.waitingHuman());
+                counts.waitingHuman(), counts.waitingAsyncJob());
     }
 
     /* [LEGACY-GENERAL-CHAT] 以下普通问答联网检索增强（百度千帆）代码仅服务于普通 LLM 分支，暂注释保留待主子 Agent 上线后删除
@@ -918,6 +925,7 @@ public class ChatService {
         private final Reservation reservation;
         private final Long aigcLogId;
 
+        /** 保存本轮请求、预占结果和可选的图片识别日志标识。 */
         private PreparedTurn(String id, ChatMessageRequest request, Reservation reservation, Long aigcLogId) {
             this.id = id;
             this.request = request;

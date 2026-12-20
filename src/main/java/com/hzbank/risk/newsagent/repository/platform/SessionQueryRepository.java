@@ -2,6 +2,10 @@ package com.hzbank.risk.newsagent.repository.platform;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.hzbank.risk.newsagent.constant.DateTimeConstant;
+import com.hzbank.risk.newsagent.common.platform.constant.RecordStatus;
+import com.hzbank.risk.newsagent.dto.platform.SessionViews.AsyncServiceJobView;
+import com.hzbank.risk.newsagent.entity.platform.JngAsyncServiceJobEntity;
+import com.hzbank.risk.newsagent.mapper.platform.JngAsyncServiceJobMapper;
 import com.hzbank.risk.newsagent.dto.platform.SessionViews.AgentMessageView;
 import com.hzbank.risk.newsagent.dto.platform.SessionViews.AgentSessionView;
 import com.hzbank.risk.newsagent.dto.platform.SessionViews.AgentStageResultView;
@@ -52,8 +56,27 @@ public class SessionQueryRepository {
     private final JngAgentStageResultMapper jngAgentStageResultMapper;
 
     private final JsonColumnMapper jsonColumnMapper;
-
     private final HumanInteractionContractService humanInteractionContracts;
+    private final JngAsyncServiceJobMapper asyncJobs;
+
+    /** 仅对调用方已校验归属的挂起会话批量读取进度。 */
+    public Map<String, AsyncServiceJobView> activeJobs(List<String> sessionIds) {
+        if (sessionIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, AsyncServiceJobView> views = new LinkedHashMap<>();
+        var rows = asyncJobs.selectList(new LambdaQueryWrapper<JngAsyncServiceJobEntity>()
+                .select(JngAsyncServiceJobEntity::getId, JngAsyncServiceJobEntity::getSessionId,
+                        JngAsyncServiceJobEntity::getToolName, JngAsyncServiceJobEntity::getStatus,
+                        JngAsyncServiceJobEntity::getProgressJson)
+                .in(JngAsyncServiceJobEntity::getSessionId, sessionIds)
+                .in(JngAsyncServiceJobEntity::getStatus, RecordStatus.QUEUED, RecordStatus.RUNNING));
+        for (var row : rows) {
+            views.put(row.getSessionId(), new AsyncServiceJobView(row.getId(), row.getToolName(), row.getStatus(),
+                    row.getProgressJson() == null ? null : jsonColumnMapper.objectNode(row.getProgressJson())));
+        }
+        return views;
+    }
 
     /** 查询当前操作员最近 100 条会话聚合视图（operNo 为空时退化为全量）。 */
     public List<AgentSessionView> findRecent(String operNo) {
@@ -84,6 +107,7 @@ public class SessionQueryRepository {
         return loadAggregates(rows, true).stream().findFirst();
     }
 
+    /** 按会话批量组装消息、阶段结果、挂起状态及可选事件。 */
     private List<AgentSessionView> loadAggregates(List<SessionRow> rows, boolean includeEvents) {
         if (rows.isEmpty()) {
             return List.of();
@@ -92,6 +116,8 @@ public class SessionQueryRepository {
         Map<String, List<AgentMessageView>> messages = loadMessages(sessionIds);
         Map<String, HumanInteractionView> interactions = loadPendingInteractions(sessionIds);
         Map<String, String> errors = loadLatestRunErrors(sessionIds);
+        var active = activeJobs(rows.stream().filter(row -> RecordStatus.WAITING_ASYNC_JOB.equals(row.status()))
+                .map(SessionRow::id).toList());
         Map<String, List<AgentStageResultView>> stageResults = loadStageResults(sessionIds);
         return rows.stream()
                 .map(
@@ -117,10 +143,11 @@ public class SessionQueryRepository {
                                         messages.getOrDefault(row.id(), List.of()),
                                         stageResults.getOrDefault(row.id(), List.of()),
                                         includeEvents ? loadEvents(row.id()) : List.of(),
-                                        row.modelName()))
+                                        row.modelName(), active.get(row.id())))
                 .toList();
     }
 
+    /** 读取会话最近一次运行的有序事件。 */
     private List<RunEventView> loadEvents(String sessionId) {
         return jngAgentRunEventMapper.loadLatestRunEventsBySessionId(sessionId).stream()
                 .map(
@@ -136,6 +163,7 @@ public class SessionQueryRepository {
                 .toList();
     }
 
+    /** 批量读取消息并按会话分组。 */
     private Map<String, List<AgentMessageView>> loadMessages(List<String> sessionIds) {
         Map<String, List<AgentMessageView>> result = new LinkedHashMap<>();
         jngAgentMessageMapper
@@ -161,6 +189,7 @@ public class SessionQueryRepository {
         return result;
     }
 
+    /** 按会话提取待处理的人工交互。 */
     private Map<String, HumanInteractionView> loadPendingInteractions(List<String> sessionIds) {
         Map<String, HumanInteractionView> result = new LinkedHashMap<>();
         jngHumanInteractionMapper
@@ -194,6 +223,7 @@ public class SessionQueryRepository {
         return result;
     }
 
+    /** 按会话取得最近运行的错误信息。 */
     private Map<String, String> loadLatestRunErrors(List<String> sessionIds) {
         Map<String, String> result = new LinkedHashMap<>();
         Map<String, Boolean> seen = new LinkedHashMap<>();
@@ -217,6 +247,7 @@ public class SessionQueryRepository {
         return result;
     }
 
+    /** 批量读取阶段产物并按会话分组。 */
     private Map<String, List<AgentStageResultView>> loadStageResults(List<String> sessionIds) {
         Map<String, List<AgentStageResultView>> result = new LinkedHashMap<>();
         jngAgentStageResultMapper
@@ -246,10 +277,12 @@ public class SessionQueryRepository {
         return result;
     }
 
+    /** 将非空时间转换为会话视图的日期格式。 */
     private static String formatDateTime(LocalDateTime t) {
         return t == null ? null : t.format(DATE_TIME_FORMATTER);
     }
 
+    /** 将查询投影转换为聚合所需的会话摘要。 */
     private static SessionRow mapSessionRow(AgentSessionSummaryProjection data) {
         return new SessionRow(
                 data.getId(),
@@ -266,6 +299,7 @@ public class SessionQueryRepository {
                 data.getModelName());
     }
 
+    /** 会话视图聚合前的基础信息。 */
     private record SessionRow(
             String id,
             String agentId,

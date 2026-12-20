@@ -20,6 +20,7 @@ import com.hzbank.risk.newsagent.mapper.platform.JngAgentStageResultMapper;
 import com.hzbank.risk.newsagent.mapper.platform.JngHumanInteractionMapper;
 import com.hzbank.risk.newsagent.mapper.platform.support.JsonColumnMapper;
 import com.hzbank.risk.newsagent.repository.platform.SessionCommandRepository;
+import com.hzbank.risk.newsagent.runtime.RuntimeModels.ExternalResult;
 import com.hzbank.risk.newsagent.runtime.RuntimeModels.PendingInteraction;
 import com.hzbank.risk.newsagent.runtime.RuntimeModels.PlatformEvent;
 import com.hzbank.risk.newsagent.runtime.RuntimeModels.RuntimeCheckpoint;
@@ -58,6 +59,18 @@ public class RuntimeJournalService {
     private final JsonColumnMapper jsonColumnMapper;
 
     private final SessionCommandRepository sessionRepository;
+
+    private final AsyncServiceJobService asyncJobs;
+
+    /** 在已锁定的失败会话事务内优先重试外部作业或恢复轮。 */
+    public boolean retryAsyncJob(String sessionId) {
+        return asyncJobs.retry(sessionId);
+    }
+
+    /** 按排队运行的精确关联取得外部回执。 */
+    public ExternalResult asyncResult(String sessionId, String runId) {
+        return asyncJobs.externalResult(sessionId, runId);
+    }
 
     /** 原子认领 queued 状态的 run 执行权。 */
     @Transactional
@@ -205,7 +218,7 @@ public class RuntimeJournalService {
         appendEvents(runId, events);
     }
 
-    /** 落库本次运行结果（终态或进入 waiting_human 挂起检查点）。 */
+    /** 落库本次运行结果、人工检查点或异步作业检查点。 */
     @Transactional
     public void finish(RuntimeCheckpoint checkpoint, RuntimeResult result) {
         lockSession(checkpoint.sessionId());
@@ -230,7 +243,7 @@ public class RuntimeJournalService {
                         .eq(JngAgentRunEntity::getId, checkpoint.runId())
                         .eq(JngAgentRunEntity::getStatus, RecordStatus.RUNNING));
         if (checkpoint.externalResult() != null && RecordStatus.FAILED.equals(runStatus)) {
-            restoreHumanCheckpoint(checkpoint);
+            restoreExternalCheckpoint(checkpoint);
             return;
         }
         boolean terminal = List.of(RecordStatus.SUCCEEDED, RecordStatus.FAILED).contains(runStatus);
@@ -258,6 +271,9 @@ public class RuntimeJournalService {
                     MessageRoles.ASSISTANT,
                     result.outputText(),
                     Map.of("run_id", checkpoint.runId()));
+        }
+        if (result.pendingAsyncJob() != null) {
+            asyncJobs.enqueue(checkpoint, result);
         }
         if (result.pendingInteraction() != null) {
             insertInteraction(checkpoint, result.pendingInteraction());
@@ -290,7 +306,7 @@ public class RuntimeJournalService {
                         .eq(JngAgentRunEntity::getId, checkpoint.runId())
                         .eq(JngAgentRunEntity::getStatus, RecordStatus.RUNNING));
         if (checkpoint.externalResult() != null) {
-            restoreHumanCheckpoint(checkpoint);
+            restoreExternalCheckpoint(checkpoint);
         } else {
             jngAgentSessionMapper.update(
                     null,
@@ -315,6 +331,9 @@ public class RuntimeJournalService {
         String previousSandboxId = locked.isEmpty() ? null : locked.get(0).getSandboxId();
         LocalDateTime now = LocalDateTime.now();
 
+        if (!locked.isEmpty() && RecordStatus.WAITING_ASYNC_JOB.equals(locked.get(0).getStatus())) {
+            asyncJobs.cancel(sessionId);
+        }
         int runs =
                 jngAgentRunMapper.update(
                         null,
@@ -346,7 +365,8 @@ public class RuntimeJournalService {
                                 .eq(JngAgentSessionEntity::getId, sessionId)
                                 .in(
                                         JngAgentSessionEntity::getStatus,
-                                        List.of(RecordStatus.RUNNING, RecordStatus.WAITING_HUMAN)));
+                                        List.of(RecordStatus.RUNNING, RecordStatus.WAITING_HUMAN,
+                                                RecordStatus.WAITING_ASYNC_JOB, RecordStatus.QUEUED)));
 
         if (sessions == 0) {
             throw new ApiRequestException(
@@ -376,6 +396,7 @@ public class RuntimeJournalService {
                         .eq(JngAgentRunEntity::getId, runId));
     }
 
+    /** 同步更新会话阶段和两份运行时状态。 */
     private void updateSessionStageState(
             String sessionId, String currentStage, JsonNode stateJson, JsonNode workflowStateJson) {
         jngAgentSessionMapper.update(
@@ -388,6 +409,7 @@ public class RuntimeJournalService {
                         .eq(JngAgentSessionEntity::getId, sessionId));
     }
 
+    /** 在会话锁内按运行序号追加审计事件。 */
     private void appendEvents(String runId, List<PlatformEvent> events) {
         int sequence = sessionRepository.nextEventSequence(runId);
         for (PlatformEvent event : events) {
@@ -401,6 +423,7 @@ public class RuntimeJournalService {
         }
     }
 
+    /** 保存待审核的工具调用及其原始关联标识。 */
     private void insertInteraction(RuntimeCheckpoint checkpoint, PendingInteraction pending) {
         JngHumanInteractionEntity entity = new JngHumanInteractionEntity();
         entity.setId(IdGenerator.humanInteractionId());
@@ -414,12 +437,16 @@ public class RuntimeJournalService {
         jngHumanInteractionMapper.insert(entity);
     }
 
-    private void restoreHumanCheckpoint(RuntimeCheckpoint checkpoint) {
+    /** 人工恢复失败时重新打开表单，异步恢复失败时保留作业并允许重试。 */
+    private void restoreExternalCheckpoint(RuntimeCheckpoint checkpoint) {
+        boolean async = checkpoint.externalResult().fromAsyncJob();
         LocalDateTime now = LocalDateTime.now();
         jngAgentSessionMapper.update(
                 null,
                 new LambdaUpdateWrapper<JngAgentSessionEntity>()
-                        .set(JngAgentSessionEntity::getStatus, RecordStatus.WAITING_HUMAN)
+                        .set(JngAgentSessionEntity::getStatus,
+                                async ? RecordStatus.FAILED : RecordStatus.WAITING_HUMAN)
+                        .set(JngAgentSessionEntity::getSandboxId, null)
                         .set(
                                 JngAgentSessionEntity::getStateJson,
                                 checkpoint.externalResult().checkpointState().toString())
@@ -429,9 +456,12 @@ public class RuntimeJournalService {
                         .set(
                                 JngAgentSessionEntity::getCurrentStage,
                                 checkpoint.externalResult().checkpointCurrentStage())
-                        .set(JngAgentSessionEntity::getFinishedAt, null)
+                        .set(JngAgentSessionEntity::getFinishedAt, async ? now : null)
                         .set(JngAgentSessionEntity::getUpdatedAt, now)
                         .eq(JngAgentSessionEntity::getId, checkpoint.sessionId()));
+        if (async) {
+            return;
+        }
         jngHumanInteractionMapper.update(
                 null,
                 new LambdaUpdateWrapper<JngHumanInteractionEntity>()
@@ -441,10 +471,12 @@ public class RuntimeJournalService {
                         .eq(JngHumanInteractionEntity::getId, checkpoint.externalResult().interactionId()));
     }
 
+    /** 在当前事务中获取会话行锁。 */
     private void lockSession(String sessionId) {
         jngAgentSessionMapper.lockSessionId(sessionId);
     }
 
+    /** 拒绝已停止或已被后续运行替代的执行。 */
     private void requireCurrentExecution(String sessionId, String runId) {
         if (!isCurrentExecution(sessionId, runId)) {
             throw new StaleRuntimeExecutionException(
@@ -452,11 +484,13 @@ public class RuntimeJournalService {
         }
     }
 
+    /** 核对运行和所属会话是否仍在执行。 */
     private boolean isCurrentExecution(String sessionId, String runId) {
         Integer count = jngAgentRunMapper.countCurrentExecution(runId, sessionId);
         return count != null && count > 0;
     }
 
+    /** 补全空错误消息并限制持久化长度。 */
     private String safeError(String message) {
         String text = message == null || message.isBlank() ? "AgentScope runtime failed" : message;
         return text.length() <= RuntimeLimits.MAX_ERROR_CHARACTERS

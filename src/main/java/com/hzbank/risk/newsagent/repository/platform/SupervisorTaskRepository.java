@@ -166,7 +166,7 @@ public class SupervisorTaskRepository {
     }
 
     /**
-     * 批量统计多个对话下的活跃子任务数（running / queued / waiting_human），一次 IN 查询避免 N+1。
+     * 批量统计多个对话下的活跃子任务数（running / queued / waiting_human / waiting_async_job），一次 IN 查询避免 N+1。
      */
     public Map<String, ActiveTaskCounts> countActiveTasksByConversationIds(
             Collection<String> conversationIds) {
@@ -185,29 +185,32 @@ public class SupervisorTaskRepository {
                                         List.of(
                                                 RecordStatus.RUNNING,
                                                 RecordStatus.QUEUED,
-                                                RecordStatus.WAITING_HUMAN)));
+                                                RecordStatus.WAITING_HUMAN,
+                                                RecordStatus.WAITING_ASYNC_JOB)));
         Map<String, int[]> acc = new LinkedHashMap<>();
         for (JngAgentSessionEntity row : rows) {
             if (row.getConversationId() == null) {
                 continue;
             }
-            int[] counts = acc.computeIfAbsent(row.getConversationId(), k -> new int[3]);
+            int[] counts = acc.computeIfAbsent(row.getConversationId(), k -> new int[4]);
             if (RecordStatus.RUNNING.equals(row.getStatus())) {
                 counts[0]++;
             } else if (RecordStatus.QUEUED.equals(row.getStatus())) {
                 counts[1]++;
             } else if (RecordStatus.WAITING_HUMAN.equals(row.getStatus())) {
                 counts[2]++;
+            } else if (RecordStatus.WAITING_ASYNC_JOB.equals(row.getStatus())) {
+                counts[3]++;
             }
         }
         Map<String, ActiveTaskCounts> result = new LinkedHashMap<>();
-        acc.forEach((cid, c) -> result.put(cid, new ActiveTaskCounts(c[0], c[1], c[2])));
+        acc.forEach((cid, c) -> result.put(cid, new ActiveTaskCounts(c[0], c[1], c[2], c[3])));
         return result;
     }
 
     /** 单个对话下活跃子任务计数快照。 */
-    public record ActiveTaskCounts(int running, int queued, int waitingHuman) {
-        public static final ActiveTaskCounts ZERO = new ActiveTaskCounts(0, 0, 0);
+    public record ActiveTaskCounts(int running, int queued, int waitingHuman, int waitingAsyncJob) {
+        public static final ActiveTaskCounts ZERO = new ActiveTaskCounts(0, 0, 0, 0);
     }
 
     /** 按会话主键查询子任务并校验归属当前对话与操作员（防止跨对话/跨操作员越权访问）。 */

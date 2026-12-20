@@ -239,7 +239,7 @@ public class SubagentTaskDispatcher {
                 return new CancelResult(sessionId, RecordStatus.CANCELLED, true, "已从排队队列取消");
             }
         }
-        // running 或 waiting_human：先尝试本副本中断，再在事务内提交 DB 终态，提交后立即跨副本销毁沙箱容器
+        // running、waiting_async_job 或 waiting_human：先尝试本副本中断，再在事务内提交 DB 终态，提交后立即跨副本销毁沙箱容器
         boolean interrupted = executionCoordinator.stop(sessionId);
         String previousSandboxId = journalService.stopSession(sessionId);
         boolean sandboxKilled = openSandboxLifecycleManager.killSandboxQuietly(previousSandboxId);
@@ -416,6 +416,7 @@ public class SubagentTaskDispatcher {
                                     agentRunMapper.selectOne(
                                             new LambdaQueryWrapper<JngAgentRunEntity>()
                                                     .eq(JngAgentRunEntity::getSessionId, sessionId)
+                                                    .eq(JngAgentRunEntity::getStatus, RecordStatus.QUEUED)
                                                     .orderByDesc(JngAgentRunEntity::getCreatedAt)
                                                     .last("LIMIT 1"));
                             if (latestRun == null) {
@@ -426,7 +427,9 @@ public class SubagentTaskDispatcher {
                                     latestRun.getId(),
                                     latestRun.getInputText(),
                                     conversationId,
-                                    null);
+                                    AsyncServiceJobService.RESUME.equals(latestRun.getRunType())
+                                            ? journalService.asyncResult(sessionId, latestRun.getId())
+                                            : null);
                         });
         if (conversationId != null && !conversationId.isBlank()) {
             executionCoordinator.bindConversation(sessionId, conversationId);

@@ -26,12 +26,14 @@ public final class InspectTaskProgressTool extends ToolBase {
 
     private final SupervisorExecutionContext ctx;
 
+    /** 绑定当前对话的任务进度查询上下文。 */
     public InspectTaskProgressTool(SupervisorExecutionContext ctx) {
         super(
                 ToolBase.builder()
                         .name("inspect_task_progress")
                         .description(
-                                "Inspect detailed live progress of a specific sub-agent task in this conversation: status, queue position, completed stage summaries, pending human review, recent tool events, error message, and archived artifact IDs.")
+                                "Inspect task status, queue position, completed stage summaries,"
+                                        + " async job progress, pending review, recent events, errors and artifacts.")
                         .inputSchema(
                                 Map.of(
                                         "type", "object",
@@ -41,7 +43,9 @@ public final class InspectTaskProgressTool extends ToolBase {
                                                                 Map.of(
                                                                         "type", "string",
                                                                         "description",
-                                                                                "Target task_id (session-...) belonging to the current conversation.")),
+                                                                                "Target task_id (session-...) "
+                                                                                        + "belonging to the "
+                                                                                        + "current conversation.")),
                                         "required", List.of("task_id")))
                         .readOnly(true)
                         .concurrencySafe(true));
@@ -81,6 +85,9 @@ public final class InspectTaskProgressTool extends ToolBase {
             payload.put("started_at", view.startedAtStr());
             payload.put("finished_at", view.finishedAtStr());
             payload.put("last_run_error", view.lastRunError());
+            if (view.activeAsyncJob() != null) {
+                payload.put("active_async_job", view.activeAsyncJob());
+            }
             payload.put("has_pending_human_review", view.pendingInteraction() != null);
             if (view.pendingInteraction() != null) {
                 payload.put("pending_interaction_id", view.pendingInteraction().id());

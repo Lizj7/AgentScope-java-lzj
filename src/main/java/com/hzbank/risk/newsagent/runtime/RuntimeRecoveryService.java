@@ -8,6 +8,7 @@ import com.hzbank.risk.newsagent.mapper.platform.JngAgentSessionMapper;
 import com.hzbank.risk.newsagent.mapper.platform.JngRuntimeLockMapper;
 import com.hzbank.risk.newsagent.mapper.platform.projection.ExpiredSessionProjection;
 import com.hzbank.risk.newsagent.service.platform.SubagentSlotReleasedEvent;
+import com.hzbank.risk.newsagent.service.platform.AsyncServiceJobService;
 import com.hzbank.risk.newsagent.service.sandbox.opensandbox.OpenSandboxLifecycleManager;
 import com.xxl.job.core.context.XxlJobContext;
 import com.xxl.job.core.context.XxlJobHelper;
@@ -61,6 +62,8 @@ public class RuntimeRecoveryService {
 
     private final ApplicationEventPublisher eventPublisher;
 
+    private final AsyncServiceJobService asyncJobs;
+
     /** 当前副本实例标识（优先 K8s Pod HOSTNAME）。 */
     private final String instanceId = resolveInstanceId();
 
@@ -111,6 +114,16 @@ public class RuntimeRecoveryService {
      * @return 本轮成功回收的超时会话数
      */
     public int recoverExpiredExecutions() {
+        int recovered = 0;
+        try {
+            var expiredJobs = asyncJobs.recoverExpired();
+            recovered = expiredJobs.size();
+            for (String sessionId : expiredJobs) {
+                eventPublisher.publishEvent(new SubagentSlotReleasedEvent(sessionId, RecordStatus.FAILED));
+            }
+        } catch (DataAccessException exception) {
+            LOGGER.warn("[RECOVERY] Unable to scan expired async jobs", exception);
+        }
         List<ExpiredSessionProjection> expiredSessions;
         try {
             expiredSessions =
@@ -140,11 +153,11 @@ public class RuntimeRecoveryService {
                             });
         } catch (DataAccessException exception) {
             LOGGER.warn("[RECOVERY] Unable to scan expired AgentScope Java sessions", exception);
-            return 0;
+            return recovered;
         }
 
         if (expiredSessions == null || expiredSessions.isEmpty()) {
-            return 0;
+            return recovered;
         }
 
         // 事务提交后在锁外清理孤儿 OpenSandbox 容器，避免远程 HTTP 调用拉长数据库行锁持有时间
@@ -168,7 +181,7 @@ public class RuntimeRecoveryService {
         eventPublisher.publishEvent(
                 new SubagentSlotReleasedEvent(
                         "recovery:" + expiredSessions.size(), RecordStatus.FAILED));
-        return expiredSessions.size();
+        return recovered + expiredSessions.size();
     }
 
     /** 获取 TiDB 僵尸巡检分布式行锁（缺失哨兵行时自动幂等初始化）。 */

@@ -336,7 +336,9 @@ class StageContextMiddlewareTest {
     @Test
     void recordsUsageWithoutMessageBodies() {
         var journal = mock(RuntimeJournalService.class);
-        var runtime = new AgentScopeRuntime(null, null, null, null, null, null, codec, journal, null, mapper);
+        var runtime = new AgentScopeRuntime(null, null, null, null, null, null, codec, journal, null, mapper,
+                new com.hzbank.risk.newsagent.runtime.async.AsyncServiceJobRegistry(
+                        java.util.List.of(), java.util.List.of()));
         var end = new ModelCallEndEvent("reply", new ChatUsage(1650, 81, 500, 0.1));
         runtime.journalEvents(Flux.just(end), "session", "run").blockLast();
         verify(journal).persistEvents(eq("session"), eq("run"), argThat(events -> {

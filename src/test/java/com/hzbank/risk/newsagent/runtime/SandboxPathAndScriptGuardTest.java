@@ -163,7 +163,9 @@ class SandboxPathAndScriptGuardTest {
         var materializer = new SkillPackageMaterializer(mapper);
         ReflectionTestUtils.setField(materializer, "workspaceRoot", temp.toString());
         return new AgentScopeRuntime(platform, props, config, materializer, new SessionPinnedSkillRepository(config),
-                factory, codec, journal, null, mapper);
+                factory, codec, journal, null, mapper,
+                new com.hzbank.risk.newsagent.runtime.async.AsyncServiceJobRegistry(
+                        java.util.List.of(), java.util.List.of()));
     }
 
     @Test

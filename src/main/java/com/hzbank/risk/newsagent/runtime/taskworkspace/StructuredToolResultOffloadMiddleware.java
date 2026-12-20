@@ -87,6 +87,14 @@ public class StructuredToolResultOffloadMiddleware implements HarnessRuntimeMidd
         this(taskWorkDir, objectMapper, maxResultChars, maxArrayItems, previewItems, 1200, DEFAULT_EXCLUDED_TOOLS);
     }
 
+    /** 受控工具的精简回执与原有平台工具一样直接保留。 */
+    public StructuredToolResultOffloadMiddleware(Path taskWorkDir, ObjectMapper mapper, int maxChars,
+            int maxItems, int previews, Set<String> controlledTools) {
+        this(taskWorkDir, mapper, maxChars, maxItems, previews, 1200,
+                java.util.stream.Stream.concat(DEFAULT_EXCLUDED_TOOLS.stream(), controlledTools.stream())
+                        .collect(java.util.stream.Collectors.toUnmodifiableSet()));
+    }
+
     /** 按任务目录和配置阈值初始化本次执行的卸载策略。 */
     public StructuredToolResultOffloadMiddleware(
             Path taskWorkDir,
