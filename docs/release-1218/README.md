@@ -26,6 +26,7 @@
 | 第 4 步 | 阶段四 Service 化（M1~M4 全闭环） | ✅ 已完成 | 通用异步外部服务引擎（M1）+ 确定性四渠道排查 Service 与受控落库工具（M2）+ 前端 `waiting_async_job` 实时进度展示（M3）+ 独立可回滚 v2 智能体与 v2 SKILL（M4），门禁四件套 0 改动 |
 | 报表导出 | 排查名单 Excel 样式与表头调整 | ✅ 已完成 | 统一各列左对齐，在用信余额表头标明单位 |
 | 报表导出 | 排查报告 PDF 新模板重构与关联关系/传导路径扩展 | ✅ 已完成 | A4 横排、双字重思源宋体真粗体、页眉居中藏青「风险部预警监测中心」、经办人反查推送人、去二章且排查名单换页、PDF 10 列 & Excel 11 列（含关联关系/传导路径） |
+| 沙箱兼容 | OpenSandbox 元数据标签合规清洗修复 | ✅ 已完成 | 兼容中文/全角等非 ASCII 智能体展示名（如 v2 `舆情风险排查（阶段四Service化）`），避免 OpenSandbox 创建沙箱报 `400 INVALID_METADATA_LABEL` |
 
 ---
 
@@ -293,6 +294,24 @@
 
 ---
 
+### （八）沙箱元数据标签清洗修复（兼容非 ASCII 智能体名）
+
+#### 功能说明
+1. **OpenSandbox 适配层核心兜底（`OpenSandboxSandbox`）**：新增 `sanitizeMetadataLabels` 与 `sanitizeMetadataLabelValue`，在 `createSandbox()` 传入 `builder.metadata(...)` 前强制清洗所有标签值以严格满足 OpenSandbox / Kubernetes Label 规范（`^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$`）：过滤空白键值、纯合规 ASCII 原值保留不变、非法字符转为 `-` 并折叠连续横杠及去除首尾非字母数字、清洗后为空（如纯中文/全角符号）降级为确定性短哈希（`h-<sha256前12位>`）、超 63 字符截断并附加短哈希保证唯一。
+2. **Runtime 源头可读性优化（`AgentScopeRuntime`）**：`buildSandboxFilesystemSpec` 同步写入合规 ASCII `agent_id`（`definition.id()`），并对 `agent_name` 做标签清洗（非 ASCII 展示名优先以合规 `agent_id` 兜底），在保留前端及数据库中文展示名 `舆情风险排查（阶段四Service化）` 不变的前提下彻底消除 `400 SANDBOX::INVALID_METADATA_LABEL` 阻断。
+
+#### 涉及文件
+- 修改：`src/main/java/com/hzbank/risk/newsagent/service/sandbox/opensandbox/OpenSandboxSandbox.java`
+- 修改：`src/main/java/com/hzbank/risk/newsagent/runtime/AgentScopeRuntime.java`
+- 测试：`src/test/java/com/hzbank/risk/newsagent/service/sandbox/opensandbox/OpenSandboxIsolationTest.java`
+- 测试：`src/test/java/com/hzbank/risk/newsagent/runtime/AgentScopeRuntimeSandboxSpecTest.java`
+- 文档：`docs/release-1218/README.md`
+
+#### 内网待执行 SQL
+无。
+
+---
+
 ## 三、SQL 执行顺序与内网缺失 `.py` 资产说明
 
 - **数据库表结构与发版严格执行顺序**：
@@ -384,7 +403,7 @@ platform:
 
 ## 六、本地验证基线
 
-- **Java 17 平台 `mvn verify -DrunOpenSandboxLive=true`**：`BUILD SUCCESS`（**187 项测试：187 通过，0 失败，0 错误，0 跳过**；含真实 Docker OpenSandbox 隔离实测）
+- **Java 17 平台 `mvn verify -DrunOpenSandboxLive=true`**：`BUILD SUCCESS`（**190 项测试：190 通过，0 失败，0 错误，0 跳过**；含真实 Docker OpenSandbox 隔离与非 ASCII 中文标签实测）
 - **Java 17 独立 MCP `mvn -f risk-news-mcp/pom.xml verify`**：`BUILD SUCCESS`（**2 项测试：2 通过，0 失败，0 错误，0 跳过**）
 - **前端 `web/` 回归**：
   - `pnpm test`：**10 项测试：10 通过，0 失败，0 跳过**（`asyncJobUtils.test.js` + `waitingAsyncJobComposables.test.js`）
@@ -397,7 +416,8 @@ platform:
   - `ScreeningAdaptersTest`：2/2 通过
   - `AsyncServiceRuntimeTest`：6/6 通过
   - `AsyncServiceJobEngineTest`：14/14 通过
-  - `OpenSandboxIsolationTest`（含真实容器 `liveDockerSandboxIsolationPythonAndCleanup`）：8/8 通过
+  - `OpenSandboxIsolationTest`（含真实容器 `liveDockerSandboxIsolationPythonAndCleanup` 与 `liveDockerSandboxAcceptsNonAsciiMetadataLabelsAndCleansUp`）：10/10 通过
+  - `AgentScopeRuntimeSandboxSpecTest`：5/5 通过
   - `PatrolReportPdfServiceTest`：4/4 通过
   - `PatrolListExcelServiceTest`：3/3 通过
   - `NewsPatrolServiceImplTest`：2/2 通过

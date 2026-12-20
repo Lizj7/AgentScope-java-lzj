@@ -13,15 +13,19 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doReturn;
@@ -288,6 +292,144 @@ class OpenSandboxIsolationTest {
         // handle 为 null 时若尝试 execRaw("rm -rf ...") 会抛 IllegalStateException；
         // 返回正常即证明 doDestroyWorkspace 已安全跳过 rm -rf，保护宿主机/NAS 产物。
         sandbox.doDestroyWorkspace();
+    }
+
+    @Test
+    void sanitizesMetadataLabelsForNonAsciiEdgeCharsAndLengthLimits() {
+        Pattern labelPattern = Pattern.compile("^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$");
+
+        // 1. 纯合规 ASCII 原值保持不变
+        assertEquals(
+                "session-20261220-1bf80bc9f7db",
+                OpenSandboxSandbox.sanitizeMetadataLabelValue("session-20261220-1bf80bc9f7db"));
+        assertEquals(
+                "agent-risk-patrol-analyst-v2",
+                OpenSandboxSandbox.sanitizeMetadataLabelValue("agent-risk-patrol-analyst-v2"));
+        assertEquals("a", OpenSandboxSandbox.sanitizeMetadataLabelValue("a"));
+        assertNull(OpenSandboxSandbox.sanitizeMetadataLabelValue("   "));
+        assertNull(OpenSandboxSandbox.sanitizeMetadataLabelValue(null));
+
+        // 2. 纯中文与纯符号降级为确定性短哈希
+        String pureChinese1 = OpenSandboxSandbox.sanitizeMetadataLabelValue("舆情风险排查");
+        String pureChinese2 = OpenSandboxSandbox.sanitizeMetadataLabelValue("舆情风险排查");
+        String pureChineseOther = OpenSandboxSandbox.sanitizeMetadataLabelValue("另类风险分析");
+        assertNotNull(pureChinese1);
+        assertTrue(pureChinese1.startsWith("h-"));
+        assertEquals(pureChinese1, pureChinese2);
+        assertNotEquals(pureChinese1, pureChineseOther);
+        assertTrue(labelPattern.matcher(pureChinese1).matches());
+
+        String onlySymbols = OpenSandboxSandbox.sanitizeMetadataLabelValue("---___...（）");
+        assertNotNull(onlySymbols);
+        assertTrue(onlySymbols.startsWith("h-"));
+        assertTrue(labelPattern.matcher(onlySymbols).matches());
+
+        // 3. 中英混合、全角括号/空格、首尾特殊符号均清洗合规
+        String stage4Name = OpenSandboxSandbox.sanitizeMetadataLabelValue("舆情风险排查（阶段四Service化）");
+        assertEquals("Service", stage4Name);
+        assertTrue(labelPattern.matcher(stage4Name).matches());
+
+        String mixedWithSpaces = OpenSandboxSandbox.sanitizeMetadataLabelValue("阶段四 Service 化（v2.0）");
+        assertEquals("Service-v2.0", mixedWithSpaces);
+        assertTrue(labelPattern.matcher(mixedWithSpaces).matches());
+
+        String edgeSpecials = OpenSandboxSandbox.sanitizeMetadataLabelValue("-_abc.def_-");
+        assertEquals("abc.def", edgeSpecials);
+        assertTrue(labelPattern.matcher(edgeSpecials).matches());
+
+        // 4. 超过 63 字符截断并附唯一短哈希，且以字母数字结尾
+        String longA = "agent-" + "x".repeat(65) + "-alpha";
+        String longB = "agent-" + "x".repeat(65) + "-beta";
+        String sanitizedLongA = OpenSandboxSandbox.sanitizeMetadataLabelValue(longA);
+        String sanitizedLongB = OpenSandboxSandbox.sanitizeMetadataLabelValue(longB);
+        assertNotNull(sanitizedLongA);
+        assertNotNull(sanitizedLongB);
+        assertTrue(sanitizedLongA.length() <= 63);
+        assertTrue(sanitizedLongB.length() <= 63);
+        assertNotEquals(sanitizedLongA, sanitizedLongB);
+        assertTrue(labelPattern.matcher(sanitizedLongA).matches());
+        assertTrue(labelPattern.matcher(sanitizedLongB).matches());
+
+        // 5. Map 级清洗：过滤空白键值，并确保所有输出值合规
+        Map<String, String> raw = new LinkedHashMap<>();
+        raw.put("session_id", "session-20261220-1bf80bc9f7db");
+        raw.put("agent_id", "agent-risk-patrol-analyst-v2");
+        raw.put("agent_name", "舆情风险排查（阶段四Service化）");
+        raw.put("pure_cn", "纯中文展示名");
+        raw.put(" ", "ignored-blank-key");
+        raw.put("blank_val", "   ");
+        Map<String, String> sanitizedMap = OpenSandboxSandbox.sanitizeMetadataLabels(raw);
+        assertEquals(4, sanitizedMap.size());
+        assertEquals("session-20261220-1bf80bc9f7db", sanitizedMap.get("session_id"));
+        assertEquals("agent-risk-patrol-analyst-v2", sanitizedMap.get("agent_id"));
+        sanitizedMap.values().forEach(v -> assertTrue(labelPattern.matcher(v).matches(), "Invalid label: " + v));
+    }
+
+    /**
+     * 可选本地 Docker OpenSandbox 实测（通过 {@code -DrunOpenSandboxLive=true} 触发）：
+     * 验证带中文 {@code agent_name} 等非 ASCII 元数据标签经清洗后可成功创建并销毁真实容器。
+     */
+    @Test
+    @EnabledIfSystemProperty(named = "runOpenSandboxLive", matches = "true")
+    void liveDockerSandboxAcceptsNonAsciiMetadataLabelsAndCleansUp() throws Exception {
+        String wsBaseStr =
+                System.getProperty(
+                        "opensandbox.test.workspacesRoot",
+                        "/Users/lizj/Desktop/Code/code/opensandbox-local/nas-data/workspaces");
+        Path baseWs = Path.of(wsBaseStr, "local-dev", "conv-sandbox-label-smoke");
+        Path taskDir = baseWs.resolve("tasks").resolve("session-sandbox-label-smoke");
+        Files.createDirectories(taskDir.resolve("work"));
+
+        VolumeMount taskMount = new VolumeMount();
+        taskMount.setName("task-workspace");
+        taskMount.setHostPath(taskDir.toAbsolutePath().toString());
+        taskMount.setMountPath("/workspace");
+        taskMount.setReadOnly(false);
+
+        OpenSandboxClientOptions opts = new OpenSandboxClientOptions();
+        opts.setDomain(System.getProperty("opensandbox.test.domain", "http://127.0.0.1:8099"));
+        opts.setProtocol("http");
+        opts.setUseServerProxy(true);
+        opts.setImage(System.getProperty("opensandbox.test.image", "opensandbox/code-interpreter:v1.0.2"));
+        opts.setApiKey(System.getProperty("opensandbox.test.apiKey", "local-dev-sandbox-key"));
+        opts.setWorkspaceRoot("/workspace");
+        opts.setVolumes(List.of(taskMount));
+        opts.setMetadata(
+                Map.of(
+                        "session_id", "session-sandbox-label-smoke",
+                        "agent_id", "agent-risk-patrol-analyst-v2",
+                        "agent_name", "舆情风险排查（阶段四Service化）",
+                        "custom_cn", "纯中文标签测试"));
+
+        OpenSandboxClient client = new OpenSandboxClient();
+        OpenSandboxSandbox sb = (OpenSandboxSandbox) client.create(new WorkspaceSpec(), null, opts);
+        try {
+            sb.start();
+            assertNotNull(sb.getSandboxState().getSandboxId());
+            ExecResult check = sb.exec(null, "echo LABEL_SANITIZED_OK", 30);
+            assertEquals(0, check.exitCode(), "stderr: " + check.stderr());
+            assertTrue(check.stdout().contains("LABEL_SANITIZED_OK"));
+        } finally {
+            try {
+                if (sb.getHandle() != null) {
+                    sb.getHandle().kill();
+                }
+            } finally {
+                try {
+                    sb.close();
+                } finally {
+                    try (Stream<Path> walk = Files.walk(baseWs)) {
+                        walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                            try {
+                                Files.deleteIfExists(p);
+                            } catch (Exception ignored) {
+                                // ignore cleanup errors
+                            }
+                        });
+                    }
+                }
+            }
+        }
     }
 
     /**

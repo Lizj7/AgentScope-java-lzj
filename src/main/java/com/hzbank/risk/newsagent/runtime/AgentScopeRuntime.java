@@ -826,6 +826,7 @@ public class AgentScopeRuntime {
                             sessionId,
                             conversationId,
                             operNo,
+                            definition.id(),
                             definition.name(),
                             SkillAssetIntegrityValidator.collectContainerProbeFiles(definition.skills()),
                             sandboxProperties.isStrictAssetCheck()));
@@ -959,7 +960,10 @@ public class AgentScopeRuntime {
                             debugId,
                             debugId,
                             null,
-                            definition.name()));
+                            definition.id(),
+                            definition.name(),
+                            List.of(),
+                            false));
         } else {
             builder.disableFilesystemTools().disableShellTool();
         }
@@ -982,14 +986,31 @@ public class AgentScopeRuntime {
             String conversationId,
             String operNo,
             String agentName) {
-        return buildSandboxFilesystemSpec(taskRootDir, taskRelativeSubPath, sessionId, conversationId,
-                operNo, agentName, List.of(), false);
+        return buildSandboxFilesystemSpec(
+                taskRootDir, taskRelativeSubPath, sessionId, conversationId,
+                operNo, null, agentName, List.of(), false);
     }
 
-    /** 为物化后的正式任务固化探针清单，调试任务仍可采用无探针的原入口。 */
+    /** 兼容旧调用入口（未传入 {@code agentId} 时按探针清单构建沙箱规格）。 */
     OpenSandboxFilesystemSpec buildSandboxFilesystemSpec(
             Path taskRootDir, String taskRelativeSubPath, String sessionId, String conversationId,
             String operNo, String agentName, List<String> requiredWorkspaceFiles, boolean verifyMountedWorkspace) {
+        return buildSandboxFilesystemSpec(
+                taskRootDir, taskRelativeSubPath, sessionId, conversationId,
+                operNo, null, agentName, requiredWorkspaceFiles, verifyMountedWorkspace);
+    }
+
+    /** 为物化后的正式任务固化探针清单与合规元数据标签（同步记录 {@code agent_id}，并清洗非 ASCII 展示名）。 */
+    OpenSandboxFilesystemSpec buildSandboxFilesystemSpec(
+            Path taskRootDir,
+            String taskRelativeSubPath,
+            String sessionId,
+            String conversationId,
+            String operNo,
+            String agentId,
+            String agentName,
+            List<String> requiredWorkspaceFiles,
+            boolean verifyMountedWorkspace) {
         String wsRoot = workspaceRoot();
         OpenSandboxFilesystemSpec spec = new OpenSandboxFilesystemSpec();
         spec.getOptions().setDomain(sandboxProperties.getDomain());
@@ -1004,19 +1025,31 @@ public class AgentScopeRuntime {
             spec.getOptions().setApiKey(sandboxProperties.getApiKey().trim());
         }
         spec.getOptions().setUseServerProxy(sandboxProperties.isUseServerProxy());
-        Map<String, String> metadata = new LinkedHashMap<>();
+        Map<String, String> rawMetadata = new LinkedHashMap<>();
         if (sessionId != null && !sessionId.isBlank()) {
-            metadata.put("session_id", sessionId);
+            rawMetadata.put("session_id", sessionId);
         }
         if (conversationId != null && !conversationId.isBlank()) {
-            metadata.put("conversation_id", conversationId);
+            rawMetadata.put("conversation_id", conversationId);
         }
         if (operNo != null && !operNo.isBlank()) {
-            metadata.put("oper_no", operNo);
+            rawMetadata.put("oper_no", operNo);
+        }
+        String sanitizedAgentId = OpenSandboxSandbox.sanitizeMetadataLabelValue(agentId);
+        if (sanitizedAgentId != null) {
+            rawMetadata.put("agent_id", sanitizedAgentId);
         }
         if (agentName != null && !agentName.isBlank()) {
-            metadata.put("agent_name", agentName);
+            String trimmedName = agentName.trim();
+            String sanitizedAgentName = OpenSandboxSandbox.sanitizeMetadataLabelValue(trimmedName);
+            // 非 ASCII 展示名清洗后可能丢失语义，若存在合规 ASCII agent_id 则优先以 agent_id 兜底提升标签可读性
+            if (sanitizedAgentId != null && !trimmedName.equals(sanitizedAgentName)) {
+                rawMetadata.put("agent_name", sanitizedAgentId);
+            } else if (sanitizedAgentName != null) {
+                rawMetadata.put("agent_name", sanitizedAgentName);
+            }
         }
+        Map<String, String> metadata = OpenSandboxSandbox.sanitizeMetadataLabels(rawMetadata);
         if (!metadata.isEmpty()) {
             spec.getOptions().setMetadata(metadata);
         }

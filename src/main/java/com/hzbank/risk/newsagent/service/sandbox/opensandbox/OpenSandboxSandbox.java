@@ -3,16 +3,21 @@ package com.hzbank.risk.newsagent.service.sandbox.opensandbox;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import com.alibaba.opensandbox.sandbox.Sandbox;
@@ -66,6 +71,25 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
 
     /** tar 打包/解包的超时时间，单位秒。 */
     private static final int TAR_TIMEOUT_SECONDS = 120;
+
+    /** OpenSandbox / Kubernetes metadata label 值最大长度。 */
+    private static final int MAX_METADATA_LABEL_LENGTH = 63;
+
+    /** metadata label 降级或截断时附加的短哈希长度（hex 字符数）。 */
+    private static final int METADATA_LABEL_HASH_LENGTH = 12;
+
+    /** OpenSandbox / Kubernetes metadata label 值严格合规正则。 */
+    private static final Pattern VALID_METADATA_LABEL_VALUE =
+            Pattern.compile("^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$");
+
+    /** 非法 metadata label 字符匹配（除 ASCII 字母、数字及 '-', '_', '.' 外）。 */
+    private static final Pattern INVALID_METADATA_LABEL_CHARS = Pattern.compile("[^A-Za-z0-9._-]+");
+
+    /** 连续横杠折叠匹配。 */
+    private static final Pattern CONSECUTIVE_DASHES = Pattern.compile("-{2,}");
+
+    /** 去除首尾非 ASCII 字母数字字符匹配。 */
+    private static final Pattern EDGE_NON_ALNUM = Pattern.compile("^[^A-Za-z0-9]+|[^A-Za-z0-9]+$");
 
     /** 沙箱状态；真正的沙箱连接在 {@link #start()} 时建立。 */
     private final OpenSandboxState sandboxState;
@@ -332,8 +356,9 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
         if (!effectiveExtensions.isEmpty()) {
             builder.extensions(effectiveExtensions);
         }
-        if (sandboxState.getMetadata() != null && !sandboxState.getMetadata().isEmpty()) {
-            builder.metadata(sandboxState.getMetadata());
+        Map<String, String> effectiveMetadata = sanitizeMetadataLabels(sandboxState.getMetadata());
+        if (!effectiveMetadata.isEmpty()) {
+            builder.metadata(effectiveMetadata);
         }
         if (!volumes.isEmpty()) {
             builder.volumes(volumes);
@@ -377,6 +402,79 @@ public class OpenSandboxSandbox extends AbstractBaseSandbox implements SandboxFi
                     filtered.put(key.trim(), value.trim());
                 });
         return filtered;
+    }
+
+    /**
+     * 清洗沙箱元数据标签，确保所有 value 严格符合 OpenSandbox / Kubernetes Label 规范
+     * （最长 63 字符、首尾为 ASCII 字母或数字、仅含 {@code [A-Za-z0-9-_.]}）。
+     */
+    public static Map<String, String> sanitizeMetadataLabels(Map<String, String> metadata) {
+        if (metadata == null || metadata.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> sanitized = new LinkedHashMap<>();
+        metadata.forEach(
+                (key, value) -> {
+                    if (!notBlank(key) || !notBlank(value)) {
+                        return;
+                    }
+                    String normalizedKey = key.trim();
+                    String normalizedValue = sanitizeMetadataLabelValue(value);
+                    if (notBlank(normalizedValue)) {
+                        if (!normalizedValue.equals(value.trim())) {
+                            log.debug(
+                                    "[sandbox-opensandbox] Sanitized metadata label {} from '{}' to '{}'",
+                                    normalizedKey,
+                                    value,
+                                    normalizedValue);
+                        }
+                        sanitized.put(normalizedKey, normalizedValue);
+                    }
+                });
+        return sanitized;
+    }
+
+    /**
+     * 将单个元数据标签值清洗为严格符合 {@code ^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$} 的值：
+     * 纯合规 ASCII 原值直接保留；非法字符转为横杠并去首尾非字母数字；为空时降级为确定性短哈希；
+     * 超过 63 字符时截断并附加短哈希保证唯一且以字母数字结尾。
+     */
+    public static String sanitizeMetadataLabelValue(String raw) {
+        if (!notBlank(raw)) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if (VALID_METADATA_LABEL_VALUE.matcher(trimmed).matches()) {
+            return trimmed;
+        }
+        String cleaned = INVALID_METADATA_LABEL_CHARS.matcher(trimmed).replaceAll("-");
+        cleaned = CONSECUTIVE_DASHES.matcher(cleaned).replaceAll("-");
+        cleaned = EDGE_NON_ALNUM.matcher(cleaned).replaceAll("");
+        if (cleaned.isEmpty()) {
+            return "h-" + shortSha256Hex(trimmed);
+        }
+        if (cleaned.length() > MAX_METADATA_LABEL_LENGTH) {
+            String hash = shortSha256Hex(trimmed);
+            int maxPrefixLength = MAX_METADATA_LABEL_LENGTH - 1 - METADATA_LABEL_HASH_LENGTH;
+            String prefix = cleaned.substring(0, Math.min(cleaned.length(), maxPrefixLength));
+            prefix = EDGE_NON_ALNUM.matcher(prefix).replaceAll("");
+            if (prefix.isEmpty()) {
+                return "h-" + hash;
+            }
+            return prefix + "-" + hash;
+        }
+        return cleaned;
+    }
+
+    /** 计算原始字符串的确定性 SHA-256 短十六进制摘要，用于非法或超长标签值兜底。 */
+    private static String shortSha256Hex(String input) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] bytes = digest.digest(input.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(bytes).substring(0, METADATA_LABEL_HASH_LENGTH);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 algorithm unavailable", e);
+        }
     }
 
     /**

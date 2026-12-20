@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -197,5 +198,74 @@ class AgentScopeRuntimeSandboxSpecTest {
                 + "and working files under /workspace/work/"));
         assertTrue(prompt.contains("Do NOT write extra files into /workspace/output/ "
                 + "unless the active SKILL or the user explicitly instructs"));
+    }
+
+    @Test
+    void sanitizesNonAsciiAgentNameAndRetainsAgentIdInSandboxMetadata() {
+        Pattern labelPattern = Pattern.compile("^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$");
+        Path workspacesRoot = tempDir.resolve("workspaces");
+        Path taskRootDir = workspacesRoot.resolve("local-dev/conv-v2/tasks/sess-v2");
+
+        VolumeMount hostTask = new VolumeMount();
+        hostTask.setName("task-workspace");
+        hostTask.setHostPath("{taskRootDir}");
+        hostTask.setMountPath("/workspace");
+        hostTask.setReadOnly(false);
+
+        SandboxProperties props = new SandboxProperties();
+        props.setEnabled(true);
+        props.setDomain("http://127.0.0.1:8099");
+        props.setWorkspaceRoot("/workspace");
+        props.setVolumes(List.of(hostTask));
+
+        AgentScopeRuntime runtime = createRuntime(props, workspacesRoot);
+        OpenSandboxFilesystemSpec v2Spec =
+                runtime.buildSandboxFilesystemSpec(
+                        taskRootDir,
+                        "local-dev/conv-v2/tasks/sess-v2",
+                        "session-20261220-1bf80bc9f7db",
+                        "conv-20261220-f4b116eb52b7",
+                        "local-dev",
+                        "agent-risk-patrol-analyst-v2",
+                        "舆情风险排查（阶段四Service化）",
+                        List.of(),
+                        false);
+
+        Map<String, String> v2Meta = v2Spec.getOptions().getMetadata();
+        assertEquals("session-20261220-1bf80bc9f7db", v2Meta.get("session_id"));
+        assertEquals("conv-20261220-f4b116eb52b7", v2Meta.get("conversation_id"));
+        assertEquals("local-dev", v2Meta.get("oper_no"));
+        assertEquals("agent-risk-patrol-analyst-v2", v2Meta.get("agent_id"));
+        assertEquals("agent-risk-patrol-analyst-v2", v2Meta.get("agent_name"));
+        v2Meta.values().forEach(v -> assertTrue(labelPattern.matcher(v).matches(), "Invalid label: " + v));
+
+        // 合规 ASCII 展示名保持原样，且同步保留 agent_id
+        OpenSandboxFilesystemSpec v1Spec =
+                runtime.buildSandboxFilesystemSpec(
+                        taskRootDir,
+                        "local-dev/conv-v2/tasks/sess-v2",
+                        "session-20261220-906845bff456",
+                        "conv-20261220-c6f63e5f964f",
+                        "local-dev",
+                        "agent-risk-patrol-analyst",
+                        "risk-patrol-analyst",
+                        List.of(),
+                        false);
+        Map<String, String> v1Meta = v1Spec.getOptions().getMetadata();
+        assertEquals("agent-risk-patrol-analyst", v1Meta.get("agent_id"));
+        assertEquals("risk-patrol-analyst", v1Meta.get("agent_name"));
+
+        // 无 agentId 的旧重载传入纯中文展示名也必须产出合规 label
+        OpenSandboxFilesystemSpec legacyCnSpec =
+                runtime.buildSandboxFilesystemSpec(
+                        taskRootDir,
+                        "local-dev/conv-v2/tasks/sess-v2",
+                        "session-cn-only",
+                        "conv-cn-only",
+                        "local-dev",
+                        "纯中文舆情智能体");
+        Map<String, String> legacyMeta = legacyCnSpec.getOptions().getMetadata();
+        assertTrue(legacyMeta.get("agent_name").startsWith("h-"));
+        legacyMeta.values().forEach(v -> assertTrue(labelPattern.matcher(v).matches(), "Invalid label: " + v));
     }
 }
