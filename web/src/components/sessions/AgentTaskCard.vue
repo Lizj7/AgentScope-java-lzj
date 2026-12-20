@@ -37,7 +37,6 @@ const {
   reviewError,
   statusText,
   asyncJobProgress,
-  asyncServiceEvents,
   canCancel,
   showHumanReview,
   stageSteps,
@@ -201,23 +200,6 @@ const inspectBtnLabel = computed(() => {
           <p v-else-if="stage.status === 'waiting_human'" class="trace-stage-pending">
             等待人工确认排查范围后继续执行
           </p>
-        </div>
-
-        <div
-          v-if="asyncServiceEvents.length"
-          class="trace-async-events"
-          aria-label="后台服务事件"
-        >
-          <div
-            v-for="item in asyncServiceEvents"
-            :key="item.id"
-            class="trace-async-event-row"
-            :class="{ 'is-error': item.isError, 'is-completed': item.isCompleted }"
-          >
-            <span class="trace-async-event-title">{{ item.title }}</span>
-            <span v-if="item.detail" class="trace-async-event-detail">{{ item.detail }}</span>
-            <time v-if="item.time" class="trace-stage-time">{{ item.time }}</time>
-          </div>
         </div>
 
         <div
@@ -1006,44 +988,6 @@ const inspectBtnLabel = computed(() => {
   border-radius: 999px;
   background: linear-gradient(90deg, #2b7bf3, #52a4ff);
   transition: width 0.25s ease;
-}
-
-.trace-async-events {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding-top: 4px;
-  border-top: 1px dashed #e6eef8;
-}
-
-.trace-async-event-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  color: #51647e;
-  line-height: 1.45;
-
-  &.is-error {
-    color: #cf2a2a;
-  }
-
-  &.is-completed {
-    color: #1a8a4b;
-  }
-}
-
-.trace-async-event-title {
-  flex-shrink: 0;
-  font-weight: 600;
-}
-
-.trace-async-event-detail {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .compact-sub-row {

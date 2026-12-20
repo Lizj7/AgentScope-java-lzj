@@ -4,7 +4,6 @@ import { latestStageResults, stageLabel } from '@/utils/display'
 import { useTaskElapsedTimer } from './useTaskElapsedTimer'
 import {
   extractActiveRunningTool,
-  extractAsyncServiceEvents,
   extractRecentToolActions,
   formatShortTime,
   isNearBottom,
@@ -59,10 +58,6 @@ export function useAgentTaskCard(props, emit) {
 
   const asyncJobProgress = computed(() =>
     parseAsyncJobProgress(effectiveAsyncJob.value)
-  )
-
-  const asyncServiceEvents = computed(() =>
-    extractAsyncServiceEvents(props.task, props.toolNameMap, 6)
   )
 
   const statusText = computed(() =>
@@ -145,8 +140,7 @@ export function useAgentTaskCard(props, emit) {
       (props.task?.status === 'running' ||
         props.task?.status === WAITING_ASYNC_JOB_STATUS ||
         stageSteps.value.length > 0 ||
-        recentToolActions.value.length > 0 ||
-        asyncServiceEvents.value.length > 0)
+        recentToolActions.value.length > 0)
   )
 
   const traceSummaryText = computed(() => {
@@ -208,7 +202,7 @@ export function useAgentTaskCard(props, emit) {
   const traceScrollSignature = computed(() => {
     const list = stageSteps.value
     const last = list[list.length - 1]
-    return `${list.length}:${last?.status || ''}:${last?.summary?.length || 0}:${recentToolActions.value.length}:${activeRunningTool.value}:${asyncServiceEvents.value.length}:${asyncJobProgress.value?.countText || ''}`
+    return `${list.length}:${last?.status || ''}:${last?.summary?.length || 0}:${recentToolActions.value.length}:${activeRunningTool.value}:${asyncJobProgress.value?.countText || ''}`
   })
 
   watch(traceScrollSignature, async () => {
@@ -315,7 +309,6 @@ export function useAgentTaskCard(props, emit) {
     statusText,
     effectiveAsyncJob,
     asyncJobProgress,
-    asyncServiceEvents,
     canCancel,
     showHumanReview,
     stages,

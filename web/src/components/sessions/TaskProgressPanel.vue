@@ -48,7 +48,6 @@ const {
   labels,
   statusText,
   asyncJobProgress,
-  asyncServiceEvents,
   stagesExpanded,
   cotExpanded,
   stagesScrollRef,
@@ -445,25 +444,6 @@ const { elapsedDisplay } = useTaskElapsedTimer({
                     </p>
                   </div>
                 </article>
-
-                <div
-                  v-if="asyncServiceEvents.length"
-                  class="wb-async-events"
-                  aria-label="后台服务事件日志"
-                >
-                  <div
-                    v-for="item in asyncServiceEvents"
-                    :key="item.id"
-                    class="wb-async-event-item"
-                    :class="{ 'is-error': item.isError, 'is-completed': item.isCompleted }"
-                  >
-                    <div class="wb-async-event-top">
-                      <strong>{{ item.title }}</strong>
-                      <time v-if="item.time">{{ item.time }}</time>
-                    </div>
-                    <p v-if="item.detail">{{ item.detail }}</p>
-                  </div>
-                </div>
               </div>
             </section>
 
@@ -1514,49 +1494,6 @@ const { elapsedDisplay } = useTaskElapsedTimer({
 @keyframes wbAsyncSlide {
   0% { left: -38%; }
   100% { left: 100%; }
-}
-
-.wb-async-events {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 7px 9px;
-  border-radius: 7px;
-  border: 1px dashed #d7e3f3;
-  background: #fafcff;
-}
-
-.wb-async-event-item {
-  font-size: 11.5px;
-  color: #495d77;
-  line-height: 1.45;
-
-  p {
-    margin: 2px 0 0;
-    color: #5e728b;
-  }
-
-  &.is-error {
-    color: #cf2a2a;
-    p { color: #cf2a2a; }
-  }
-
-  &.is-completed {
-    color: #1a8a4b;
-  }
-}
-
-.wb-async-event-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-
-  time {
-    font-size: 10.5px;
-    color: #8a9bb3;
-    flex-shrink: 0;
-  }
 }
 
 .wb-stage-summary {

@@ -2,7 +2,6 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { latestStageResults, stageLabel } from '@/utils/display'
 import {
   extractActiveRunningTool,
-  extractAsyncServiceEvents,
   extractCotTextBlocks,
   extractLatestCotPreview,
   isNearBottom,
@@ -61,9 +60,6 @@ export function useTaskStagesAndCot(props) {
   })
   const asyncJobProgress = computed(() =>
     parseAsyncJobProgress(effectiveAsyncJob.value)
-  )
-  const asyncServiceEvents = computed(() =>
-    extractAsyncServiceEvents(props.task, props.toolNameMap, 10)
   )
   const statusText = computed(() =>
     getTaskStatusLabel(
@@ -169,7 +165,7 @@ export function useTaskStagesAndCot(props) {
   const stagesScrollSignature = computed(() => {
     const list = stages.value
     const last = list[list.length - 1]
-    return `${list.length}:${props.task?.currentStage || ''}:${last?.status || ''}:${last?.summary?.length || 0}:${asyncServiceEvents.value.length}:${asyncJobProgress.value?.countText || ''}`
+    return `${list.length}:${props.task?.currentStage || ''}:${last?.status || ''}:${last?.summary?.length || 0}:${asyncJobProgress.value?.countText || ''}`
   })
 
   const cotScrollSignature = computed(() => {
@@ -209,7 +205,6 @@ export function useTaskStagesAndCot(props) {
     statusText,
     effectiveAsyncJob,
     asyncJobProgress,
-    asyncServiceEvents,
     stagesExpanded,
     cotExpanded,
     stagesScrollRef,

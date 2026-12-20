@@ -30,6 +30,9 @@ const { useAgentTaskCard } = await import(
 const { useTaskStagesAndCot } = await import(
   '../src/composables/sessions/useTaskStagesAndCot.js'
 )
+const { parseTaskTimeMs, useTaskElapsedTimer } = await import(
+  '../src/composables/sessions/useTaskElapsedTimer.js'
+)
 const {
   buildTaskBoardTabs,
   extractLatestCotPreview,
@@ -245,7 +248,7 @@ test('useAgentTaskCard 在 waiting_async_job 下展示进度、支持停止且�
   assert.equal(card.showHumanReview.value, false)
   assert.equal(card.hasTracePanel.value, true)
   assert.equal(card.traceSummaryText.value, '名单排查中 · 扫描高风险敞口 · 进度 6 / 10')
-  assert.equal(card.asyncServiceEvents.value.length, 1)
+  assert.equal('asyncServiceEvents' in card, false)
 
   card.handleCancel()
   assert.equal(emitted.length, 1)
@@ -294,6 +297,7 @@ test('useTaskStagesAndCot 在 waiting_async_job 下返回正确标签与取消�
   assert.equal(wb.statusText.value, '后台处理中')
   assert.equal(wb.canCancelActive.value, true)
   assert.equal(wb.asyncJobProgress.value, null)
+  assert.equal('asyncServiceEvents' in wb, false)
   assert.equal(wb.cotExpanded.value, false)
   scope.stop()
 })
@@ -593,4 +597,90 @@ test('fileBadge 将 xlsx 与 xls 细分为独立 Excel 绿色徽章', () => {
   assert.deepEqual(fileBadge({ fileName: '汇总表.XLS' }), { text: 'Excel', cls: 'is-excel' })
   assert.deepEqual(fileBadge({ fileName: '指标.csv' }), { text: '数据', cls: 'is-data' })
   assert.deepEqual(fileBadge({ fileName: '报告.pdf' }), { text: 'PDF', cls: 'is-pdf' })
+})
+
+test('工作台与对话卡片移除冗余多行后台服务进度列表，保留运行态单行进度条', () => {
+  const panelSrc = readFileSync(
+    fileURLToPath(new URL('../src/components/sessions/TaskProgressPanel.vue', import.meta.url)),
+    'utf8'
+  )
+  const taskCardSrc = readFileSync(
+    fileURLToPath(new URL('../src/components/sessions/AgentTaskCard.vue', import.meta.url)),
+    'utf8'
+  )
+  const stageComposableSrc = readFileSync(
+    fileURLToPath(new URL('../src/composables/sessions/useTaskStagesAndCot.js', import.meta.url)),
+    'utf8'
+  )
+  const cardComposableSrc = readFileSync(
+    fileURLToPath(new URL('../src/composables/sessions/useAgentTaskCard.js', import.meta.url)),
+    'utf8'
+  )
+
+  for (const src of [panelSrc, taskCardSrc, stageComposableSrc, cardComposableSrc]) {
+    assert.equal(src.includes('asyncServiceEvents'), false)
+    assert.equal(src.includes('extractAsyncServiceEvents'), false)
+  }
+
+  assert.equal(panelSrc.includes('wb-async-events'), false)
+  assert.equal(panelSrc.includes('wb-async-event-item'), false)
+  assert.equal(panelSrc.includes('wb-async-progress'), true)
+
+  assert.equal(taskCardSrc.includes('trace-async-events'), false)
+  assert.equal(taskCardSrc.includes('trace-async-event-row'), false)
+  assert.equal(taskCardSrc.includes('card-running-progress'), true)
+  assert.equal(taskCardSrc.includes('compact-async-progress'), true)
+})
+
+test('useTaskElapsedTimer 兼容 startedAt 回退与空格日期字符串解析', async () => {
+  // 空格分隔日期字符串与标准 T 分隔 ISO 解析结果完全一致
+  assert.equal(
+    parseTaskTimeMs('2026-12-20 17:41:26'),
+    new Date('2026-12-20T17:41:26').getTime()
+  )
+  assert.equal(
+    parseTaskTimeMs('  2026-12-20 17:41:26  '),
+    new Date('2026-12-20T17:41:26').getTime()
+  )
+  assert.equal(parseTaskTimeMs('2026-12-20T17:41:26Z'), Date.parse('2026-12-20T17:41:26Z'))
+  assert.equal(parseTaskTimeMs('not-a-date'), null)
+  assert.equal(parseTaskTimeMs(''), null)
+  assert.equal(parseTaskTimeMs(null), null)
+
+  const scope = effectScope()
+  const task = ref({
+    id: 'elapsed-1',
+    status: 'succeeded',
+    startedAt: '2026-12-20 17:41:26',
+    createdAtStr: '2026-12-20 17:40:00',
+    finishedAtStr: '2026-12-20 17:42:31'
+  })
+  const { elapsedDisplay } = scope.run(() =>
+    useTaskElapsedTimer({ taskGetter: () => task.value })
+  )
+
+  // startedAt 优先于 createdAtStr：17:41:26 -> 17:42:31 = 65s
+  assert.equal(elapsedDisplay.value, '01m05s')
+
+  // startedAtStr 优先于 startedAt：17:42:00 -> 17:42:31 = 31s
+  task.value = {
+    id: 'elapsed-1',
+    status: 'succeeded',
+    startedAtStr: '2026-12-20 17:42:00',
+    startedAt: '2026-12-20 17:41:26',
+    finishedAt: '2026-12-20 17:42:31'
+  }
+  await nextTick()
+  assert.equal(elapsedDisplay.value, '00m31s')
+
+  // 排队态清空耗时
+  task.value = {
+    id: 'elapsed-1',
+    status: 'queued',
+    startedAt: '2026-12-20 17:41:26'
+  }
+  await nextTick()
+  assert.equal(elapsedDisplay.value, '')
+
+  scope.stop()
 })

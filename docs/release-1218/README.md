@@ -2,7 +2,7 @@
 
 - **基线版本**：`5538780`（分支 `sync/20261218`，2026-12-18 内网同步大版本）
 - **数据库 DDL 变更**：**有（3 项必执行 DDL）** — ① 将 `jng_agent_stage_result.content_markdown` 从 `TEXT`（64 KB）扩容至 `MEDIUMTEXT`（16 MB）；② **V0014**（`scripts/sql/migrations/V0014__async_service_job.sql`）补充 `jng_agent_session.status` 注释、写入 `jng_runtime_lock` 哨兵行（`async_job_dispatch`/`async_job_recovery`）并新建 `jng_async_service_job` 表；③ **V0015**（`scripts/sql/migrations/V0015__patrol_customer_relation_and_path.sql`）为 `bsg_news_patrol_customers` 新增可空列 `relation_desc varchar(255)` 与 `conduction_path varchar(1000)`（均须在部署新版后端前按序执行，详见 [sync-20261218-intranet.sql](./sync-20261218-intranet.sql)）
-- **前端代码变更**：**有（M3 + Item 9）** — M3 新增 `waiting_async_job` 状态展示、轮询续拉与阶段四后端异步排查实时步骤进度条；Item 9 重构 PC 双视图任务看板（含一键宽屏与 4 态筛选）、升级手机端全屏独立工作台为任务看板、统一双端「模型思考过程」默认折叠并修复手机端 `waiting_async_job` 轮询/状态漏接（纯前端改造，0 后端改动，0 新增 npm 依赖）
+- **前端代码变更**包括 M3 的异步作业状态、轮询与实时进度条，Item 9 和 Item 10 的 PC 与手机端任务看板及默认折叠的思考过程，以及 Item 11 的 PC 进度展示与耗时修复。
 - **已发布 SKILL 与智能体变更**：保留原 v1 智能体、已发布版本和历史快照。新版 `scripts/sql/intranet_seed_stage4_service_v2.sql` 支持首次安装和已有 v2 重入，将 `agent-risk-patrol-analyst-v2` 的 5 条绑定切换至 `version_no = 2`，可切回 v1。
 - **配套 SQL 与独立资产文件**：
   - [sync-20261218-intranet.sql](./sync-20261218-intranet.sql)：与分支 `sync/20261218` 对应的内网执行 SQL 总清单（含只读核查、必执行 DDL `content_markdown` + V0014 + V0015、发版后独立 v2 种子导入指引、缺失资产指引与上线后回归核验）
@@ -30,6 +30,7 @@
 | 前端体验 | PC 与手机端任务看板重构 + 「模型思考过程」默认隐藏（Item 9 / Item 10） | ✅ 已完成 | PC 工作台升级为单页三段式统一布局（取消双 Tab，顶部默认 1/3 高度可放大/拖拽任务看板 + 中区详情与默认折叠思考过程 + 底部固定工作区产物）；手机端全屏工作台任务看板与 `waiting_async_job` 轮询/误显修复（0 后端改动，0 新增依赖） |
 | 运行时（Item 8） | 多 Run 时间线与阶段四回执 | ✅ 已完成 | 保留异步及人工恢复前的思考和进度，修复过程归档，补全分布统计与工具路径提示 |
 | v2 编排（Item 8） | 四阶段 SKILL 耗时优化 | ✅ 已完成 | 交接已核验来源与传导依据，减少重复搜索、串行读取和恢复后反复查文件 |
+| 任务耗时与进度（Item 11） | 多 Run 首次启动时间与 PC 进度展示 | ✅ 已完成 | 恢复后按首次启动时间计算耗时，兼容历史会话，移除重复的后台进度列表 |
 
 ---
 
@@ -392,6 +393,22 @@
 
 ---
 
+### （十二）多 Run 耗时与 PC 任务进度（Item 11）
+
+1. **后端**在异步或人工恢复、重试及重新排队时保留会话首次 `started_at`，认领 Run 时补齐该轮启动时间。会话列表、详情和任务看板按已结束的前置 Run 校正历史耗时。看板批量查询启动时间与排队位次，单 Run 的首次排队时间不计入耗时。
+2. **PC 端**移除执行阶段和任务卡片中多行重复的「后台服务进度更新」列表，保留实时步骤、计数和进度条。计时器兼容空格分隔的日期时间、ISO 时间和毫秒时间戳。
+
+#### 涉及文件
+- 后端 Java（相对 `src/main/java/com/hzbank/risk/newsagent/`）包括 `mapper/platform/JngAgentSessionMapper.java`、`mapper/platform/projection/SessionStartProjection.java`、`repository/platform/SupervisorTaskRepository.java`、`service/platform/RuntimeJournalService.java`、`service/platform/SupervisorChatService.java`。
+- 后端 SQL 映射与测试包括 `src/main/resources/mapper/platform/JngAgentSessionMapper.xml`、`src/main/resources/mapper/platform/JngAgentRunMapper.xml`、`src/test/java/com/hzbank/risk/newsagent/service/platform/AsyncServiceJobEngineTest.java`。
+- PC 组件包括 `web/src/components/sessions/AgentTaskCard.vue`、`web/src/components/sessions/TaskProgressPanel.vue`。
+- PC 逻辑与测试包括 `web/src/composables/sessions/useAgentTaskCard.js`、`web/src/composables/sessions/useTaskElapsedTimer.js`、`web/src/composables/sessions/useTaskStagesAndCot.js`、`web/tests/waitingAsyncJobComposables.test.js`。
+
+#### 内网待执行 SQL
+本项无新增 SQL，无需回填历史数据。
+
+---
+
 ## 三、SQL 执行顺序与内网缺失 `.py` 资产说明
 
 - **数据库表结构与发版严格执行顺序**：
@@ -483,10 +500,10 @@ platform:
 
 ## 六、本地验证基线
 
-- **Java 17 平台 `mvn verify -DrunOpenSandboxLive=true`**：`BUILD SUCCESS`（**196 项测试：196 通过，0 失败，0 错误，0 跳过**；含真实 Docker OpenSandbox 隔离与非 ASCII 中文标签实测）
+- **Java 17 平台 `mvn verify -DrunOpenSandboxLive=true`** 构建成功，201 项通过，0 失败，0 错误，0 跳过，含真实 Docker OpenSandbox 隔离与非 ASCII 中文标签实测。
 - **Java 17 独立 MCP `mvn -f risk-news-mcp/pom.xml verify`**：`BUILD SUCCESS`（**2 项测试：2 通过，0 失败，0 错误，0 跳过**）
 - **前端 `web/` 回归**：
-  - `pnpm test`：**10 项测试：10 通过，0 失败，0 跳过**（`asyncJobUtils.test.js` + `waitingAsyncJobComposables.test.js`）
+  - `pnpm test` 共 18 项通过，0 失败，0 跳过（`asyncJobUtils.test.js` 和 `waitingAsyncJobComposables.test.js`）。
   - `pnpm build`：`vite build --mode production` 构建成功（0 构建错误）
 - **专项测试覆盖**：
   - `Stage4V2SeedWorkflowValidationTest`：3/3 通过（v2 YAML 合法性、5 个新版本校验和与资产复制、受控工具仅对 v2 挂载不对 v1/普通聊天挂载、v2 阶段四两节约束与 SKILL 资产零误报）
@@ -496,7 +513,7 @@ platform:
   - `SavePatrolReportToolTest`：7/7 通过
   - `ScreeningAdaptersTest`：2/2 通过
   - `AsyncServiceRuntimeTest`：6/6 通过
-  - `AsyncServiceJobEngineTest`：14/14 通过
+  - `AsyncServiceJobEngineTest` 19/19 通过，覆盖恢复、排队回滚与历史启动时间校正。
   - `OpenSandboxIsolationTest`（含真实容器 `liveDockerSandboxIsolationPythonAndCleanup` 与 `liveDockerSandboxAcceptsNonAsciiMetadataLabelsAndCleansUp`）：10/10 通过
   - `AgentScopeRuntimeSandboxSpecTest`：5/5 通过
   - `PatrolReportPdfServiceTest`：4/4 通过
