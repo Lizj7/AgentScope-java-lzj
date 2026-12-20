@@ -1,11 +1,18 @@
 import { latestStageResults, stageLabel } from '@/pages/FS_riskagent/utils/display';
 import { taskScreeningGetId } from '@/pages/FS_riskagent/utils/task-results';
+import {
+  WAITING_ASYNC_JOB_STATUS,
+  extractLatestCotPreview,
+  getAsyncJobStatusLabel,
+  parseAsyncJobProgress,
+} from '@/pages/FS_riskagent/utils/asyncJobUtils';
 
 
 const STATUS_TEXT_MAP = {
   queued: '排队中',
   succeeded: '已完成',
   running: '分析中',
+  waiting_async_job: '后台处理中',
   waiting_human: '待确认',
   failed: '执行失败',
   pending: '等待执行',
@@ -22,6 +29,7 @@ const STEP_STATUS_MAP = {
   completed: 'success',
   success: 'success',
   running: 'process',
+  waiting_async_job: 'process',
   failed: 'error',
   interrupted: 'error',
   waiting_human: 'process',
@@ -152,7 +160,7 @@ export function getTaskStageProgress(task, stageNameMap = {}, defaultTotal = DEF
   const backendTotal = Number(task?.totalStages) || 0;
   const total = Math.max(defaultTotal, backendTotal, stages.length);
   let current = stages.length;
-  if (current === 0 && ['running', 'waiting_human'].includes(task?.status)) {
+  if (current === 0 && ['running', WAITING_ASYNC_JOB_STATUS, 'waiting_human'].includes(task?.status)) {
     current = 1;
   }
   return {
@@ -201,6 +209,19 @@ export function buildTraceSummaryText(task, stageNameMap = {}, toolNameMap = {})
   const activeTool = extractActiveRunningTool(task, toolNameMap);
   const status = task.status;
 
+  if (status === WAITING_ASYNC_JOB_STATUS) {
+    const job = task.active_async_job || null;
+    const progress = parseAsyncJobProgress(job);
+    const label = getAsyncJobStatusLabel(job);
+    const parts = [label];
+    if (progress?.stageText) {
+      parts.push(progress.stageText);
+    }
+    if (progress?.countText) {
+      parts.push(`进度 ${progress.countText}`);
+    }
+    return parts.join(' · ');
+  }
   if (status === 'running') {
     if (currentStageName && activeTool) {
       return `正在推进「${currentStageName}」· 调用 ${activeTool}`;
@@ -276,7 +297,7 @@ export function useTaskDisplay() {
     const startRaw = task.startedAtStr || task.startedAt || task.createdAtStr || task.createdAt;
     const startTs = parseDateSafe(startRaw);
     if (Number.isNaN(startTs)) return '--';
-    const isActive = ['running', 'waiting_human'].includes(task.status);
+    const isActive = ['running', WAITING_ASYNC_JOB_STATUS, 'waiting_human'].includes(task.status);
     const endRaw = isActive ? Date.now() : (task.finishedAtStr || task.finishedAt || Date.now());
     const endTs = typeof endRaw === 'number' ? endRaw : parseDateSafe(endRaw);
     const ms = endTs - startTs;
@@ -379,5 +400,6 @@ export function useTaskDisplay() {
     extractActiveRunningTool,
     buildTraceSummaryText,
     getCotLiveStatusText,
+    extractLatestCotPreview,
   };
 }

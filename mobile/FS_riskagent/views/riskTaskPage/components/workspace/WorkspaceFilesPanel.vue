@@ -57,7 +57,7 @@
     <div ref="listScrollRef" class="file-list-scroll">
       <div v-if="!visibleFiles.length" class="files-empty">
         {{
-          fileScope === 'current' && ['running', 'queued', 'waiting_human'].includes(task?.status)
+          fileScope === 'current' && ['running', 'waiting_async_job', 'queued', 'waiting_human'].includes(task?.status)
             ? '任务产物（PDF 报告、Markdown 汇总等）生成后将在此展示，点击可预览。'
             : '当前筛选范围内暂无工作区产物文件。'
         }}
@@ -128,7 +128,7 @@ const {
 // 有可发送文件时允许打开发送邮件弹窗（当前任务运行中且在当前任务筛选下隐藏）
 const canSendMail = computed(() => {
   if (!visibleFiles.value.length) return false;
-  if (fileScope.value === 'current' && ['running', 'queued', 'waiting_human'].includes(task.value?.status)) {
+  if (fileScope.value === 'current' && ['running', 'waiting_async_job', 'queued', 'waiting_human'].includes(task.value?.status)) {
     return false;
   }
   return true;

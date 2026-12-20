@@ -42,8 +42,12 @@
         {{ item.updatedAtStr || item.createdAtStr }}
       </span>
       <div class="task-badges">
-        <span v-if="item.runningTaskCount > 0" class="task-badge is-running">
-          运行 {{ item.runningTaskCount }}
+        <span
+          v-if="totalRunningCount > 0"
+          class="task-badge is-running"
+          :title="runningBadgeTitle"
+        >
+          运行 {{ totalRunningCount }}
         </span>
         <span v-if="item.queuedTaskCount > 0" class="task-badge is-queued">
           排队 {{ item.queuedTaskCount }}
@@ -76,6 +80,19 @@ const isArchived = computed(
 
 // 未读红点判定
 const showUnreadDot = computed(() => hasUnread(props.item));
+
+// 合并 waiting_async_job_count 到「运行」角标，与 PC 历史侧边栏口径一致
+const totalRunningCount = computed(
+  () => (props.item?.runningTaskCount || 0) + (props.item?.waiting_async_job_count || 0)
+);
+
+const runningBadgeTitle = computed(() => {
+  const asyncCount = props.item?.waiting_async_job_count || 0;
+  if (asyncCount > 0) {
+    return `运行中 ${totalRunningCount.value}（含后台处理 ${asyncCount}）`;
+  }
+  return `运行中 ${totalRunningCount.value}`;
+});
 </script>
 
 <style scoped lang="scss">

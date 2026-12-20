@@ -2,7 +2,7 @@
 
 - **基线版本**：`5538780`（分支 `sync/20261218`，2026-12-18 内网同步大版本）
 - **数据库 DDL 变更**：**有（3 项必执行 DDL）** — ① 将 `jng_agent_stage_result.content_markdown` 从 `TEXT`（64 KB）扩容至 `MEDIUMTEXT`（16 MB）；② **V0014**（`scripts/sql/migrations/V0014__async_service_job.sql`）补充 `jng_agent_session.status` 注释、写入 `jng_runtime_lock` 哨兵行（`async_job_dispatch`/`async_job_recovery`）并新建 `jng_async_service_job` 表；③ **V0015**（`scripts/sql/migrations/V0015__patrol_customer_relation_and_path.sql`）为 `bsg_news_patrol_customers` 新增可空列 `relation_desc varchar(255)` 与 `conduction_path varchar(1000)`（均须在部署新版后端前按序执行，详见 [sync-20261218-intranet.sql](./sync-20261218-intranet.sql)）
-- **前端代码变更**：**有（M3）** — 新增 `waiting_async_job` 状态展示、轮询续拉与阶段四后端异步排查实时步骤进度条（零侵入现有聊天与人工检查点交互）
+- **前端代码变更**：**有（M3 + Item 9）** — M3 新增 `waiting_async_job` 状态展示、轮询续拉与阶段四后端异步排查实时步骤进度条；Item 9 重构 PC 双视图任务看板（含一键宽屏与 4 态筛选）、升级手机端全屏独立工作台为任务看板、统一双端「模型思考过程」默认折叠并修复手机端 `waiting_async_job` 轮询/状态漏接（纯前端改造，0 后端改动，0 新增 npm 依赖）
 - **已发布 SKILL 与智能体变更**：**原 v1 零改动，独立新增可回滚 v2** — 保留全部既有 v1 智能体与 v1 SKILL 不可变快照；发版后通过独立幂等脚本 `scripts/sql/intranet_seed_stage4_service_v2.sql` 新增 `舆情风险排查（阶段四Service化）`（`agent-risk-patrol-analyst-v2`）与独立 v2 总控/阶段四 SKILL（前 3 阶段与 v1 100% 一致，随时可切回 v1 零成本回滚）
 - **配套 SQL 与独立资产文件**：
   - [sync-20261218-intranet.sql](./sync-20261218-intranet.sql)：与分支 `sync/20261218` 对应的内网执行 SQL 总清单（含只读核查、必执行 DDL `content_markdown` + V0014 + V0015、发版后独立 v2 种子导入指引、缺失资产指引与上线后回归核验）
@@ -27,6 +27,7 @@
 | 报表导出 | 排查名单 Excel 样式与表头调整 | ✅ 已完成 | 统一各列左对齐，在用信余额表头标明单位 |
 | 报表导出 | 排查报告 PDF 新模板重构与关联关系/传导路径扩展 | ✅ 已完成 | A4 横排、双字重思源宋体真粗体、页眉居中藏青「风险部预警监测中心」、经办人反查推送人、去二章且排查名单换页、PDF 10 列 & Excel 11 列（含关联关系/传导路径） |
 | 沙箱兼容 | OpenSandbox 元数据标签合规清洗修复 | ✅ 已完成 | 兼容中文/全角等非 ASCII 智能体展示名（如 v2 `舆情风险排查（阶段四Service化）`），避免 OpenSandbox 创建沙箱报 `400 INVALID_METADATA_LABEL` |
+| 前端体验 | PC 与手机端任务看板重构 + 「模型思考过程」默认隐藏（Item 9） | ✅ 已完成 | PC 双视图看板（宽屏展开 + 4 态筛选 + 卡片快捷操作与产物芯片）、手机端全屏工作台任务看板、双端 CoT 默认收起与切换重置，修复手机端 `waiting_async_job` 轮询与误显「已终止」缺陷（0 后端改动，0 新增依赖） |
 
 ---
 
@@ -306,6 +307,41 @@
 - 测试：`src/test/java/com/hzbank/risk/newsagent/service/sandbox/opensandbox/OpenSandboxIsolationTest.java`
 - 测试：`src/test/java/com/hzbank/risk/newsagent/runtime/AgentScopeRuntimeSandboxSpecTest.java`
 - 文档：`docs/release-1218/README.md`
+
+#### 内网待执行 SQL
+无。
+
+---
+
+### （九）前端体验重构：PC 与手机端任务看板重构 + 「模型思考过程」默认隐藏（Item 9）
+
+#### 功能说明
+1. **统一 4 态筛选口径（纯前端，0 后端改动，0 新增 npm 依赖）**：
+   - PC 与手机端看板筛选统一收口为 4 个常驻 Tab：`全部` / `进行中`（含 `running`、`waiting_async_job`、`queued`）/ `已完成` / `异常中断`（`failed`、`stopped`、`cancelled`、`interrupted`）；
+   - 仅当 `waitingHuman > 0` 时动态条件展示「待确认」筛选与入口，平时不空占空间，同时保留既有 `waiting_human` 兼容代码。
+2. **PC 端任务看板重构（commit `1e8b2b2`）**：
+   - 移除 `TaskProgressPanel.vue` 顶部 `.wb-task-switcher` 小胶囊墙，升级右侧工作台为 **「任务看板 ↔ 当前详情」双视图切换 + 一键「宽屏」展开**（常规分屏单列、拖宽 ≥640px 或宽屏态自适应 2~3 列网格；单任务默认进详情、≥2 子任务默认进看板）；
+   - 聊天顶栏 `.claw-stat-badge` 改为可点击按钮，点击直达工作台看板对应筛选 Tab；
+   - 新增 `TaskBoardView.vue` 与 4 层结构 `TaskBoardCard.vue`（状态+标题+智能体 / 阶段与异步进度条 / 耗时+更新时间+PDF/Excel/MD 快捷预览下载芯片 / 停止、取消排队、重试、发邮件、查看详情）；详情顶栏改为「← 返回看板 + 任务切换下拉器」并补齐失败「重试」与「去确认」入口；
+   - `fileHelper.js` 与 `TaskMailDialog.vue` 将 `.xlsx/.xls` 细分为独立绿色 `Excel` 徽章；`useTaskStagesAndCot.js` 补齐 `props.task` 可选链空值防御。
+3. **手机端全屏工作台任务看板与 `waiting_async_job` 全链路修复（`feat(mobile)` 提交）**：
+   - 保留 `FSHeaderTagBar` 右侧入口（升级为 `工作台(N)`）打开全屏独立页面 `TaskOverviewView.vue`（`van-popup position="right" width:100% height:100%`），顶部内置分段 Tab **`任务看板 (N)` | `工作区产物 (M)`** + 4 态横向滑动筛选条 + 紧凑任务卡片（状态胶囊、异步进度条、耗时、产物快捷预览芯片、停止/重试/发邮件/查看详情），点击卡片进入全屏 `SubtaskProgressView.vue` 并保留看板筛选态；
+   - 升级 `SubtaskProgressView.vue`：补齐 `waiting_async_job` 进度区块与停止按钮、挂载默认折叠的 `ThoughtProcess.vue`（`v-if="visible"` 确保重进与切换任务均自动重置）与本任务产物快捷入口；
+   - 新增 `mobile/FS_riskagent/utils/asyncJobUtils.js`，补齐 `useTaskBoard.js`、`useConversationPolling.js`、`useTaskDisplay.js`、`useSubtaskCardView.js`、`SubtaskCard.vue`、`WorkspaceFilesPanel.vue`、`HistoryItem.vue`（合并 `waiting_async_job_count` 到「运行 N」角标），修复异步排查提前停轮询及误显「已终止」问题；
+   - `SubtaskCard.vue` 人工确认提示条条件收紧为 `isWaitingHuman && task.pendingInteraction`，防止残留陈旧审核对象误显。
+4. **「模型思考过程」默认隐藏、按需展开（PC + 手机端完全统一）**：
+   - 默认一律收起（`false`），切换任务或重进页面强制重置收起，运行中绝不自动展开，仅在折叠条刷新「模型思考过程 · 共 N 条」+ 单行实时/历史摘要预览（`extractLatestCotPreview`），整条可点击；
+   - PC 端折叠态释放空间给执行阶段与工作区产物区（`.wb-file-rows` `max-height` 提至 `210px`），展开态限高 `36% / max-height: 300px`，不再 50/50 强压阶段区；手机端 `ThoughtProcess.vue` 补齐 `task?.status` / `events?.length` 空值防御。
+
+#### 涉及文件
+- **PC 端 `web/`（commit `1e8b2b2`）**：
+  - 新增：`web/src/components/sessions/TaskBoardCard.vue`、`web/src/components/sessions/TaskBoardView.vue`
+  - 修改：`web/src/components/sessions/TaskProgressPanel.vue`、`web/src/components/sessions/TaskMailDialog.vue`、`web/src/components/sessions/AgentTaskCard.vue`、`web/src/composables/sessions/sessionTaskUtils.js`、`web/src/composables/sessions/useTaskStagesAndCot.js`、`web/src/composables/agentTask/conversation/useConversationTaskBoard.js`、`web/src/utils/fileHelper.js`、`web/src/views/agentTask/index.vue`、`web/tests/waitingAsyncJobComposables.test.js`
+- **手机端 `mobile/`（`feat(mobile)` 提交）**：
+  - 新增：`mobile/FS_riskagent/utils/asyncJobUtils.js`、`mobile/FS_riskagent/tests/asyncJobUtils.test.js`
+  - 修改：`mobile/FS_riskagent/composables/riskTaskPage/conversation/useConversationPolling.js`、`mobile/FS_riskagent/composables/riskTaskPage/conversation/useTaskBoard.js`、`mobile/FS_riskagent/composables/riskTaskPage/taskDisplay/useSubtaskCardView.js`、`mobile/FS_riskagent/composables/riskTaskPage/taskDisplay/useTaskDisplay.js`、`mobile/FS_riskagent/views/riskScreening/component/history/HistoryItem.vue`、`mobile/FS_riskagent/views/riskTaskPage/components/drawer/SubtaskProgressView.vue`、`mobile/FS_riskagent/views/riskTaskPage/components/drawer/TaskOverviewView.vue`、`mobile/FS_riskagent/views/riskTaskPage/components/task/SubtaskCard.vue`、`mobile/FS_riskagent/views/riskTaskPage/components/thought/ThoughtProcess.vue`、`mobile/FS_riskagent/views/riskTaskPage/components/workspace/WorkspaceFilesPanel.vue`、`mobile/FS_riskagent/views/riskTaskPage/index.vue`
+- **文档**：
+  - 修改：`docs/release-1218/README.md`
 
 #### 内网待执行 SQL
 无。

@@ -1,6 +1,6 @@
 import { computed, watch, onUnmounted } from 'vue';
 import { agentConversationById } from '@/pages/FS_riskagent/apis/agent';
-import { extractMessageTasks } from '@/pages/FS_riskagent/composables/riskTaskPage/taskDisplay/useTaskDisplay';
+import { needsConversationPolling } from '@/pages/FS_riskagent/utils/asyncJobUtils';
 
 /**
  * 会话与后台子任务轮询调度（单一职责）：
@@ -23,23 +23,7 @@ export function useConversationPolling({
   let generation = 0;
 
   function needsPolling(value) {
-    if (value?.status === 'running') {
-      return true;
-    }
-    if (
-      (value?.messages ?? []).some((msg) =>
-        extractMessageTasks(msg).some((t) => ['running', 'queued'].includes(t?.status))
-      )
-    ) {
-      return true;
-    }
-    if (
-      (taskBoard.value?.runningCount || 0) > 0 ||
-      (taskBoard.value?.queuedCount || 0) > 0
-    ) {
-      return true;
-    }
-    return false;
+    return needsConversationPolling(value, taskBoard.value);
   }
 
   const shouldPoll = computed(() => {

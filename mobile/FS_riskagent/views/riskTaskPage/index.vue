@@ -6,9 +6,9 @@
         :leftIcon="true"
         titleAlign="left"
         flexibleRight
-        :rightText="tasks.length > 0 ? '进入工作台' : ''"
+        :rightText="tasks.length > 0 ? `工作台(${tasks.length})` : ''"
         textColor="#1d6fe2"
-        @clickEvent="openOverview(activeTask, 'current')"
+        @clickEvent="openWorkbench('board', 'current')"
       />
     </template>
     <div class="risk-task-page" v-fs-loading="{ show: loading, loadingText: '正在加载对话...' }">
@@ -62,10 +62,11 @@
                   :active="(overviewVisible || progressVisible) && activeTask?.id === subTask.id"
                   :queuePosition="taskMetaMap[subTask.id]?.queuePosition || 0"
                   :agentName="resolveAgentName(subTask)"
+                  :activeAsyncJob="taskMetaMap[subTask.id]?.activeAsyncJob || subTask.active_async_job || null"
                   :stageNameMap="stageNameMap"
                   :toolNameMap="toolNameMap"
                   @open-progress="openTaskProgress($event, 'chat')"
-                  @open-artifacts="openOverview($event, 'current')"
+                  @open-artifacts="openTaskArtifacts"
                   @cancel="handleCancelTask"
                   @retry="handleRetryTask"
                   @review="openHumanReview"
@@ -117,7 +118,7 @@
         </template>
       </ChatBottomBar>
 
-      <!-- 全屏视图一：进度概览页（子任务清单 + 工作区产物） -->
+      <!-- 全屏视图一：独立全屏任务工作台（任务看板 | 工作区产物） -->
       <TaskOverviewView
         v-model:show="overviewVisible"
         :conversationId="conversation?.id || ''"
@@ -127,6 +128,7 @@
         :workspaceFiles="workspaceFiles"
         :stageNameMap="stageNameMap"
         :initialScope="overviewFileScope"
+        :initialTab="overviewInitialTab"
         :scopeTick="overviewScopeTick"
         @select-task="selectWorkbenchTask"
         @open-progress="openTaskProgress($event, 'overview')"
@@ -135,15 +137,19 @@
         @review-task="openHumanReview"
       />
 
-      <!-- 全屏视图二：子标题执行进度页（阶段卡片列表 + 排查名单入口） -->
+      <!-- 全屏视图二：子标题执行进度页（阶段卡片列表 + 异步进度 + 默认折叠思考过程 + 产物/名单入口） -->
       <SubtaskProgressView
         v-model:show="progressVisible"
         :activeTask="activeTask"
         :taskMetaMap="taskMetaMap"
+        :workspaceFiles="workspaceFiles"
+        :activeAsyncJob="taskMetaMap[activeTask?.id]?.activeAsyncJob || activeTask?.active_async_job || null"
         :stageNameMap="stageNameMap"
         @close="closeTaskProgress"
+        @cancel-task="handleCancelTask"
         @retry-task="handleRetryTask"
         @review-task="openHumanReview"
+        @open-artifacts="openTaskArtifacts"
       />
 
       <!-- 移动端人工确认抽屉（waiting_human） -->
@@ -249,6 +255,17 @@ const {
   closeTaskProgress,
   selectWorkbenchTask,
 } = useWorkbenchDrawer({ tasks });
+
+const overviewInitialTab = ref('board');
+
+function openWorkbench(tab = 'board', scope = 'current', task = activeTask.value) {
+  overviewInitialTab.value = tab;
+  openOverview(task, scope);
+}
+
+function openTaskArtifacts(task) {
+  openWorkbench('files', 'current', task);
+}
 
 // 4. 人工确认底部抽屉状态
 const {

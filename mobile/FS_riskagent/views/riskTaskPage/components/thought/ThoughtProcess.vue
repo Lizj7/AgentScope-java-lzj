@@ -1,14 +1,30 @@
 <template>
-  <div v-if="events.length > 0 || task.status === 'running'" class="thought-process-wrap">
-    <div class="thought-toggle" @click="handleToggle">
+  <div v-if="(events?.length || 0) > 0 || task?.status === 'running'" class="thought-process-wrap">
+    <button
+      type="button"
+      class="thought-toggle"
+      :aria-expanded="isOpen"
+      :title="previewText"
+      @click="handleToggle"
+    >
       <div class="thought-toggle-left">
-        <span class="thought-toggle-title">
-          {{ task.status === 'running' ? '模型思考过程' : '完整思考过程' }}
+        <span class="thought-title-group">
+          <van-loading
+            v-if="task?.status === 'running'"
+            size="12px"
+            color="#1d6fe2"
+            class="thought-spinner"
+          />
+          <span v-else class="thought-spark" aria-hidden="true">✦</span>
+          <span class="thought-toggle-title">模型思考过程</span>
+          <span class="thought-count-pill">共 {{ events?.length || 0 }} 条</span>
         </span>
-        <span class="thought-count-pill">{{ events.length }}</span>
-        <span v-if="cotLiveStatusText" class="thought-live-pill">
-          <van-loading size="12px" color="#1d6fe2" />
-          <span class="thought-live-text">{{ cotLiveStatusText }}</span>
+        <span
+          v-if="!isOpen"
+          class="thought-preview-text"
+          :class="{ 'is-live': task?.status === 'running' }"
+        >
+          {{ previewText }}
         </span>
       </div>
       <div class="thought-toggle-right">
@@ -18,7 +34,7 @@
           class="thought-toggle-icon"
         />
       </div>
-    </div>
+    </button>
 
     <div
       v-show="isOpen"
@@ -26,7 +42,7 @@
       class="thought-steps-scroll"
       @scroll="onScroll"
     >
-      <div v-if="!events.length && task.status === 'running'" class="thought-empty">
+      <div v-if="!events?.length && task?.status === 'running'" class="thought-empty">
         <van-loading size="14px" color="#1d6fe2" />
         <span>模型正在思考分析中，等待输出推理过程…</span>
       </div>
@@ -34,7 +50,7 @@
         <el-step
           v-for="item in events"
           :key="item.id"
-          :status="task.status === 'running' ? 'process' : 'success'"
+          :status="task?.status === 'running' ? 'process' : 'success'"
           class="thought-step"
         >
           <template #description>
@@ -58,6 +74,7 @@
 import { computed, nextTick, ref, watch } from 'vue';
 import MarkdownContent from '@/pages/FS_riskagent/component/Common/MarkdownContent.vue';
 import {
+  extractLatestCotPreview,
   formatShortTime,
   getCotLiveStatusText,
   isNearBottom,
@@ -103,14 +120,21 @@ const cotLiveStatusText = computed(() =>
   getCotLiveStatusText(props.task, events.value)
 );
 
+const previewText = computed(() =>
+  extractLatestCotPreview(
+    events.value,
+    cotLiveStatusText.value,
+    props.task?.status === 'running',
+    32
+  )
+);
+
+// 模型思考过程默认收起，且绝不在运行态下自动展开（autoExpandRunning 仅保留 prop 兼容，强制忽略自动展开）
 const isOpen = computed(() => {
   if (userToggled.value) {
     return localExpanded.value;
   }
-  if (props.autoExpandRunning && props.task?.status === 'running') {
-    return true;
-  }
-  return props.expanded;
+  return Boolean(props.expanded);
 });
 
 async function scrollToBottom() {
@@ -136,14 +160,11 @@ function handleToggle() {
 }
 
 watch(
-  () => props.messageId,
+  () => [props.messageId, props.task?.id],
   () => {
     userToggled.value = false;
     localExpanded.value = false;
     pinnedToBottom.value = true;
-    if (isOpen.value) {
-      scrollToBottom();
-    }
   }
 );
 
@@ -163,20 +184,26 @@ watch(scrollSignature, async () => {
 <style scoped lang="scss">
 .thought-process-wrap {
   margin-top: 20px;
-  padding: 20px 22px;
-  background: rgba(255, 255, 255, 0.92);
+  padding: 0;
+  background: #f8fafd;
   border: 1px solid #e6edf7;
-  border-radius: 16px;
+  border-radius: 14px;
+  overflow: hidden;
 
   .thought-toggle {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    padding: 18px 20px;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
     font-family: PingFangSC-Medium;
-    font-size: 26px;
+    font-size: 24px;
     font-weight: 500;
     color: #2c3e55;
+    text-align: left;
     cursor: pointer;
     user-select: none;
   }
@@ -189,6 +216,26 @@ watch(scrollSignature, async () => {
     flex: 1;
   }
 
+  .thought-title-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  .thought-spinner {
+    display: inline-flex;
+    flex-shrink: 0;
+  }
+
+  .thought-spark {
+    font-size: 22px;
+    color: #6a44cc;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+
   .thought-toggle-title {
     white-space: nowrap;
     flex-shrink: 0;
@@ -196,34 +243,27 @@ watch(scrollSignature, async () => {
   }
 
   .thought-count-pill {
-    font-size: 20px;
+    font-size: 19px;
     padding: 0 10px;
     border-radius: 999px;
-    background: #f0f4fa;
+    background: #edf2f9;
     color: #516680;
-    line-height: 30px;
+    line-height: 28px;
     flex-shrink: 0;
   }
 
-  .thought-live-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+  .thought-preview-text {
     min-width: 0;
-    padding: 2px 12px;
-    border-radius: 999px;
-    background: #eaf3ff;
-    border: 1px solid #cfe2ff;
-    color: #1d6fe2;
-    font-size: 20px;
-    line-height: 28px;
-  }
-
-  .thought-live-text {
+    flex: 1;
+    font-size: 21px;
+    color: #6b7d94;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    min-width: 0;
+
+    &.is-live {
+      color: #1d6fe2;
+    }
   }
 
   .thought-toggle-right {
@@ -242,8 +282,10 @@ watch(scrollSignature, async () => {
   }
 
   .thought-steps-scroll {
-    margin-top: 16px;
-    max-height: 440px;
+    padding: 16px 22px 20px;
+    border-top: 1px solid #edf2f8;
+    background: #ffffff;
+    max-height: 460px;
     overflow-y: auto;
     overflow-x: hidden;
     &::-webkit-scrollbar {

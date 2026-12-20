@@ -1,10 +1,12 @@
 <template>
   <div class="subtask-unit">
-    <!-- 上段：单行「执行过程 / 思考过程」折叠条（默认收起，点击展开 CoT 明细） -->
+    <!-- 上段：统一「模型思考过程 · 共 N 条」折叠条（默认收起，按需点击展开） -->
     <div v-if="hasTraceBar" class="mobile-cot-section" @click.stop>
-      <div
+      <button
+        type="button"
         class="mobile-cot-toggle"
         :class="{ 'is-running': isRunning }"
+        :aria-expanded="cotExpanded"
         @click="toggleCot"
       >
         <div class="mobile-cot-left">
@@ -14,15 +16,16 @@
             color="#1d6fe2"
             class="mobile-cot-spinner"
           />
-          <span v-else class="mobile-cot-dot" :class="`is-${task.status}`" />
-          <span class="mobile-cot-summary">{{ traceSummaryText }}</span>
-          <span v-if="compactElapsed" class="mobile-cot-elapsed">· {{ compactElapsed }}</span>
+          <span v-else class="mobile-cot-spark" aria-hidden="true">✦</span>
+          <span class="mobile-cot-heading">模型思考过程</span>
+          <span class="mobile-cot-count">共 {{ cotBlocks.length }} 条</span>
+          <span v-if="!cotExpanded" class="mobile-cot-summary">{{ cotPreviewText }}</span>
         </div>
         <div class="mobile-cot-right">
-          <span>{{ cotExpanded ? '收起过程' : '展开过程' }}</span>
+          <span>{{ cotExpanded ? '收起思考' : '展开思考' }}</span>
           <van-icon :name="cotExpanded ? 'arrow-up' : 'arrow-down'" class="mobile-cot-arrow" />
         </div>
-      </div>
+      </button>
 
       <div
         v-show="cotExpanded"
@@ -52,7 +55,7 @@
       :class="[`status-${task.status}`, { 'is-active': active }]"
       @click="handleCardClick"
     >
-      <div v-if="isRunning" class="card-running-progress" aria-hidden="true" />
+      <div v-if="isActiveRunning" class="card-running-progress" aria-hidden="true" />
 
       <div class="card-main">
         <!-- 左侧任务摘要区 -->
@@ -60,7 +63,7 @@
           <div class="card-head-row">
             <span class="state-pill" :class="`is-${task.status}`">
               <van-loading
-                v-if="isRunning"
+                v-if="isActiveRunning"
                 size="12px"
                 color="#1d6fe2"
                 class="state-loading"
@@ -78,8 +81,8 @@
 
         <!-- 右侧按状态区分的快捷操作区 -->
         <div class="card-right-actions" @click.stop>
-          <!-- 分析中：阶段X/4 + 停止 -->
-          <template v-if="isRunning">
+          <!-- 分析中 / 后台异步排查中：阶段X/4 + 停止 -->
+          <template v-if="isActiveRunning">
             <button
               type="button"
               class="action-btn is-stage"
@@ -167,6 +170,28 @@
         </div>
       </div>
 
+      <!-- 后台异步作业实时进度条（waiting_async_job） -->
+      <div v-if="isWaitingAsyncJob" class="async-progress-box">
+        <div class="async-progress-head">
+          <span class="async-progress-label">
+            {{ asyncJobProgress?.stageText || `${displayStatusText}，等待后台服务返回…` }}
+          </span>
+          <span v-if="asyncJobProgress?.hasCount" class="async-progress-num">
+            {{ asyncJobProgress.countText }}
+          </span>
+        </div>
+        <div
+          class="async-progress-bar"
+          :class="{ 'is-indeterminate': !asyncJobProgress?.hasCount }"
+        >
+          <span
+            v-if="asyncJobProgress?.hasCount"
+            class="async-progress-fill"
+            :style="{ width: `${asyncJobProgress.percent}%` }"
+          />
+        </div>
+      </div>
+
       <!-- 阶段进度胶囊链（紧凑单行/换行展示） -->
       <div
         v-if="stageSteps.length && !isQueued"
@@ -195,7 +220,7 @@
 
       <!-- 待人工确认提示条 -->
       <div
-        v-if="task.pendingInteraction"
+        v-if="isWaitingHuman && task.pendingInteraction"
         class="review-banner"
         @click.stop="$emit('review', task)"
       >
@@ -233,6 +258,10 @@ const props = defineProps({
     type: String,
     default: '',
   },
+  activeAsyncJob: {
+    type: Object,
+    default: null,
+  },
   stageNameMap: {
     type: Object,
     default: () => ({}),
@@ -253,16 +282,19 @@ const emit = defineEmits([
 
 const {
   isRunning,
+  isWaitingAsyncJob,
+  isActiveRunning,
   isCompleted,
   isWaitingHuman,
   isQueued,
   isFailed,
+  asyncJobProgress,
   compactElapsed,
   displayStatusText,
   stageSteps,
   stageProgress,
-  traceSummaryText,
   cotBlocks,
+  cotPreviewText,
   hasTraceBar,
   cotExpanded,
   cotScrollRef,
@@ -293,17 +325,24 @@ function handleCardClick() {
 }
 
 .mobile-cot-toggle {
+  width: 100%;
+  border: 1px solid #e6edf7;
+  border-radius: 12px;
+  background: #f8fafd;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 4px 2px;
-  color: #5b6d85;
-  font-size: 22px;
-  line-height: 30px;
+  padding: 12px 16px;
+  color: #3f5571;
+  font-size: 21px;
+  line-height: 28px;
+  text-align: left;
 
   &.is-running {
-    color: #2460c4;
+    color: #1d6fe2;
+    border-color: #cfe2ff;
+    background: #f5f9ff;
   }
 }
 
@@ -320,25 +359,28 @@ function handleCardClick() {
   display: inline-flex;
 }
 
-.mobile-cot-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
+.mobile-cot-spark {
+  font-size: 20px;
+  color: #6a44cc;
   flex-shrink: 0;
-  background: #9aa8bd;
+  line-height: 1;
+}
 
-  &.is-succeeded,
-  &.is-completed,
-  &.is-success {
-    background: #1ea85a;
-  }
-  &.is-waiting_human {
-    background: #ef6c00;
-  }
-  &.is-failed,
-  &.is-interrupted {
-    background: #df3232;
-  }
+.mobile-cot-heading {
+  font-weight: 600;
+  color: #2c3e55;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mobile-cot-count {
+  font-size: 19px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: #edf2f9;
+  color: #516680;
+  line-height: 26px;
+  flex-shrink: 0;
 }
 
 .mobile-cot-summary {
@@ -346,7 +388,9 @@ function handleCardClick() {
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
-  font-weight: 500;
+  flex: 1;
+  font-size: 20px;
+  color: #6b7d94;
 }
 
 .mobile-cot-elapsed {
@@ -455,7 +499,8 @@ function handleCardClick() {
   box-shadow: 0 4px 14px rgba(59, 126, 255, 0.08);
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
 
-  &.status-running {
+  &.status-running,
+  &.status-waiting_async_job {
     border-color: #b7d2fc;
     background: linear-gradient(180deg, #f6faff 0%, #ffffff 35%);
   }
@@ -540,7 +585,8 @@ function handleCardClick() {
     display: inline-flex;
   }
 
-  &.is-running {
+  &.is-running,
+  &.is-waiting_async_job {
     background: #e8f3ff;
     color: #1d6fe2;
   }
@@ -655,6 +701,68 @@ function handleCardClick() {
   }
 }
 
+.async-progress-box {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #f5f9ff;
+  border: 1px solid #cfe2ff;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.async-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 21px;
+  color: #244b7d;
+}
+
+.async-progress-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.async-progress-num {
+  flex-shrink: 0;
+  font-weight: 600;
+  color: #1d6fe2;
+  font-variant-numeric: tabular-nums;
+}
+
+.async-progress-bar {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background: #e1ecfc;
+  overflow: hidden;
+
+  &.is-indeterminate::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: -38%;
+    width: 38%;
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, rgba(43, 123, 243, 0.15), #2b7bf3, #52a4ff, rgba(43, 123, 243, 0.15));
+    animation: mobileCardProgressSlide 1.8s ease-in-out infinite;
+  }
+}
+
+.async-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #2b7bf3, #52a4ff);
+  transition: width 0.25s ease;
+}
+
 /* 底部阶段进度胶囊 */
 .stage-pills-strip {
   display: flex;
@@ -683,7 +791,8 @@ function handleCardClick() {
     color: #1a864a;
   }
 
-  &.step-running {
+  &.step-running,
+  &.step-waiting_async_job {
     background: #e9f3ff;
     border-color: #b7d4ff;
     color: #1964d6;
@@ -716,7 +825,8 @@ function handleCardClick() {
   flex-shrink: 0;
   background: #9aa8bd;
 
-  &.dot-running {
+  &.dot-running,
+  &.dot-waiting_async_job {
     background: #2678f3;
     box-shadow: 0 0 0 4px rgba(38, 120, 243, 0.22);
     animation: mobileStagePulse 1.4s ease-in-out infinite;
