@@ -303,13 +303,18 @@ public class RuntimeCommandService {
                 sessionId,
                 previousSandboxId);
         // 事务提交后再销毁 OpenSandbox 容器并触发 NAS 归档，确保 DB stopped 状态先于容器终止对其他副本可见。
+        final String runId = sessionCommandRepository.findLatestRunId(sessionId);
         final String operNo = session.operNo();
-        final String conv = executionCoordinator.findBoundConversationId(sessionId);
+        String boundConversation = executionCoordinator.findBoundConversationId(sessionId);
+        final String conv =
+                boundConversation != null && !boundConversation.isBlank()
+                        ? boundConversation
+                        : resolveConversationId(session);
         runAfterTransactionCommit(
                 () -> {
                     openSandboxLifecycleManager.killSandboxQuietly(previousSandboxId);
                     try {
-                        runArchiveService.archive(sessionId, operNo, conv);
+                        runArchiveService.archive(sessionId, runId, operNo, conv);
                     } catch (RuntimeException e) {
                         LOGGER.warn("[NAS-ARCHIVE] submit failed for session {}", sessionId, e);
                     }

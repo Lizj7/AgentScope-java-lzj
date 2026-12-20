@@ -44,6 +44,7 @@ public class SessionExecutionCoordinator {
 
     private final ApplicationEventPublisher eventPublisher;
 
+    /** 注入运行线程池、心跳调度器及终态归档服务。 */
     public SessionExecutionCoordinator(
             @Qualifier("agentRuntimeExecutor") TaskExecutor executor,
             @Qualifier("agentRuntimeHeartbeatScheduler") TaskScheduler heartbeatScheduler,
@@ -246,6 +247,7 @@ public class SessionExecutionCoordinator {
         try {
             runArchiveService.archiveSync(
                     checkpoint.sessionId(),
+                    checkpoint.runId(),
                     checkpoint.operNo(),
                     checkpoint.conversationId());
         } catch (RuntimeException e) {

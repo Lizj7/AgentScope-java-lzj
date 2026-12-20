@@ -153,7 +153,8 @@ public class SupervisorWorkspaceService {
     /**
      * 按路径或产物 ID 分页读取文本或 PDF 提取文本（强制归属与路径穿越校验）。
      *
-     * @param target 支持 {@code artifact:<artifactId>}、{@code art-...}、{@code supervisor/<rel>}、{@code tasks/<sessionId>/output/<file>}
+     * @param target 支持 {@code artifact:<artifactId>}、{@code art-...}、{@code supervisor/<rel>}、
+     *               {@code tasks/<sessionId>/output/<file>}
      */
     public Map<String, Object> readWorkspaceFile(
             String operNo, String conversationId, String target, Integer startLine, Integer lineLimit) {
@@ -256,8 +257,10 @@ public class SupervisorWorkspaceService {
         } catch (Exception e) {
             throw new IllegalStateException("写入主智能体工作区文件失败: " + e.getMessage(), e);
         }
-        String normalizedRel = resolveSupervisorRoot(operNo, conversationId).relativize(target).toString().replace('\\', '/');
-        String artifactId = mirrorSupervisorDocToArchive(operNo, conversationId, target.getFileName().toString(), normalizedRel, bytes, safeContent);
+        String normalizedRel =
+                resolveSupervisorRoot(operNo, conversationId).relativize(target).toString().replace('\\', '/');
+        String artifactId = mirrorSupervisorDocToArchive(
+                operNo, conversationId, target.getFileName().toString(), normalizedRel, bytes, safeContent);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("path", "supervisor/" + normalizedRel);
@@ -278,7 +281,8 @@ public class SupervisorWorkspaceService {
         }
         Path target = resolveSupervisorWritablePath(operNo, conversationId, relativePath);
         if (!Files.isRegularFile(target)) {
-            throw new IllegalArgumentException("待编辑文件不存在: supervisor/" + relativePath + "，请先确认路径或使用 workspace_write_file 创建。");
+            throw new IllegalArgumentException(
+                    "待编辑文件不存在: supervisor/" + relativePath + "，请先确认路径或使用 workspace_write_file 创建。");
         }
         String existing;
         try {
@@ -305,8 +309,10 @@ public class SupervisorWorkspaceService {
         } catch (Exception e) {
             throw new IllegalStateException("保存编辑后的文件失败: " + e.getMessage(), e);
         }
-        String normalizedRel = resolveSupervisorRoot(operNo, conversationId).relativize(target).toString().replace('\\', '/');
-        String artifactId = mirrorSupervisorDocToArchive(operNo, conversationId, target.getFileName().toString(), normalizedRel, bytes, updated);
+        String normalizedRel =
+                resolveSupervisorRoot(operNo, conversationId).relativize(target).toString().replace('\\', '/');
+        String artifactId = mirrorSupervisorDocToArchive(
+                operNo, conversationId, target.getFileName().toString(), normalizedRel, bytes, updated);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("path", "supervisor/" + normalizedRel);
@@ -402,8 +408,10 @@ public class SupervisorWorkspaceService {
         }
 
         // 3. 补齐仅存于受控归档索引中的历史产物（去重，不覆盖已有 output/ 或 supervisor/ 条目）
-        for (JngTaskArtifactEntity art :
-                supervisorTaskRepository.listArtifactsByConversation(conversationId)) {
+        // 索引按创建时间升序返回。工作区文件缺失时，同名文件选最近一次归档。
+        List<JngTaskArtifactEntity> archived = supervisorTaskRepository.listArtifactsByConversation(conversationId);
+        for (int index = archived.size() - 1; index >= 0; index--) {
+            JngTaskArtifactEntity art = archived.get(index);
             String sid = art.getTaskSessionId() == null ? "supervisor" : art.getTaskSessionId();
             String key = sid + "::" + art.getFileName();
             dedup.putIfAbsent(
@@ -665,6 +673,7 @@ public class SupervisorWorkspaceService {
         }
     }
 
+    /** 按操作员和对话定位主智能体工作目录。 */
     private Path resolveSupervisorRoot(String operNo, String conversationId) {
         return Path.of(
                         workspaceRoot,
@@ -675,6 +684,7 @@ public class SupervisorWorkspaceService {
                 .normalize();
     }
 
+    /** 按操作员和对话定位子任务根目录。 */
     private Path resolveConversationTasksRoot(String operNo, String conversationId) {
         return Path.of(
                         workspaceRoot,
@@ -685,6 +695,7 @@ public class SupervisorWorkspaceService {
                 .normalize();
     }
 
+    /** 清洗路径段，缺失时使用默认目录名。 */
     private String sanitizeSegment(String value) {
         if (value == null || value.isBlank()) {
             return "default";
@@ -692,6 +703,7 @@ public class SupervisorWorkspaceService {
         return value.replaceAll("[^A-Za-z0-9._-]", "_");
     }
 
+    /** 读取文件大小，无法获取时返回零。 */
     private long safeSize(Path path) {
         try {
             return Files.size(path);
@@ -700,6 +712,7 @@ public class SupervisorWorkspaceService {
         }
     }
 
+    /** 读取并格式化文件修改时间，无法获取时返回空串。 */
     private String safeLastModified(Path path) {
         try {
             Instant instant = Files.getLastModifiedTime(path).toInstant();
@@ -709,6 +722,7 @@ public class SupervisorWorkspaceService {
         }
     }
 
+    /** 统计待替换文本不重叠的匹配次数。 */
     private int countOccurrences(String text, String sub) {
         int count = 0;
         int idx = 0;
@@ -719,6 +733,7 @@ public class SupervisorWorkspaceService {
         return count;
     }
 
+    /** 按文件扩展名推断预览与下载的媒体类型。 */
     private String guessMediaType(String fileName) {
         String lower = fileName == null ? "" : fileName.toLowerCase(Locale.ROOT);
         if (lower.endsWith(".pdf")) {
@@ -745,6 +760,7 @@ public class SupervisorWorkspaceService {
         return "text/plain";
     }
 
+    /** 按文件名识别报告、名单与新旧格式的分析过程。 */
     String classifyOutputCategory(String fileName) {
         String lower = fileName == null ? "" : fileName.toLowerCase(Locale.ROOT);
         if (lower.endsWith(".pdf")) {
@@ -762,6 +778,7 @@ public class SupervisorWorkspaceService {
         return "OUTPUT_FILE";
     }
 
+    /** 确定工作区列表中各类文件的展示顺序。 */
     private int categorySortOrder(String category) {
         if (category == null) {
             return 50;
@@ -777,6 +794,7 @@ public class SupervisorWorkspaceService {
         };
     }
 
+    /** 截断工作区摘要并标记省略部分。 */
     private String truncate(String text, int maxLen) {
         if (text == null) {
             return "";
@@ -784,6 +802,7 @@ public class SupervisorWorkspaceService {
         return text.length() <= maxLen ? text : text.substring(0, maxLen) + "...";
     }
 
+    /** 计算归档内容的 SHA-256 校验值。 */
     private String sha256Hex(byte[] bytes) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
@@ -793,10 +812,13 @@ public class SupervisorWorkspaceService {
         }
     }
 
+    /** 已校验归属和路径的工作区读取目标。 */
     private record ResolvedReadTarget(Path path, String fileName, boolean writable) {}
 
+    /** 归档下载所需的产物元数据与物理路径。 */
     public record ResolvedArtifactDownload(JngTaskArtifactEntity artifact, Path physicalPath) {}
 
+    /** 统一工作区列表中的文件及其读取目标。 */
     public record WorkspaceFileItem(
             String target,
             String sessionId,
@@ -806,6 +828,7 @@ public class SupervisorWorkspaceService {
             String category,
             String updatedAt) {}
 
+    /** 预览与下载需要的文件路径、名称和媒体类型。 */
     public record ResolvedFileStream(Path physicalPath, String fileName, String mediaType) {}
 
     /** 工作区文件下载结果记录：文件名 + 字节内容。 */

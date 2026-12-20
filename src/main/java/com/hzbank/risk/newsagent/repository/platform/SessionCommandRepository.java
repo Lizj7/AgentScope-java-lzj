@@ -155,6 +155,11 @@ public class SessionCommandRepository {
                                         data.getConversationId()));
     }
 
+    /** 在停止事务持有会话锁期间取得本次运行 ID，供提交后的异步归档使用。 */
+    public String findLatestRunId(String sessionId) {
+        return jngAgentRunMapper.findLatestRunIdBySessionId(sessionId);
+    }
+
     /** 按人工交互 ID 加悲观行锁查询。 */
     public Optional<LockedInteraction> lockInteraction(String interactionId) {
         return jngHumanInteractionMapper.lockInteractionById(interactionId).stream()

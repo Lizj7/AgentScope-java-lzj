@@ -1,6 +1,7 @@
 package com.hzbank.risk.newsagent.service.platform;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hzbank.risk.newsagent.entity.platform.BsgNewsPatrolCustomersEntity;
 import com.hzbank.risk.newsagent.entity.platform.BsgNewsPatrolReportEntity;
@@ -59,6 +60,8 @@ public class RunArchiveService {
     /** 单文本归档文件上限字节，超出截断尾部并加 [TRUNCATED] 标记。默认 50MB。 */
     private static final long MAX_FILE_BYTES = 52_428_800L;
 
+    private static final String ANALYSIS_SUFFIX = "_分析过程.md";
+
     /** 排查名单 Excel 资源/产物类型标识（满足 jng_file_asset.resource_type varchar(20)）。 */
     private static final String RESOURCE_TYPE_REPORT_XLSX = "REPORT_XLSX";
 
@@ -89,8 +92,8 @@ public class RunArchiveService {
     @Value("${nas.read}")
     private String archiveRoot;
 
-    /** 进程内幂等去重：防止 interrupt 路径与纯 DB 停止路径对同一 session 双触发。 */
-    private final Set<String> archivedSessions = ConcurrentHashMap.newKeySet();
+    /** 仅保留正在归档的运行，已完成的运行由持久化产物索引去重。 */
+    private final Set<String> archivingRuns = ConcurrentHashMap.newKeySet();
 
     /**
      * 【异步执行 | @Async 线程池: nasArchiveExecutor】
@@ -98,34 +101,50 @@ public class RunArchiveService {
      */
     @Async("nasArchiveExecutor")
     public void archive(String sessionId, String operNo, String conversationId) {
-        archiveSync(sessionId, operNo, conversationId);
+        archiveSync(sessionId, null, operNo, conversationId);
+    }
+
+    /**
+     * 【异步执行 | @Async 线程池: nasArchiveExecutor】
+     * 指定运行记录 ID 的会话终态 NAS 归档入口。
+     */
+    @Async("nasArchiveExecutor")
+    public void archive(String sessionId, String runId, String operNo, String conversationId) {
+        archiveSync(sessionId, runId, operNo, conversationId);
+    }
+
+    /**
+     * 【同步执行】
+     * 会话终态 NAS 归档入口（兼容未传入 runId 的历史调用方）。
+     */
+    public void archiveSync(String sessionId, String operNo, String conversationId) {
+        archiveSync(sessionId, null, operNo, conversationId);
     }
 
     /**
      * 【同步执行】
      * 会话终态 NAS 归档入口。由 SessionExecutionCoordinator（succeeded/failed/interrupt-stopped）
-     * 在释放计算槽位前同步触发，保证任务到达终态时分析过程与 PDF 报告已完整落库；
-     * 内部进程级幂等去重，异常仅记日志不回抛主流程。
+     * 在释放计算槽位前同步触发，保证任务到达终态时分析过程与 PDF/Excel 报告已完整落库；
+     * 内部按 (sessionId, runId) 做进程级与跨副本幂等去重，异常仅记日志不回抛主流程。
      */
-    public void archiveSync(String sessionId, String operNo, String conversationId) {
+    public void archiveSync(String sessionId, String runId, String operNo, String conversationId) {
         if (sessionId == null || sessionId.isBlank()) {
             return;
         }
-        if (!archivedSessions.add(sessionId)) {
-            log.debug("[NAS-ARCHIVE] session {} already archived in this JVM, skip", sessionId);
+        String normalizedRunId = runId == null || runId.isBlank() ? null : runId.trim();
+        String dedupKey = normalizedRunId == null ? sessionId : sessionId + ":" + normalizedRunId;
+        if (!archivingRuns.add(dedupKey)) {
+            log.debug("[NAS-ARCHIVE] session {} run={} archive in progress in this JVM, skip",
+                    sessionId, normalizedRunId);
             return;
         }
-        // 跨副本快路径去重：若其他副本已完成 ANALYSIS 归档则直接跳过，避免重复触发 LLM 短标题生成与 PDF 渲染
-        if (supervisorTaskRepository != null
-                && supervisorTaskRepository.hasArchivedArtifact(sessionId, "ANALYSIS")) {
-            log.info("[NAS-ARCHIVE] session {} already archived by another replica, skip", sessionId);
-            return;
-        }
-        if (conversationId == null || conversationId.isBlank()) {
-            conversationId = lookupConversationId(sessionId);
-        }
-        final String resolvedConversationId = conversationId;
         try {
+            // 锁外先检查已完成的归档，避免重复生成标题和渲染文件。
+            if (isAlreadyArchived(sessionId, normalizedRunId)) {
+                return;
+            }
+            String resolvedConversationId = conversationId == null || conversationId.isBlank()
+                    ? lookupConversationId(sessionId) : conversationId;
             // 1. 聚合查询会话、阶段产物与最新事件（锁外只读，避免拉长数据库锁持有时间）
             List<AgentSessionSummaryProjection> sessions = sessionMapper.findSummaryById(sessionId, null);
             AgentSessionSummaryProjection sessionSummary = sessions.isEmpty() ? null : sessions.get(0);
@@ -143,7 +162,7 @@ public class RunArchiveService {
             String processMarkdown =
                     renderProcessArchive(
                             sessionId, operNo, resolvedConversationId, sessionSummary, stages, events);
-            String mdFileName = compactBaseName + "_分析过程.md";
+            String mdFileName = compactBaseName + ANALYSIS_SUFFIX;
             Path wsMdPath = resolveWorkspaceOutputPath(sessionId, operNo, resolvedConversationId, mdFileName);
             Path archiveMdPath =
                     resolveArchiveArtifactPath(sessionId, operNo, resolvedConversationId, artifactId, mdFileName);
@@ -153,6 +172,7 @@ public class RunArchiveService {
             boolean claimedAndPersisted =
                     persistAnalysisArchiveIdempotently(
                             sessionId,
+                            normalizedRunId,
                             operNo,
                             resolvedConversationId,
                             artifactId,
@@ -165,15 +185,19 @@ public class RunArchiveService {
                             mdBytes);
             if (!claimedAndPersisted) {
                 log.info(
-                        "[NAS-ARCHIVE] session {} archived concurrently by another replica, skip duplicate write",
-                        sessionId);
+                        "[NAS-ARCHIVE] session {} run={} archived concurrently by another replica, "
+                                + "skip duplicate write",
+                        sessionId,
+                        normalizedRunId);
                 return;
             }
-            log.info("[NAS-ARCHIVE] session {} process archived to {} (ws={})", sessionId, archiveMdPath, wsMdPath);
+            log.info("[NAS-ARCHIVE] session {} run={} process archived to {} (ws={})",
+                    sessionId, normalizedRunId, archiveMdPath, wsMdPath);
 
             // 4. 生成并归档排查报告 PDF 与排查名单 Excel（含分析总结 + 排查客户名单）
             archivePatrolOutputsIfApplicable(
                     sessionId,
+                    normalizedRunId,
                     operNo,
                     resolvedConversationId,
                     compactBaseName,
@@ -181,21 +205,35 @@ public class RunArchiveService {
                     stages);
         } catch (Exception e) {
             log.error(
-                    "[NAS-ARCHIVE] failed for session {} operNo={} conv={}",
+                    "[NAS-ARCHIVE] failed for session {} run={} operNo={} conv={}",
                     sessionId,
+                    normalizedRunId,
                     operNo,
-                    resolvedConversationId,
+                    conversationId,
                     e);
+        } finally {
+            archivingRuns.remove(dedupKey);
         }
     }
 
+    /** 判断本次 run（未传 runId 时按 sessionId）是否已完成 ANALYSIS 受控归档。 */
+    private boolean isAlreadyArchived(String sessionId, String runId) {
+        if (supervisorTaskRepository == null) {
+            return false;
+        }
+        return runId == null
+                ? supervisorTaskRepository.hasArchivedArtifact(sessionId, "ANALYSIS")
+                : supervisorTaskRepository.hasArchivedArtifactForRun(sessionId, runId, "ANALYSIS");
+    }
+
     /**
-     * 在 {@code jng_agent_session} 行锁内二次确认尚无 ANALYSIS 归档后，写入 NAS 文件并登记资产与产物索引。
+     * 在 {@code jng_agent_session} 行锁内二次确认尚无本次 run 的 ANALYSIS 归档后，写入 NAS 文件并登记资产与产物索引。
      *
      * @return true 表示本副本成功落盘并登记；false 表示并发场景下已被其他副本先行归档
      */
     private boolean persistAnalysisArchiveIdempotently(
             String sessionId,
+            String runId,
             String operNo,
             String conversationId,
             String artifactId,
@@ -209,6 +247,7 @@ public class RunArchiveService {
         if (transactions == null) {
             writeAndRegisterAnalysisArchive(
                     sessionId,
+                    runId,
                     operNo,
                     conversationId,
                     artifactId,
@@ -225,12 +264,12 @@ public class RunArchiveService {
                 transactions.execute(
                         status -> {
                             sessionMapper.lockSessionId(sessionId);
-                            if (supervisorTaskRepository != null
-                                    && supervisorTaskRepository.hasArchivedArtifact(sessionId, "ANALYSIS")) {
+                            if (isAlreadyArchived(sessionId, runId)) {
                                 return false;
                             }
                             writeAndRegisterAnalysisArchive(
                                     sessionId,
+                                    runId,
                                     operNo,
                                     conversationId,
                                     artifactId,
@@ -249,6 +288,7 @@ public class RunArchiveService {
     /** 写入分析过程 Markdown 到 NAS 工作区/受控归档目录并登记 jng_file_asset 与 jng_task_artifact。 */
     private void writeAndRegisterAnalysisArchive(
             String sessionId,
+            String runId,
             String operNo,
             String conversationId,
             String artifactId,
@@ -278,6 +318,7 @@ public class RunArchiveService {
                 operNo,
                 conversationId,
                 sessionId,
+                runId,
                 sessionSummary == null ? null : sessionSummary.getCurrentStage(),
                 "ANALYSIS",
                 mdFileName,
@@ -298,6 +339,7 @@ public class RunArchiveService {
      */
     private void archivePatrolOutputsIfApplicable(
             String sessionId,
+            String runId,
             String operNo,
             String conversationId,
             String compactBaseName,
@@ -333,6 +375,7 @@ public class RunArchiveService {
 
         archiveReportPdf(
                 sessionId,
+                runId,
                 operNo,
                 conversationId,
                 compactBaseName,
@@ -342,6 +385,7 @@ public class RunArchiveService {
                 customers);
         archivePatrolListExcel(
                 sessionId,
+                runId,
                 operNo,
                 conversationId,
                 compactBaseName,
@@ -352,6 +396,7 @@ public class RunArchiveService {
     /** 生成并归档终态排查报告 PDF。 */
     private void archiveReportPdf(
             String sessionId,
+            String runId,
             String operNo,
             String conversationId,
             String compactBaseName,
@@ -402,6 +447,7 @@ public class RunArchiveService {
                     operNo,
                     conversationId,
                     sessionId,
+                    runId,
                     sessionSummary == null ? null : sessionSummary.getCurrentStage(),
                     "REPORT_PDF",
                     pdfFileName,
@@ -425,6 +471,7 @@ public class RunArchiveService {
     /** 生成并归档终态排查名单 Excel（列名与顺序严格对齐排查报告 PDF）。 */
     private void archivePatrolListExcel(
             String sessionId,
+            String runId,
             String operNo,
             String conversationId,
             String compactBaseName,
@@ -455,6 +502,7 @@ public class RunArchiveService {
                     operNo,
                     conversationId,
                     sessionId,
+                    runId,
                     sessionSummary == null ? null : sessionSummary.getCurrentStage(),
                     RESOURCE_TYPE_REPORT_XLSX,
                     xlsxFileName,
@@ -481,9 +529,20 @@ public class RunArchiveService {
         return "排查名单共 " + customers.size() + " 户客户";
     }
 
-    /** 基于会话标题压缩生成适合文件名与工作区展示的紧凑短标题（≤ 16 字，无非法字符）。 */
+    /** 重试时复用首次归档的输出文件名，避免重新生成短标题后工作区同时展示两套名单。 */
     private String resolveCompactBaseName(String sessionId, AgentSessionSummaryProjection summary) {
         try {
+            JngFileAssetEntity previous = fileAssetMapper.selectOne(
+                    new LambdaQueryWrapper<JngFileAssetEntity>()
+                            .eq(JngFileAssetEntity::getSessionId, sessionId)
+                            .eq(JngFileAssetEntity::getResourceType, "ANALYSIS")
+                            .orderByDesc(JngFileAssetEntity::getCreatedAt)
+                            .last("LIMIT 1"));
+            String name = previous == null ? null : previous.getRelativePath();
+            if (name != null && name.endsWith(ANALYSIS_SUFFIX) && name.length() > ANALYSIS_SUFFIX.length()
+                    && !name.contains("/") && !name.contains("\\")) {
+                return name.substring(0, name.length() - ANALYSIS_SUFFIX.length());
+            }
             String rawTitle = summary != null ? summary.getTitle() : null;
             if (rawTitle == null || rawTitle.isBlank()) {
                 JngAgentSessionEntity session =
@@ -695,14 +754,17 @@ public class RunArchiveService {
         }
     }
 
+    /** 为空白字段提供 Markdown 占位符。 */
     private String orDash(String v) {
         return v == null || v.isBlank() ? "-" : v;
     }
 
+    /** 格式化归档时间，缺失时显示短横线。 */
     private String fmtTs(LocalDateTime t) {
         return t == null ? "-" : TS.format(t);
     }
 
+    /** 缩进阶段产物 JSON，解析失败时保留原文。 */
     private String prettyJson(String json) {
         if (json == null || json.isBlank()) {
             return "(empty)\n";
@@ -714,6 +776,7 @@ public class RunArchiveService {
         }
     }
 
+    /** 将事件载荷压缩为单行 JSON。 */
     private String compactJson(String json) {
         if (json == null || json.isBlank()) {
             return "{}";
@@ -731,6 +794,7 @@ public class RunArchiveService {
             String operNo,
             String conversationId,
             String sessionId,
+            String runId,
             String stageCode,
             String artifactType,
             String fileName,
@@ -747,6 +811,9 @@ public class RunArchiveService {
             art.setOperNo(operNo == null || operNo.isBlank() ? "default" : operNo);
             art.setConversationId(conversationId == null || conversationId.isBlank() ? "default" : conversationId);
             art.setTaskSessionId(sessionId);
+            if (runId != null && !runId.isBlank()) {
+                art.setRunId(runId);
+            }
             art.setStageCode(stageCode);
             art.setArtifactType(artifactType);
             art.setFileName(fileName);
@@ -761,6 +828,7 @@ public class RunArchiveService {
         }
     }
 
+    /** 优先提取末阶段摘要，缺失时截取会话输出。 */
     private String extractBriefSummary(
             List<JngAgentStageResultEntity> stages, AgentSessionSummaryProjection sessionSummary) {
         if (stages != null && !stages.isEmpty()) {
@@ -776,6 +844,7 @@ public class RunArchiveService {
         return "";
     }
 
+    /** 计算归档内容的 SHA-256 校验值。 */
     private String sha256Hex(byte[] bytes) {
         try {
             java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
@@ -795,9 +864,23 @@ public class RunArchiveService {
             int sizeBytes,
             String fileUrl) {
         try {
+            // 同一会话的 relative_path 唯一。只刷新下载索引，历史文件仍由各自的 artifactId 定位。
+            String owner = conversationId == null || conversationId.isBlank() ? "default" : conversationId;
+            int refreshed = fileAssetMapper.update(
+                    new LambdaUpdateWrapper<JngFileAssetEntity>()
+                            .eq(JngFileAssetEntity::getSessionId, sessionId)
+                            .eq(JngFileAssetEntity::getRelativePath, relativePath)
+                            .eq(JngFileAssetEntity::getResourceType, resourceType)
+                            .set(JngFileAssetEntity::getConversationId, owner)
+                            .set(JngFileAssetEntity::getMediaType, mediaType)
+                            .set(JngFileAssetEntity::getSizeBytes, sizeBytes)
+                            .set(JngFileAssetEntity::getFileUrl, fileUrl));
+            if (refreshed > 0) {
+                return;
+            }
             JngFileAssetEntity asset = new JngFileAssetEntity();
             asset.setId(IdGenerator.fileAssetId());
-            asset.setConversationId(conversationId == null || conversationId.isBlank() ? "default" : conversationId);
+            asset.setConversationId(owner);
             asset.setSessionId(sessionId);
             asset.setResourceType(resourceType);
             asset.setRelativePath(relativePath);

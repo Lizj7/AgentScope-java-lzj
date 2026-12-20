@@ -4,11 +4,16 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hzbank.risk.newsagent.common.platform.constant.RecordStatus;
 import com.hzbank.risk.newsagent.config.platform.PlatformProperties;
 import com.hzbank.risk.newsagent.config.platform.SupervisorProperties;
+import com.hzbank.risk.newsagent.dto.platform.SessionViews.AgentSessionView;
 import com.hzbank.risk.newsagent.entity.platform.JngAgentRunEntity;
 import com.hzbank.risk.newsagent.entity.platform.JngAgentSessionEntity;
+import com.hzbank.risk.newsagent.mapper.platform.JngAgentRunEventMapper;
 import com.hzbank.risk.newsagent.mapper.platform.JngAgentRunMapper;
+import com.hzbank.risk.newsagent.mapper.platform.JngAgentStageResultMapper;
 import com.hzbank.risk.newsagent.mapper.platform.JngAgentSessionMapper;
+import com.hzbank.risk.newsagent.mapper.platform.JngFileAssetMapper;
 import com.hzbank.risk.newsagent.mapper.platform.JngRuntimeLockMapper;
+import com.hzbank.risk.newsagent.mapper.platform.projection.AgentSessionSummaryProjection;
 import com.hzbank.risk.newsagent.mapper.platform.projection.ExpiredSessionProjection;
 import com.hzbank.risk.newsagent.repository.platform.SessionCommandRepository;
 import com.hzbank.risk.newsagent.repository.platform.SessionCommandRepository.LockedSession;
@@ -36,6 +41,7 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.core.task.TaskRejectedException;
 import org.springframework.scheduling.TaskScheduler;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
@@ -58,6 +64,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -228,6 +235,7 @@ class MultiReplicaRuntimeControlTest {
         coordinator.submitCheckpointAsync(checkpoint);
 
         verify(mockAgent).interrupt("platform", "sess-hb");
+        verify(archiveService).archiveSync("sess-hb", "run-hb", "op01", "conv-1");
     }
 
     @Test
@@ -287,11 +295,13 @@ class MultiReplicaRuntimeControlTest {
                         null,
                         null,
                         null,
-                        "op01");
+                        "op01",
+                        "conv-2");
+        when(sessionCmdRepo.findLatestRunId("sess-cross-2")).thenReturn("run-2");
         when(sessionCmdRepo.lockSession("sess-cross-2")).thenReturn(Optional.of(locked));
         when(journalService.stopSession("sess-cross-2")).thenReturn("sbx-remote-002");
         when(sessionQueryRepo.findById("sess-cross-2"))
-                .thenReturn(Optional.of(mock(com.hzbank.risk.newsagent.dto.platform.SessionViews.AgentSessionView.class)));
+                .thenReturn(Optional.of(mock(AgentSessionView.class)));
 
         RuntimeCommandService cmdService =
                 new RuntimeCommandService(
@@ -315,7 +325,7 @@ class MultiReplicaRuntimeControlTest {
         cmdService.stopSession("sess-cross-2");
 
         verify(lifecycleManager).killSandboxQuietly("sbx-remote-002");
-        verify(archiveService).archive(eq("sess-cross-2"), eq("op01"), any());
+        verify(archiveService).archive("sess-cross-2", "run-2", "op01", "conv-2");
     }
 
     @Test
@@ -386,6 +396,34 @@ class MultiReplicaRuntimeControlTest {
 
         verify(sessionMapper, never()).findSummaryById(anyString(), any());
         verify(nasTextWriter, never()).writeAtomic(any(), anyString());
+    }
+
+    @Test
+    void archiveRechecksSameRunUnderSessionLockWhenAnotherReplicaWins() throws Exception {
+        JngAgentSessionMapper sessions = mock(JngAgentSessionMapper.class);
+        SupervisorTaskRepository tasks = mock(SupervisorTaskRepository.class);
+        NasTextWriter writer = mock(NasTextWriter.class);
+        AgentSessionSummaryProjection summary = new AgentSessionSummaryProjection();
+        summary.setTitle("恒大事件");
+        when(sessions.findSummaryById("sess-1", null)).thenReturn(List.of(summary));
+        when(tasks.hasArchivedArtifactForRun("sess-1", "run-2", "ANALYSIS"))
+                .thenReturn(false, true);
+        RunArchiveService service = new RunArchiveService(
+                sessions, mock(JngAgentStageResultMapper.class), mock(JngAgentRunEventMapper.class),
+                mock(JngFileAssetMapper.class),
+                null, null, null, writer, new ObjectMapper(), mock(TitleGenerateService.class),
+                null, null, tasks, noopTransactions());
+        ReflectionTestUtils.setField(service, "workspaceRoot", "workspaces");
+        ReflectionTestUtils.setField(service, "archiveRoot", "archives");
+
+        service.archiveSync("sess-1", "run-2", "op01", "conv-1");
+
+        var order = inOrder(tasks, sessions);
+        order.verify(tasks).hasArchivedArtifactForRun("sess-1", "run-2", "ANALYSIS");
+        order.verify(sessions).lockSessionId("sess-1");
+        order.verify(tasks).hasArchivedArtifactForRun("sess-1", "run-2", "ANALYSIS");
+        verify(writer, never()).writeAtomic(any(), anyString());
+        verify(tasks, never()).insertArtifact(any());
     }
 
     @Test

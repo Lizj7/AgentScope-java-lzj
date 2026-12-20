@@ -1,5 +1,7 @@
 package com.hzbank.risk.newsagent.service.platform;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hzbank.risk.newsagent.entity.platform.BsgNewsPatrolCustomersEntity;
 import com.hzbank.risk.newsagent.entity.platform.BsgNewsPatrolReportEntity;
@@ -17,9 +19,11 @@ import com.hzbank.risk.newsagent.mapper.platform.JngFileAssetMapper;
 import com.hzbank.risk.newsagent.mapper.platform.projection.AgentSessionSummaryProjection;
 import com.hzbank.risk.newsagent.repository.platform.SupervisorTaskRepository;
 import com.hzbank.risk.newsagent.storage.NasTextWriter;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
@@ -49,6 +53,12 @@ import static org.mockito.Mockito.when;
  * 以及 {@link SupervisorWorkspaceService#classifyOutputCategory} 同时兼容新 {@code _分析过程.md} 与历史 {@code _分析过程.txt}。
  */
 class RunArchiveMarkdownTest {
+
+    @BeforeAll
+    static void initializeFileAssetColumns() {
+        TableInfoHelper.initTableInfo(
+                new MapperBuilderAssistant(new MybatisConfiguration(), ""), JngFileAssetEntity.class);
+    }
 
     @Test
     void rendersProcessArchiveAsStructuredMarkdown() {
@@ -106,6 +116,93 @@ class RunArchiveMarkdownTest {
         assertEquals("ANALYSIS", workspaceService.classifyOutputCategory("恒大事件_分析过程.txt"));
         assertEquals("REPORT_MD", workspaceService.classifyOutputCategory("综合对比报告.md"));
         assertEquals("OUTPUT_FILE", workspaceService.classifyOutputCategory("data.csv"));
+    }
+
+    @Test
+    void retryRefreshesWorkspaceAndRetainsBothRunArchives(@TempDir Path tempDir) throws Exception {
+        JngAgentSessionMapper sessions = mock(JngAgentSessionMapper.class);
+        JngAgentStageResultMapper stages = mock(JngAgentStageResultMapper.class);
+        JngFileAssetMapper assets = mock(JngFileAssetMapper.class);
+        BsgNewsPatrolReportMapper reports = mock(BsgNewsPatrolReportMapper.class);
+        BsgNewsPatrolCustomersMapper customers = mock(BsgNewsPatrolCustomersMapper.class);
+        TitleGenerateService titles = mock(TitleGenerateService.class);
+        SupervisorTaskRepository tasks = mock(SupervisorTaskRepository.class);
+        RunArchiveService service = new RunArchiveService(
+                sessions, stages, mock(JngAgentRunEventMapper.class), assets, null, reports, customers,
+                new NasTextWriter(), new ObjectMapper(), titles, new PatrolReportPdfService(),
+                new PatrolListExcelService(), tasks, null);
+        Path workspace = tempDir.resolve("ws");
+        Path archives = tempDir.resolve("archives");
+        ReflectionTestUtils.setField(service, "workspaceRoot", workspace.toString());
+        ReflectionTestUtils.setField(service, "archiveRoot", archives.toString());
+
+        AgentSessionSummaryProjection summary = new AgentSessionSummaryProjection();
+        summary.setTitle("恒大事件");
+        summary.setStatus("failed");
+        when(sessions.findSummaryById("sess-1", null)).thenReturn(List.of(summary));
+        when(titles.generateCompactFileName("恒大事件")).thenReturn("首次标题", "不同标题");
+        JngAgentStageResultEntity stage = new JngAgentStageResultEntity();
+        stage.setStageName("结果产出");
+        stage.setSummary("首次失败");
+        when(stages.selectList(any())).thenReturn(List.of(stage));
+        service.archiveSync("sess-1", "run-failed", "op01", "conv-1");
+
+        ArgumentCaptor<JngFileAssetEntity> initial = ArgumentCaptor.forClass(JngFileAssetEntity.class);
+        verify(assets, times(3)).insert(initial.capture());
+        when(assets.selectOne(any())).thenReturn(initial.getAllValues().get(0));
+        when(assets.update(any())).thenReturn(1);
+        when(tasks.hasArchivedArtifact("sess-1", "ANALYSIS")).thenReturn(true);
+        when(tasks.hasArchivedArtifactForRun("sess-1", "run-retry", "ANALYSIS")).thenReturn(false, true);
+        summary.setStatus("succeeded");
+        stage.setSummary("命中 2 户");
+        BsgNewsPatrolReportEntity report = new BsgNewsPatrolReportEntity();
+        report.setUid("uid-2");
+        report.setSessionId("sess-1");
+        report.setReportSummary("命中 2 户");
+        when(reports.selectList(any())).thenReturn(List.of(report));
+        BsgNewsPatrolCustomersEntity first = new BsgNewsPatrolCustomersEntity();
+        first.setCustomerCode("0001");
+        BsgNewsPatrolCustomersEntity second = new BsgNewsPatrolCustomersEntity();
+        second.setCustomerCode("0002");
+        when(customers.selectList(any())).thenReturn(List.of(first, second));
+
+        service.archiveSync("sess-1", "run-retry", "op01", "conv-1");
+        service.archiveSync("sess-1", "run-retry", "op01", "conv-1");
+
+        verify(titles).generateCompactFileName("恒大事件");
+        verify(assets, times(3)).insert(any(JngFileAssetEntity.class));
+        verify(assets, times(6)).update(any());
+        ArgumentCaptor<JngTaskArtifactEntity> records = ArgumentCaptor.forClass(JngTaskArtifactEntity.class);
+        verify(tasks, times(6)).insertArtifact(records.capture());
+        List<JngTaskArtifactEntity> all = records.getAllValues();
+        Path output = workspace.resolve("op01/conv-1/tasks/sess-1/output");
+        for (int i = 0; i < 3; i++) {
+            JngTaskArtifactEntity old = all.get(i);
+            JngTaskArtifactEntity current = all.get(i + 3);
+            assertEquals("run-failed", old.getRunId());
+            assertEquals("run-retry", current.getRunId());
+            assertEquals(old.getFileName(), current.getFileName());
+            Path original = archives.resolve(old.getArchiveRelPath());
+            Path latest = archives.resolve(current.getArchiveRelPath());
+            assertTrue(Files.mismatch(original, latest) >= 0);
+            assertEquals(-1L, Files.mismatch(latest, output.resolve(current.getFileName())));
+        }
+        assertTrue(Files.readString(output.resolve("首次标题_分析过程.md")).contains("命中 2 户"));
+        Path oldList = archives.resolve(all.get(2).getArchiveRelPath());
+        try (XSSFWorkbook old = new XSSFWorkbook(Files.newInputStream(oldList));
+                XSSFWorkbook current = new XSSFWorkbook(Files.newInputStream(output.resolve("首次标题_排查名单.xlsx")))) {
+            assertEquals(0, old.getSheetAt(0).getLastRowNum());
+            assertEquals(2, current.getSheetAt(0).getLastRowNum());
+            assertEquals("0002", current.getSheetAt(0).getRow(2).getCell(2).getStringCellValue());
+        }
+
+        // 工作区不在本副本时，下载列表也应优先展示最新的同名受控归档。
+        when(tasks.listArtifactsByConversation("conv-1")).thenReturn(all);
+        SupervisorWorkspaceService files = new SupervisorWorkspaceService(tasks, assets, new NasTextWriter());
+        ReflectionTestUtils.setField(files, "workspaceRoot", tempDir.resolve("missing").toString());
+        var items = files.listUnifiedWorkspaceFiles("op01", "conv-1");
+        assertEquals(3, items.size());
+        assertTrue(items.stream().anyMatch(item -> item.target().equals("artifact:" + all.get(5).getId())));
     }
 
     @Test

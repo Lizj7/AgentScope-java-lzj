@@ -402,6 +402,11 @@ public class SupervisorTaskRepository {
 
     /** 判断指定子任务是否已存在某类受控归档产物（用于跨副本幂等归档去重）。 */
     public boolean hasArchivedArtifact(String taskSessionId, String artifactType) {
+        return hasArchivedArtifactForRun(taskSessionId, null, artifactType);
+    }
+
+    /** 按运行记录判断归档是否存在，未指定 runId 的历史调用仍按会话判断。 */
+    public boolean hasArchivedArtifactForRun(String taskSessionId, String runId, String artifactType) {
         if (taskSessionId == null || taskSessionId.isBlank() || artifactType == null || artifactType.isBlank()) {
             return false;
         }
@@ -409,6 +414,7 @@ public class SupervisorTaskRepository {
                 artifactMapper.selectCount(
                         new LambdaQueryWrapper<JngTaskArtifactEntity>()
                                 .eq(JngTaskArtifactEntity::getTaskSessionId, taskSessionId)
+                                .eq(runId != null && !runId.isBlank(), JngTaskArtifactEntity::getRunId, runId)
                                 .eq(JngTaskArtifactEntity::getArtifactType, artifactType));
         return count != null && count > 0;
     }
