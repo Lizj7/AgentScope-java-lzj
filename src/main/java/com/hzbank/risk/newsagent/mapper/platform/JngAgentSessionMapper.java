@@ -5,10 +5,12 @@ import com.hzbank.risk.newsagent.entity.platform.JngAgentSessionEntity;
 import com.hzbank.risk.newsagent.mapper.platform.projection.AgentSessionSummaryProjection;
 import com.hzbank.risk.newsagent.mapper.platform.projection.ExpiredSessionProjection;
 import com.hzbank.risk.newsagent.mapper.platform.projection.IncompleteSessionProjection;
+import com.hzbank.risk.newsagent.mapper.platform.projection.SessionStartProjection;
 
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -33,6 +35,18 @@ public interface JngAgentSessionMapper extends BaseMapper<JngAgentSessionEntity>
 
     /** 将租约超时的 Java 运行时 running 会话批量标记为失败并清空 sandbox_id。 */
     int failExpiredSessions(@Param("leaseSeconds") int leaseSeconds);
+
+    /** 原子认领排队会话，恢复或重试时沿用首次启动时间。 */
+    int promoteQueuedToRunning(@Param("sessionId") String sessionId, @Param("now") LocalDateTime now);
+
+    /** 原子退回排队，仅首次调度失败时清除启动时间，已认领执行权时一并清除沙箱。 */
+    int revertRunningToQueued(
+            @Param("sessionId") String sessionId,
+            @Param("now") LocalDateTime now,
+            @Param("clearSandbox") boolean clearSandbox);
+
+    /** 按看板会话批量查询经历史运行校正的首次启动时间。 */
+    List<SessionStartProjection> findSessionStarts(@Param("sessionIds") List<String> sessionIds);
 
     /** 查询当前操作员最近 100 条会话摘要（含最新一笔 run 的 model_name）。 */
     List<AgentSessionSummaryProjection> findRecentSummaries(@Param("operNo") String operNo);

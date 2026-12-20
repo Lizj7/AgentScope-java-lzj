@@ -5,7 +5,8 @@
 
     <update id="claimExecution">
         UPDATE jng_agent_run run
-        SET status = 'running', updated_at = CURRENT_TIMESTAMP
+        SET status = 'running', started_at = COALESCE(started_at, CURRENT_TIMESTAMP),
+            updated_at = CURRENT_TIMESTAMP
         WHERE run.id = #{runId}
           AND run.session_id = #{sessionId}
           AND run.status = 'queued'

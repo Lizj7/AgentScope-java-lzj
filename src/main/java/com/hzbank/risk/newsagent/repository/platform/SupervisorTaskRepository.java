@@ -27,7 +27,7 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * 主子智能体多任务关联、三级并发统计与归档产物仓储（全部单表操作使用 MyBatis-Plus Wrapper）。
+ * 主子智能体多任务关联、三级并发统计与归档产物仓储。
  */
 @Repository
 @RequiredArgsConstructor
@@ -289,13 +289,29 @@ public class SupervisorTaskRepository {
 
     /** 计算指定 queued 任务在当前全局队列中的排队位次（从 1 开始；非 queued 返回 0）。 */
     public int computeQueuePosition(String sessionId) {
+        return queuePositions().getOrDefault(sessionId, 0);
+    }
+
+    /** 一次读取全局队列的前 200 位，供同一看板的排队任务共用。 */
+    public Map<String, Integer> queuePositions() {
         List<JngAgentSessionEntity> queued = listQueuedSessions(200);
+        Map<String, Integer> positions = new LinkedHashMap<>();
         for (int i = 0; i < queued.size(); i++) {
-            if (sessionId.equals(queued.get(i).getId())) {
-                return i + 1;
-            }
+            positions.put(queued.get(i).getId(), i + 1);
         }
-        return 0;
+        return positions;
+    }
+
+    /** 批量读取看板各任务的有效启动时间，包含通过历史消息关联的会话。 */
+    public Map<String, LocalDateTime> sessionStarts(List<String> sessionIds) {
+        if (sessionIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, LocalDateTime> starts = new LinkedHashMap<>();
+        for (var row : sessionMapper.findSessionStarts(sessionIds)) {
+            starts.put(row.id(), row.startedAt());
+        }
+        return starts;
     }
 
     /**
@@ -304,17 +320,7 @@ public class SupervisorTaskRepository {
      * @return true 表示成功认领槽位并转入 running
      */
     public boolean promoteQueuedToRunning(String sessionId) {
-        LocalDateTime now = LocalDateTime.now();
-        int updated =
-                sessionMapper.update(
-                        null,
-                        new LambdaUpdateWrapper<JngAgentSessionEntity>()
-                                .set(JngAgentSessionEntity::getStatus, RecordStatus.RUNNING)
-                                .set(JngAgentSessionEntity::getStartedAt, now)
-                                .set(JngAgentSessionEntity::getUpdatedAt, now)
-                                .eq(JngAgentSessionEntity::getId, sessionId)
-                                .eq(JngAgentSessionEntity::getStatus, RecordStatus.QUEUED));
-        return updated > 0;
+        return sessionMapper.promoteQueuedToRunning(sessionId, LocalDateTime.now()) > 0;
     }
 
     /**
@@ -322,17 +328,7 @@ public class SupervisorTaskRepository {
      * 释放槽位以便其他空闲副本接手执行。
      */
     public boolean revertRunningToQueued(String sessionId) {
-        LocalDateTime now = LocalDateTime.now();
-        int updated =
-                sessionMapper.update(
-                        null,
-                        new LambdaUpdateWrapper<JngAgentSessionEntity>()
-                                .set(JngAgentSessionEntity::getStatus, RecordStatus.QUEUED)
-                                .set(JngAgentSessionEntity::getStartedAt, null)
-                                .set(JngAgentSessionEntity::getUpdatedAt, now)
-                                .eq(JngAgentSessionEntity::getId, sessionId)
-                                .eq(JngAgentSessionEntity::getStatus, RecordStatus.RUNNING));
-        return updated > 0;
+        return sessionMapper.revertRunningToQueued(sessionId, LocalDateTime.now(), false) > 0;
     }
 
     /** 原子取消排队中的任务（queued -> cancelled）。 */

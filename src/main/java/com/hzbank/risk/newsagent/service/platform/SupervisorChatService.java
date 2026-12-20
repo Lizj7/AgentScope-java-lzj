@@ -404,6 +404,11 @@ public class SupervisorChatService {
         }
         List<JngAgentSessionEntity> sessions =
                 supervisorTaskRepository.listSessionsByConversation(conversationId);
+        Map<String, LocalDateTime> starts = supervisorTaskRepository.sessionStarts(
+                sessions.stream().map(JngAgentSessionEntity::getId).toList());
+        Map<String, Integer> queuePositions =
+                sessions.stream().anyMatch(s -> RecordStatus.QUEUED.equals(s.getStatus()))
+                        ? supervisorTaskRepository.queuePositions() : Map.of();
         List<JngTaskArtifactEntity> allArtifacts =
                 supervisorTaskRepository.listArtifactsByConversation(conversationId);
         Map<String, List<TaskArtifactView>> artByTask = new LinkedHashMap<>();
@@ -438,7 +443,7 @@ public class SupervisorChatService {
             }
             int queuePos =
                     RecordStatus.QUEUED.equals(status)
-                            ? supervisorTaskRepository.computeQueuePosition(s.getId())
+                            ? queuePositions.getOrDefault(s.getId(), 0)
                             : 0;
             // 看板轮询接口仅承载轻量元数据与排队位次，不重复回传完整 events 大载荷（避免与 /conversations/{id} 重复拉取）
             items.add(
@@ -452,7 +457,7 @@ public class SupervisorChatService {
                             s.getCurrentStage(),
                             queuePos,
                             s.getDispatchSeq() == null ? 0 : s.getDispatchSeq(),
-                            formatTs(s.getStartedAt()),
+                            formatTs(starts.getOrDefault(s.getId(), s.getStartedAt())),
                             formatTs(s.getFinishedAt()),
                             formatTs(s.getCreatedAt()),
                             null,

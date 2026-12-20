@@ -94,12 +94,59 @@
           AND updated_at &lt; TIMESTAMPADD(SECOND, -#{leaseSeconds}, CURRENT_TIMESTAMP)
     </update>
 
-    <select id="findRecentSummaries" resultMap="sessionSummaryResult">
-        SELECT id, agent_id, title, status, current_stage, input_text, output_text,
-               started_at, finished_at, created_at, updated_at,
-               (SELECT r.model_name FROM jng_agent_run r WHERE r.session_id = jng_agent_session.id
+    <update id="promoteQueuedToRunning">
+        UPDATE jng_agent_session
+        SET status = 'running', started_at = COALESCE(started_at, #{now}), updated_at = #{now}
+        WHERE id = #{sessionId} AND status = 'queued'
+    </update>
+
+    <update id="revertRunningToQueued">
+        UPDATE jng_agent_session
+        SET status = 'queued',
+            started_at = CASE WHEN EXISTS (
+                SELECT 1 FROM jng_agent_run r
+                WHERE r.session_id = #{sessionId}
+                  AND (r.finished_at IS NOT NULL OR r.status IN (
+                      'waiting_async_job', 'waiting_human', 'succeeded', 'failed',
+                      'interrupted', 'stopped', 'cancelled', 'completed'))
+            ) THEN started_at ELSE NULL END,
+            <if test="clearSandbox">
+                sandbox_id = NULL,
+            </if>
+            updated_at = #{now}
+        WHERE id = #{sessionId} AND status = 'running'
+    </update>
+
+    <!-- 仅用启动时间之前已结束的运行修正历史覆写，单轮任务的排队时间不计入耗时。 -->
+    <sql id="effectiveStartedAt">
+        COALESCE((
+            SELECT MIN(CASE WHEN s.started_at IS NULL THEN COALESCE(r.started_at, r.created_at)
+                            ELSE LEAST(s.started_at, COALESCE(r.started_at, r.created_at)) END)
+            FROM jng_agent_run r
+            WHERE r.session_id = s.id AND r.finished_at IS NOT NULL
+              AND (s.started_at IS NULL OR r.finished_at &lt;= s.started_at)
+        ), s.started_at)
+    </sql>
+
+    <select id="findSessionStarts" resultType="com.hzbank.risk.newsagent.mapper.platform.projection.SessionStartProjection">
+        SELECT s.id, <include refid="effectiveStartedAt"/> AS started_at
+        FROM jng_agent_session s
+        WHERE s.id IN
+        <foreach collection="sessionIds" item="sessionId" open="(" separator="," close=")">
+            #{sessionId}
+        </foreach>
+    </select>
+
+    <sql id="sessionSummary">
+        SELECT s.id, s.agent_id, s.title, s.status, s.current_stage, s.input_text, s.output_text,
+               <include refid="effectiveStartedAt"/> AS started_at, s.finished_at, s.created_at, s.updated_at,
+               (SELECT r.model_name FROM jng_agent_run r WHERE r.session_id = s.id
                 ORDER BY r.created_at DESC, r.id DESC LIMIT 1) AS model_name
-        FROM jng_agent_session
+        FROM jng_agent_session s
+    </sql>
+
+    <select id="findRecentSummaries" resultMap="sessionSummaryResult">
+        <include refid="sessionSummary"/>
         <where>
             <if test="operNo != null and operNo != ''">
                 AND oper_no = #{operNo}
@@ -110,11 +157,7 @@
     </select>
 
     <select id="findSummaryById" resultMap="sessionSummaryResult">
-        SELECT id, agent_id, title, status, current_stage, input_text, output_text,
-               started_at, finished_at, created_at, updated_at,
-               (SELECT r.model_name FROM jng_agent_run r WHERE r.session_id = jng_agent_session.id
-                ORDER BY r.created_at DESC, r.id DESC LIMIT 1) AS model_name
-        FROM jng_agent_session
+        <include refid="sessionSummary"/>
         WHERE id = #{id}
         <if test="operNo != null and operNo != ''">
             AND oper_no = #{operNo}

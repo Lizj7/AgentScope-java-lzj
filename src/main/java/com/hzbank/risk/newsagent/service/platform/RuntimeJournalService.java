@@ -124,15 +124,7 @@ public class RuntimeJournalService {
                         .eq(JngAgentRunEntity::getId, checkpoint.runId())
                         .eq(JngAgentRunEntity::getSessionId, checkpoint.sessionId())
                         .eq(JngAgentRunEntity::getStatus, RecordStatus.RUNNING));
-        jngAgentSessionMapper.update(
-                null,
-                new LambdaUpdateWrapper<JngAgentSessionEntity>()
-                        .set(JngAgentSessionEntity::getStatus, RecordStatus.QUEUED)
-                        .set(JngAgentSessionEntity::getStartedAt, null)
-                        .set(JngAgentSessionEntity::getSandboxId, null)
-                        .set(JngAgentSessionEntity::getUpdatedAt, now)
-                        .eq(JngAgentSessionEntity::getId, checkpoint.sessionId())
-                        .eq(JngAgentSessionEntity::getStatus, RecordStatus.RUNNING));
+        jngAgentSessionMapper.revertRunningToQueued(checkpoint.sessionId(), now, true);
         LOGGER.warn(
                 "Requeued claimed execution for session {} and run {} because local executor is full",
                 checkpoint.sessionId(),

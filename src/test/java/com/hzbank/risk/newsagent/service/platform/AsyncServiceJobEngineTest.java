@@ -16,10 +16,14 @@ import com.hzbank.risk.newsagent.mapper.platform.JngAgentRunEventMapper;
 import com.hzbank.risk.newsagent.mapper.platform.JngAgentRunMapper;
 import com.hzbank.risk.newsagent.mapper.platform.JngAgentSessionMapper;
 import com.hzbank.risk.newsagent.mapper.platform.JngAsyncServiceJobMapper;
+import com.hzbank.risk.newsagent.mapper.platform.JngChatMessageMapper;
 import com.hzbank.risk.newsagent.mapper.platform.JngHumanInteractionMapper;
 import com.hzbank.risk.newsagent.mapper.platform.JngRuntimeLockMapper;
+import com.hzbank.risk.newsagent.mapper.platform.JngTaskArtifactMapper;
+import com.hzbank.risk.newsagent.mapper.platform.PmgAgentMapper;
 import com.hzbank.risk.newsagent.mapper.platform.support.JsonColumnMapper;
 import com.hzbank.risk.newsagent.repository.platform.AsyncServiceJobRepository;
+import com.hzbank.risk.newsagent.repository.platform.ChatRepository;
 import com.hzbank.risk.newsagent.repository.platform.CutoverReadinessRepository;
 import com.hzbank.risk.newsagent.repository.platform.SessionCommandRepository;
 import com.hzbank.risk.newsagent.repository.platform.SessionQueryRepository;
@@ -54,7 +58,11 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -63,6 +71,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -70,12 +79,14 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** 运行实际 XML、Wrapper 和状态转换。每个用例有独立的内存数据库。 */
 public class AsyncServiceJobEngineTest {
+    private static final LocalDateTime FIRST_START = LocalDateTime.of(2026, 1, 1, 10, 0);
     private final ObjectMapper mapper = new ObjectMapper();
     private final PlatformProperties properties = new PlatformProperties();
     private final ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
@@ -110,6 +121,8 @@ public class AsyncServiceJobEngineTest {
         var config = new MybatisConfiguration();
         config.setEnvironment(new Environment("test", new JdbcTransactionFactory(), source));
         config.setMapUnderscoreToCamelCase(true);
+        config.addMapper(JngChatMessageMapper.class);
+        config.addMapper(JngTaskArtifactMapper.class);
         for (var type : List.of(JngAgentSessionMapper.class, JngAgentRunMapper.class, JngAgentRunEventMapper.class,
                 JngHumanInteractionMapper.class, JngAsyncServiceJobMapper.class, JngRuntimeLockMapper.class)) {
             String path = "mapper/platform/" + type.getSimpleName() + ".xml";
@@ -121,7 +134,8 @@ public class AsyncServiceJobEngineTest {
         String schema = Files.readString(Path.of("scripts/sql/tidb_schema.sql"));
         try (var statement = sql.getConnection().createStatement()) {
             for (String name : List.of("jng_agent_session", "jng_agent_run", "jng_agent_run_event",
-                    "jng_human_interaction", "jng_async_service_job", "jng_runtime_lock")) {
+                    "jng_human_interaction", "jng_async_service_job", "jng_runtime_lock",
+                    "jng_chat_message", "jng_task_artifact")) {
                 int start = schema.indexOf("CREATE TABLE IF NOT EXISTS `" + name + "`");
                 // H2 的 JSON 列会把字符串再次编码。使用文本模拟 TiDB 驱动的 JSON 字符串读写。
                 String ddl = schema.substring(start, schema.indexOf(" ENGINE=", start))
@@ -140,7 +154,8 @@ public class AsyncServiceJobEngineTest {
         var interactions = sql.getMapper(JngHumanInteractionMapper.class);
         var json = new JsonColumnMapper(mapper);
         jobs = new AsyncServiceJobRepository(jobMapper, locks);
-        tasks = new SupervisorTaskRepository(sessions, null, null, null);
+        tasks = new SupervisorTaskRepository(sessions, sql.getMapper(JngChatMessageMapper.class),
+                null, sql.getMapper(JngTaskArtifactMapper.class));
         var sessionCommands = new SessionCommandRepository(sessions, interactions, null, null, events, runs, json);
         service = new AsyncServiceJobService(jobs, sessions, runs, events, sessionCommands,
                 mapper, properties, publisher);
@@ -170,12 +185,14 @@ public class AsyncServiceJobEngineTest {
         session.setAgentId("a");
         session.setTitle("task");
         session.setInputText("go");
-        session.setStatus(RecordStatus.RUNNING);
+        session.setStatus(RecordStatus.QUEUED);
+        session.setCreatedAt(FIRST_START.minusMinutes(1));
         session.setOperNo("op");
         session.setConversationId("c");
         session.setBindingSnapshotJson("[]");
         session.setWorkflowSpecJson("{}");
         sessions.insert(session);
+        assertEquals(1, sessions.promoteQueuedToRunning("s", FIRST_START));
         var run = new JngAgentRunEntity();
         run.setId("r");
         run.setAgentId("a");
@@ -184,6 +201,8 @@ public class AsyncServiceJobEngineTest {
         run.setInputText("go");
         run.setModelName("model");
         run.setRunType("workflow");
+        run.setCreatedAt(FIRST_START);
+        run.setStartedAt(FIRST_START);
         runs.insert(run);
         sql.commit();
         journal.finish(checkpoint, new RuntimeResult(RecordStatus.WAITING_ASYNC_JOB, null, checkpoint.agentState(),
@@ -271,6 +290,126 @@ public class AsyncServiceJobEngineTest {
         assertEquals("async_job_resume", runs.selectById(resume.runId()).getRunType());
         assertTrue(journal.claimExecution(resume));
         return resume;
+    }
+
+    @Test
+    void asyncResumeKeepsInitialStartAndStampsTheNewRunAtClaim() {
+        assertEquals(FIRST_START, sessions.selectById("s").getStartedAt());
+        service.complete(service.claim(), outcome());
+        assertNull(runs.selectById(job().getResumeRunId()).getStartedAt());
+        var resume = promote();
+        assertEquals(FIRST_START, sessions.selectById("s").getStartedAt());
+        assertFalse(tasks.promoteQueuedToRunning("s"));
+        assertNotNull(runs.selectById(resume.runId()).getStartedAt());
+        assertFalse(journal.claimExecution(resume));
+    }
+
+    @Test
+    void firstDispatchRollbackClearsStartBeforeAndAfterClaim() {
+        var session = sessions.selectById("s");
+        session.setId("fresh");
+        session.setSandboxId("box");
+        session.setStatus(RecordStatus.RUNNING);
+        sessions.insert(session);
+        assertTrue(tasks.revertRunningToQueued("fresh"));
+        assertFalse(tasks.revertRunningToQueued("fresh"));
+        assertNull(sessions.selectById("fresh").getStartedAt());
+        assertEquals("box", sessions.selectById("fresh").getSandboxId());
+
+        assertTrue(tasks.promoteQueuedToRunning("fresh"));
+        assertNotNull(sessions.selectById("fresh").getStartedAt());
+        var run = runs.selectById("r");
+        run.setId("first");
+        run.setSessionId("fresh");
+        run.setStatus(RecordStatus.QUEUED);
+        run.setFinishedAt(null);
+        runs.insert(run);
+        assertEquals(1, runs.claimExecution("first", "fresh"));
+        assertEquals(FIRST_START, runs.selectById("first").getStartedAt());
+        journal.requeueClaimedExecution(new RuntimeCheckpoint("fresh", "first", "a", "c", "op", "go",
+                null, null, null, null, null));
+        assertEquals("queued", runs.selectById("first").getStatus());
+        assertNull(sessions.selectById("fresh").getStartedAt());
+        assertNull(sessions.selectById("fresh").getSandboxId());
+    }
+
+    @Test
+    void resumeRollbackKeepsInitialStartBeforeAndAfterClaim() {
+        service.complete(service.claim(), outcome());
+        assertTrue(tasks.promoteQueuedToRunning("s"));
+        assertTrue(tasks.revertRunningToQueued("s"));
+        assertEquals(FIRST_START, sessions.selectById("s").getStartedAt());
+        var resume = promote();
+        journal.requeueClaimedExecution(resume);
+        assertEquals("queued", sessions.selectById("s").getStatus());
+        assertEquals(FIRST_START, sessions.selectById("s").getStartedAt());
+    }
+
+    @Test
+    void humanResumeRollbackAlsoRecognizesSuspendedRunWithoutFinishTime() throws Exception {
+        try (var statement = sql.getConnection().createStatement()) {
+            statement.execute("UPDATE jng_agent_run SET status='waiting_human', finished_at=NULL WHERE id='r'");
+            statement.execute("UPDATE jng_agent_session SET status='queued' WHERE id='s'");
+        }
+        assertTrue(tasks.promoteQueuedToRunning("s"));
+        assertTrue(tasks.revertRunningToQueued("s"));
+        assertEquals(FIRST_START, sessions.selectById("s").getStartedAt());
+    }
+
+    @Test
+    void summariesAndBoardRecoverPriorRunsWithoutCountingSingleRunQueueTime() throws Exception {
+        try (var statement = sql.getConnection().createStatement()) {
+            statement.execute("""
+                    UPDATE jng_agent_session SET status='succeeded', started_at='2026-01-01 10:05:00' WHERE id='s';
+                    UPDATE jng_agent_run SET finished_at='2026-01-01 10:05:00' WHERE id='r';
+                    INSERT INTO jng_agent_session
+                        (id,agent_id,title,status,input_text,binding_snapshot_json,oper_no,conversation_id,
+                         created_at,started_at)
+                    VALUES
+                        ('single','a','task','succeeded','go','[]','op','c','2026-01-01 09:00:00','2026-01-01 10:05:00'),
+                        ('missing','a','task','queued','go','[]','op',NULL,'2026-01-01 09:00:00',NULL),
+                        ('queued','a','task','queued','go','[]','op','c','2026-01-01 09:01:00',NULL);
+                    INSERT INTO jng_chat_message
+                        (id,conversation_id,sequence_no,role,content,request_id,task_session_id,model_name,status)
+                    VALUES ('msg','c',1,'user','go','req','missing','model','succeeded');
+                    INSERT INTO jng_agent_run
+                        (id,session_id,agent_id,run_type,status,input_text,model_name,created_at,started_at,finished_at)
+                    VALUES
+                        ('r2','s','a','async_job_resume','succeeded','go','model',
+                         '2026-01-01 10:05:00',NULL,'2026-01-01 10:05:20'),
+                        ('only','single','a','workflow','succeeded','go','model',
+                         '2026-01-01 09:00:00','2026-01-01 09:00:00','2026-01-01 10:05:20'),
+                        ('old','missing','a','workflow','waiting_human','go','model',
+                         '2026-01-01 09:30:00',NULL,'2026-01-01 10:00:00'),
+                        ('later','missing','a','resume','waiting_async_job','go','model',
+                         '2026-01-01 10:01:00','2026-01-01 10:02:00','2026-01-01 10:03:00')
+                    """);
+        }
+        Map<String, LocalDateTime> expected = new HashMap<>();
+        expected.put("s", FIRST_START);
+        expected.put("single", FIRST_START.plusMinutes(5));
+        expected.put("missing", FIRST_START.minusMinutes(30));
+        expected.put("queued", null);
+        expected.forEach((id, start) ->
+                assertEquals(start, sessions.findSummaryById(id, "op").get(0).getStartedAt()));
+        var recent = sessions.findRecentSummaries("op");
+        assertEquals(expected.size(), recent.size());
+        recent.forEach(row -> assertEquals(expected.get(row.getId()), row.getStartedAt()));
+        assertTrue(sessions.findSummaryById("s", "other").isEmpty());
+
+        var repository = spy(tasks);
+        var supervisor = new SupervisorChatService(properties, new SupervisorProperties(), mock(ChatRepository.class),
+                null, null, null, null, null, subagents, repository, queries, null, null, null,
+                mock(PmgAgentMapper.class), mapper, transactions);
+        var board = supervisor.getConversationTaskBoard("c", "op");
+        assertEquals(expected.size(), board.tasks().size());
+        var format = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+        board.tasks().forEach(task -> {
+            var start = expected.get(task.sessionId());
+            assertEquals(start == null ? null : format.format(start), task.startedAtStr());
+        });
+        verify(repository).sessionStarts(any());
+        verify(repository).queuePositions();
     }
 
     @Test
