@@ -18,6 +18,7 @@ import com.hzbank.risk.newsagent.mapper.platform.PmgAgentSkillBindingMapper;
 import com.hzbank.risk.newsagent.mapper.platform.PmgMcpServerMapper;
 import com.hzbank.risk.newsagent.mapper.platform.PmgSkillAssetMapper;
 import com.hzbank.risk.newsagent.mapper.platform.PmgSkillVersionMapper;
+import com.hzbank.risk.newsagent.mapper.platform.projection.PinnedSkillProjection;
 import com.hzbank.risk.newsagent.mapper.platform.support.JsonColumnMapper;
 import com.hzbank.risk.newsagent.runtime.RuntimeModels.AgentDefinition;
 import com.hzbank.risk.newsagent.runtime.RuntimeModels.McpBinding;
@@ -31,6 +32,7 @@ import org.springframework.dao.DataRetrievalFailureException;
 import org.springframework.stereotype.Repository;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -62,6 +64,29 @@ public class RuntimeConfigurationRepository {
 
     private final SkillObjectStorage objectStorage;
 
+    /** 总控画像请求级缓存（仅在 {@link #openOrchestratorProfileScope()} 作用域内生效）。 */
+    private static final ThreadLocal<Map<String, Optional<AgentOrchestratorProfile>>>
+            REQUEST_PROFILE_CACHE = new ThreadLocal<>();
+
+    /** 总控画像请求级缓存作用域，关闭时清理当前线程缓存。 */
+    public static final class OrchestratorProfileScope implements AutoCloseable {
+
+        private final boolean owner;
+
+        /** 创建作用域实例，仅最外层作用域在关闭时清理线程缓存。 */
+        private OrchestratorProfileScope(boolean owner) {
+            this.owner = owner;
+        }
+
+        /** 最外层作用域关闭时移除当前线程缓存。 */
+        @Override
+        public void close() {
+            if (owner) {
+                REQUEST_PROFILE_CACHE.remove();
+            }
+        }
+    }
+
     /** 查询当前活跃智能体的完整运行时定义。 */
     public Optional<AgentDefinition> findCurrentAgent(String agentId) {
         PmgAgentEntity entity = pmgAgentMapper.selectById(agentId);
@@ -75,6 +100,82 @@ public class RuntimeConfigurationRepository {
         List<SkillPackage> skills = loadCurrentSkills(agentId);
         List<McpBinding> mcps = loadCurrentMcps(agentId);
         return Optional.of(toDefinition(agent, skills, mcps));
+    }
+
+    /**
+     * 轻量查询活跃智能体的基础说明与总控 orchestrator SKILL 元数据（不加载附件资产与 MCP 绑定），
+     * 供入口前置准入门禁与上下文隔离策略复用。
+     */
+    public Optional<AgentOrchestratorProfile> findOrchestratorProfile(String agentId) {
+        if (agentId == null || agentId.isBlank()) {
+            return Optional.empty();
+        }
+        Map<String, Optional<AgentOrchestratorProfile>> requestCache =
+                REQUEST_PROFILE_CACHE.get();
+        if (requestCache == null) {
+            return loadOrchestratorProfile(agentId);
+        }
+        // 同一请求作用域内（门禁判定与任务输入构造）复用首次查询结果，避免重复查库
+        Optional<AgentOrchestratorProfile> cached = requestCache.get(agentId);
+        if (cached != null) {
+            return cached;
+        }
+        Optional<AgentOrchestratorProfile> loaded = loadOrchestratorProfile(agentId);
+        requestCache.put(agentId, loaded);
+        return loaded;
+    }
+
+    /**
+     * 开启当前线程的总控画像请求级缓存作用域，须配合 try-with-resources 使用并在请求结束时关闭；
+     * 嵌套开启时仅最外层作用域负责清理，避免线程池复用线程时残留缓存。
+     */
+    public static OrchestratorProfileScope openOrchestratorProfileScope() {
+        if (REQUEST_PROFILE_CACHE.get() != null) {
+            return new OrchestratorProfileScope(false);
+        }
+        REQUEST_PROFILE_CACHE.set(new HashMap<>());
+        return new OrchestratorProfileScope(true);
+    }
+
+    /** 实际查库加载活跃智能体的总控 orchestrator SKILL 画像（三次轻量查询）。 */
+    private Optional<AgentOrchestratorProfile> loadOrchestratorProfile(String agentId) {
+        PmgAgentEntity entity = pmgAgentMapper.selectById(agentId);
+        if (entity == null || !RecordStatus.ACTIVE.equals(entity.getStatus())) {
+            return Optional.empty();
+        }
+        PmgAgentSkillBindingEntity binding =
+                pmgAgentSkillBindingMapper.selectOne(
+                        new LambdaQueryWrapper<PmgAgentSkillBindingEntity>()
+                                .select(PmgAgentSkillBindingEntity::getSkillVersionId)
+                                .eq(PmgAgentSkillBindingEntity::getAgentId, agentId)
+                                .eq(
+                                        PmgAgentSkillBindingEntity::getBindingRole,
+                                        SkillTypes.ORCHESTRATOR)
+                                .eq(PmgAgentSkillBindingEntity::getEnabled, Boolean.TRUE)
+                                .last("LIMIT 1"));
+        if (binding == null
+                || binding.getSkillVersionId() == null
+                || binding.getSkillVersionId().isBlank()) {
+            return Optional.empty();
+        }
+        List<PinnedSkillProjection> rows =
+                pmgSkillVersionMapper.loadPinnedSkillsByVersionIds(
+                        List.of(binding.getSkillVersionId()));
+        if (rows == null || rows.isEmpty()) {
+            return Optional.empty();
+        }
+        PinnedSkillProjection skill = rows.get(0);
+        if (skill == null || !RecordStatus.PUBLISHED.equals(skill.getStatus())) {
+            return Optional.empty();
+        }
+        return Optional.of(
+                new AgentOrchestratorProfile(
+                        entity.getId(),
+                        entity.getName(),
+                        entity.getDescription(),
+                        skill.getName(),
+                        skill.getDescription(),
+                        skill.getMarkdown()));
     }
 
     /** 查询并返回匹配的业务数据。 */
@@ -515,6 +616,15 @@ public class RuntimeConfigurationRepository {
                 data.getMaxIterations(),
                 data.getStatus());
     }
+
+    /** 智能体基础说明与总控 SKILL 轻量摘要（供入口准入门禁与上下文隔离判定复用）。 */
+    public record AgentOrchestratorProfile(
+            String agentId,
+            String agentName,
+            String agentDescription,
+            String orchestratorSkillName,
+            String orchestratorSkillDescription,
+            String orchestratorMarkdown) {}
 
     /** AgentRow 类型，封装当前模块的数据与行为。 */
     private record AgentRow(

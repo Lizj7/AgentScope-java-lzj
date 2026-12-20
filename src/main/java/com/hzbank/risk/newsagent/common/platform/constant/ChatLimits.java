@@ -30,6 +30,9 @@ public final class ChatLimits {
     /** max history characters。 */
     public static final int MAX_HISTORY_CHARACTERS = 16000;
 
+    /** 自由模式智能体直连拼接同智能体历史时的最大字符预算。 */
+    public static final int FREE_AGENT_MAX_HISTORY_CHARACTERS = 3000;
+
     /** max title length。 */
     public static final int MAX_TITLE_LENGTH = 120;
 

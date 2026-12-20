@@ -18,18 +18,21 @@ import com.hzbank.risk.newsagent.dto.platform.SessionViews.AgentSessionView;
 // [LEGACY-GENERAL-CHAT] 历史普通流式 LLM 对话依赖，当前统一走智能体链路，暂注释保留
 // import com.hzbank.risk.newsagent.dto.tripartite.bdsearch.BdSearchReference;
 // import com.hzbank.risk.newsagent.dto.tripartite.bdsearch.BdSearchReturnObject;
+import com.hzbank.risk.newsagent.entity.platform.JngAgentSessionEntity;
 import com.hzbank.risk.newsagent.entity.platform.JngChatMessageTaskEntity;
 import com.hzbank.risk.newsagent.mapper.platform.JngChatMessageMapper;
 import com.hzbank.risk.newsagent.repository.platform.ChatRepository;
-import com.hzbank.risk.newsagent.repository.platform.JngAigcImageParseLogRepository;
 import com.hzbank.risk.newsagent.repository.platform.ChatRepository.ChatConversation;
 import com.hzbank.risk.newsagent.repository.platform.ChatRepository.Message;
+import com.hzbank.risk.newsagent.repository.platform.JngAigcImageParseLogRepository;
+import com.hzbank.risk.newsagent.repository.platform.RuntimeConfigurationRepository;
 import com.hzbank.risk.newsagent.repository.platform.SessionQueryRepository;
 import com.hzbank.risk.newsagent.repository.platform.SupervisorTaskRepository;
 import com.hzbank.risk.newsagent.repository.platform.SupervisorTaskRepository.ActiveTaskCounts;
 import com.hzbank.risk.newsagent.runtime.SessionExecutionCoordinator;
 import com.hzbank.risk.newsagent.storage.ByteArrayMultipartFile;
 import com.hzbank.risk.newsagent.util.LlmSessionContext;
+import com.hzbank.risk.newsagent.workflow.platform.WorkflowManifestValidator;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,10 +51,13 @@ import java.nio.file.Files;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.FutureTask;
@@ -90,8 +96,18 @@ public class ChatService {
     /** 标题生成服务：首条消息时对长文本做 LLM 标题压缩（≤30 字）。 */
     private final TitleGenerateService titleGenerateService;
 
+    /** 自由模式智能体历史过滤需严格剔除的异常/终止任务状态。 */
+    private static final Set<String> EXCLUDED_HISTORY_TASK_STATUSES =
+            Set.of(RecordStatus.CANCELLED, RecordStatus.STOPPED, RecordStatus.FAILED);
+
     /** 主子智能体多任务关联与产物仓储。 */
     private final SupervisorTaskRepository supervisorTaskRepository;
+
+    /** 运行时配置仓储：轻量查询目标智能体总控 SKILL 元数据以区分受控工作流与自由模式。 */
+    private final RuntimeConfigurationRepository configurationRepository;
+
+    /** 工作流清单校验器：探测总控 SKILL 是否声明了 workflow。 */
+    private final WorkflowManifestValidator workflowValidator;
 
     /**
      * 会话执行协调器：reserveMessageTurn 创建智能体任务后绑定 sessionId ↔ conversationId，
@@ -118,7 +134,9 @@ public class ChatService {
             JngChatMessageMapper chatMessageMapper,
             JngAigcImageParseLogRepository jngAigcImageParseLogRepository,
             TitleGenerateService titleGenerateService,
-            SupervisorTaskRepository supervisorTaskRepository) {
+            SupervisorTaskRepository supervisorTaskRepository,
+            RuntimeConfigurationRepository configurationRepository,
+            WorkflowManifestValidator workflowValidator) {
         this.repository = repository;
         this.sessions = sessions;
         this.runtime = runtime;
@@ -129,6 +147,8 @@ public class ChatService {
         this.jngAigcImageParseLogRepository = jngAigcImageParseLogRepository;
         this.titleGenerateService = titleGenerateService;
         this.supervisorTaskRepository = supervisorTaskRepository;
+        this.configurationRepository = configurationRepository;
+        this.workflowValidator = workflowValidator;
     }
 
     /** 创建新的对话会话。 */
@@ -357,6 +377,73 @@ public class ChatService {
                 request,
                 transactions.execute(status -> reserveMessageTurn(id, request, operNo, nodeNo, aigcLogId)),
                 aigcLogId);
+    }
+
+    /**
+     * 入口前置准入门禁拦截且未启用主智能体兜底时，直接落库用户消息与礼貌引导回复
+     * （{@code task_session_id = null}，绝不创建智能体会话、不拉起沙箱）。
+     */
+    public ConversationView recordDirectReply(
+            String id,
+            ChatMessageRequest request,
+            String replyContent,
+            String operNo,
+            Long aigcLogId) {
+        transactions.executeWithoutResult(
+                status -> {
+                    ChatConversation conversation = repository.findInternal(id, true);
+                    repository.expire(conversation);
+                    conversation = repository.findInternal(id, true);
+                    List<Message> history = repository.listChatMsgByConversationId(id);
+                    Message previous =
+                            history.stream()
+                                    .filter(
+                                            item ->
+                                                    MessageRoles.USER.equals(item.role())
+                                                            && request.requestId()
+                                                                    .equals(item.requestId()))
+                                    .findFirst()
+                                    .orElse(null);
+                    String fallbackModel =
+                            previous == null ? conversation.modelName() : previous.modelName();
+                    String selected =
+                            selectModel(
+                                    request.modelName() == null
+                                            ? fallbackModel
+                                            : request.modelName());
+                    if (previous != null) {
+                        if (!previous.content().equals(request.content())
+                                || !Objects.equals(previous.agentId(), request.agentId())
+                                || !previous.modelName().equals(selected)) {
+                            throw new ApiRequestException(
+                                    HttpStatus.CONFLICT, "同一请求 ID 不能用于不同消息。");
+                        }
+                        if (!RecordStatus.FAILED.equals(previous.status())) {
+                            return;
+                        }
+                        if (history.stream()
+                                .anyMatch(
+                                        item ->
+                                                item.sequenceNo() > previous.sequenceNo()
+                                                        && !request.requestId()
+                                                                .equals(item.requestId()))) {
+                            throw new ApiRequestException(
+                                    HttpStatus.CONFLICT, "该消息之后已有新消息，请作为新消息发送。");
+                        }
+                    }
+                    repository.requireIdle(conversation);
+                    String title = resolveConversationTitle(id, conversation, request.content());
+                    repository.begin(id, request, selected, previous != null, title);
+                    repository.finish(
+                            id,
+                            request,
+                            selected,
+                            replyContent,
+                            conversation.summary(),
+                            conversation.summaryThrough(),
+                            null);
+                });
+        return getConversationDetail(id, operNo);
     }
 
     /** 读取本轮消息预占后的初始会话视图（用于 SSE accepted 事件）。 */
@@ -619,38 +706,38 @@ public class ChatService {
         }
         repository.requireIdle(conversation);
 
-        // ===== 会话标题生成：仅首条消息（title 仍为默认值）时调 LLM 压缩 =====
-        String rawTitle = request.content().strip().replaceAll("[\\r\\n]+", " ");
-        String title;
-        if ("新对话".equals(conversation.title()) && !rawTitle.isBlank()) {
-            // 首条消息且 content 非空 → 调 LLM 标题压缩（≤30 字）
-            LlmSessionContext.set(id);
-            try {
-                String compressed = titleGenerateService.generateTitle(rawTitle);
-                title = (compressed != null && !compressed.isBlank())
-                        ? compressed.strip()
-                        : rawTitle.substring(0, Math.min(ChatLimits.MAX_TITLE_LENGTH, rawTitle.length()));
-            } finally {
-                LlmSessionContext.clear();
-            }
-        } else {
-            // 非首条消息或 content 为空 → 沿用原 substring 逻辑（SQL CASE 不会更新 title，此处仅为占位）
-            title = rawTitle.isEmpty()
-                    ? ""
-                    : rawTitle.substring(0, Math.min(ChatLimits.MAX_TITLE_LENGTH, rawTitle.length()));
-        }
+        String title = resolveConversationTitle(id, conversation, request.content());
 
         repository.begin(id, request, selected, previous != null, title);
         if (hasAgentId) {
-            String input = taskInput(conversation, history, request.content());
-            // rawInputText 传用户原话，用于派生 session.title；input（含上下文）仍作为 LLM 提示词与落库 input_text
+            boolean controlledWorkflow = isControlledWorkflowAgent(request.agentId());
+            String input;
+            if (controlledWorkflow) {
+                input = request.content();
+                LOGGER.info(
+                        "[对话上下文隔离] 受控工作流智能体直连启动独立任务 convId={} agentId={} inputLen={}",
+                        id,
+                        request.agentId(),
+                        input == null ? 0 : input.length());
+            } else {
+                input =
+                        taskInput(
+                                conversation,
+                                history,
+                                request.agentId(),
+                                originalRequestId,
+                                request.content());
+            }
+            // rawInputText 传用户原话，用于派生 session.title；input（受控模式为原话，自由模式含收紧后的同智能体历史）作为任务输入
             AgentSessionView task =
                     runtime.createSession(
                             new SessionCreateRequest(
                                     request.agentId(), input, selected, request.content(), id),
                             operNo,
                             nodeNo);
-            executionCoordinator.bindConversation(task.id(), id);
+            if (executionCoordinator != null) {
+                executionCoordinator.bindConversation(task.id(), id);
+            }
 
             // controller 层已完成图片识别并传入 aigcLogId，此处回填 aigc_log 的 agent_session_id / file_path
             if (aigcLogId != null) {
@@ -731,18 +818,120 @@ public class ChatService {
                 && Objects.equals(current.activeSince(), reservation.conversation().activeSince());
     }
 
-    /** 处理 taskInput 对应的业务逻辑。 */
-    private String taskInput(ChatConversation conversation, List<Message> history, String input) {
+    /** 生成首条消息会话标题（仅当标题仍为默认值“新对话”时调用标题压缩服务）。 */
+    private String resolveConversationTitle(
+            String id, ChatConversation conversation, String content) {
+        String rawTitle = content == null ? "" : content.strip().replaceAll("[\\r\\n]+", " ");
+        if ("新对话".equals(conversation.title()) && !rawTitle.isBlank()) {
+            LlmSessionContext.set(id);
+            try {
+                String compressed = titleGenerateService.generateTitle(rawTitle);
+                return (compressed != null && !compressed.isBlank())
+                        ? compressed.strip()
+                        : rawTitle.substring(
+                                0, Math.min(ChatLimits.MAX_TITLE_LENGTH, rawTitle.length()));
+            } finally {
+                LlmSessionContext.clear();
+            }
+        }
+        return rawTitle.isEmpty()
+                ? ""
+                : rawTitle.substring(0, Math.min(ChatLimits.MAX_TITLE_LENGTH, rawTitle.length()));
+    }
+
+    /** 判断目标智能体是否绑定了受控 workflow 清单。 */
+    private boolean isControlledWorkflowAgent(String agentId) {
+        return configurationRepository
+                .findOrchestratorProfile(agentId)
+                .map(profile -> workflowValidator.hasWorkflowManifest(profile.orchestratorMarkdown()))
+                .orElse(false);
+    }
+
+    /**
+     * 为自由模式智能体构造收紧后的历史上下文：
+     * 仅保留同 {@code agentId} 的成功消息，严格剔除关联 {@code cancelled}/{@code stopped}/{@code failed}
+     * 任务的成对消息与主智能体静态看板，不拼接跨智能体对话摘要，并收紧字符预算至
+     * {@link ChatLimits#FREE_AGENT_MAX_HISTORY_CHARACTERS}。
+     */
+    private String taskInput(
+            ChatConversation conversation,
+            List<Message> history,
+            String targetAgentId,
+            String currentRequestId,
+            String input) {
+        if (history == null || history.isEmpty() || targetAgentId == null || targetAgentId.isBlank()) {
+            return input;
+        }
+
+        Map<String, String> sessionStatuses = new HashMap<>();
+        List<JngAgentSessionEntity> conversationSessions =
+                supervisorTaskRepository.listSessionsByConversation(conversation.id());
+        if (conversationSessions != null) {
+            for (JngAgentSessionEntity session : conversationSessions) {
+                if (session != null && session.getId() != null) {
+                    sessionStatuses.put(session.getId(), session.getStatus());
+                }
+            }
+        }
+
+        List<String> messageIds = history.stream().map(Message::id).filter(Objects::nonNull).toList();
+        Map<String, List<JngChatMessageTaskEntity>> msgTaskLinks =
+                supervisorTaskRepository.findTasksByMessageIds(messageIds);
+        if (msgTaskLinks == null) {
+            msgTaskLinks = Map.of();
+        }
+
+        Set<String> excludedMessageIds = new HashSet<>();
+        Set<String> excludedRequestIds = new HashSet<>();
+        for (Message message : history) {
+            boolean excluded = isExcludedTaskStatus(message.status());
+            if (!excluded && message.taskSessionId() != null && !message.taskSessionId().isBlank()) {
+                String taskStatus = resolveSessionStatus(message.taskSessionId(), sessionStatuses);
+                excluded = isExcludedTaskStatus(taskStatus);
+            }
+            if (!excluded) {
+                List<JngChatMessageTaskEntity> links = msgTaskLinks.getOrDefault(message.id(), List.of());
+                for (JngChatMessageTaskEntity link : links) {
+                    String taskStatus = resolveSessionStatus(link.getTaskSessionId(), sessionStatuses);
+                    if (isExcludedTaskStatus(taskStatus)) {
+                        excluded = true;
+                        break;
+                    }
+                }
+            }
+            if (excluded) {
+                if (message.id() != null) {
+                    excludedMessageIds.add(message.id());
+                }
+                if (message.requestId() != null && !message.requestId().isBlank()) {
+                    excludedRequestIds.add(message.requestId());
+                }
+            }
+        }
+
+        Map<String, List<JngChatMessageTaskEntity>> finalMsgTaskLinks = msgTaskLinks;
         List<Message> relevant =
                 history.stream()
                         .filter(item -> RecordStatus.SUCCEEDED.equals(item.status()))
-                        .filter(item -> item.sequenceNo() > conversation.summaryThrough())
+                        .filter(item -> targetAgentId.equals(item.agentId()))
+                        .filter(
+                                item ->
+                                        currentRequestId == null
+                                                || !currentRequestId.equals(item.requestId()))
+                        .filter(item -> !excludedMessageIds.contains(item.id()))
+                        .filter(
+                                item ->
+                                        item.requestId() == null
+                                                || !excludedRequestIds.contains(item.requestId()))
+                        .filter(item -> !finalMsgTaskLinks.containsKey(item.id()))
+                        .filter(item -> !isSupervisorStaticTaskBoard(item.content()))
                         .toList();
+
         StringBuilder prior = new StringBuilder();
         for (int index = relevant.size() - 1; index >= 0; index--) {
             Message message = relevant.get(index);
             String text = message.role() + ": " + message.content() + "\n";
-            int remaining = ChatLimits.MAX_HISTORY_CHARACTERS - prior.length();
+            int remaining = ChatLimits.FREE_AGENT_MAX_HISTORY_CHARACTERS - prior.length();
             if (remaining <= 0) {
                 break;
             }
@@ -752,12 +941,36 @@ public class ChatService {
             }
             prior.insert(0, text);
         }
-        if (conversation.summary() != null && !conversation.summary().isBlank()) {
-            prior.insert(0, "较早对话摘要：\n" + conversation.summary() + "\n");
-        }
         return prior.isEmpty()
                 ? input
                 : "当前用户任务：\n" + input + "\n\n以下是此前对话参考资料，请以当前任务为准：\n" + prior;
+    }
+
+    /** 查询指定任务会话的实时状态（优先命中本对话批量缓存，缺失时回查会话仓储）。 */
+    private String resolveSessionStatus(String sessionId, Map<String, String> sessionStatuses) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return null;
+        }
+        if (sessionStatuses.containsKey(sessionId)) {
+            return sessionStatuses.get(sessionId);
+        }
+        String status = sessions.findById(sessionId).map(AgentSessionView::status).orElse(null);
+        sessionStatuses.put(sessionId, status);
+        return status;
+    }
+
+    /** 判断状态是否属于应从自由模式历史中剔除的取消/停止/失败状态。 */
+    private static boolean isExcludedTaskStatus(String status) {
+        return status != null && EXCLUDED_HISTORY_TASK_STATUSES.contains(status);
+    }
+
+    /** 识别主智能体静态任务看板内容，避免过时排队/任务状态表渗入自由模式智能体上下文。 */
+    private static boolean isSupervisorStaticTaskBoard(String content) {
+        if (content == null || content.isBlank()) {
+            return false;
+        }
+        return content.contains("当前对话实时子任务看板")
+                || (content.contains("| `session-") && content.contains("排队中"));
     }
 
     /** 处理 taskResult 对应的业务逻辑。 */

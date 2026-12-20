@@ -456,6 +456,47 @@
 
 ---
 
+### （十五）受控工作流 `@agent` 上下文隔离与入口前置准入门禁（Item 14）
+
+#### 问题背景
+1. 同一对话中切换 `@受控工作流智能体` 时，旧实现将跨智能体历史消息、已取消/停止/失败任务占位文本、主智能体实时任务看板与对话摘要（`summary`）全部拼入 `input`，导致无关旧事件污染新任务；
+2. 用户显式 `@受控工作流智能体` 但仅输入“你好”“在吗”“测试”等纯寒暄或无具体任务对象内容时，仍直接创建 `jng_agent_session` 并拉起容器沙箱与多阶段流程，造成资源浪费。
+
+#### 核心方案
+1. **对话上下文严格隔离（`ChatService` / `ChatLimits`）**：
+   - **受控工作流智能体**（绑定声明 `workflow` 清单的总控 SKILL）：`input` 严格仅传当轮用户原话（`request.content()`），不拼接历史消息与 `summary`；
+   - **自由模式智能体**：仅保留同 `agentId` 的成功成对消息，按 `requestId` 剔除关联 `cancelled`/`stopped`/`failed` 任务的消息对与主智能体静态任务看板，移除跨智能体 `summary`，字符上限收紧为 `FREE_AGENT_MAX_HISTORY_CHARACTERS = 3000`。
+2. **入口前置轻量准入门禁与降级（`WorkflowIntakeGateService` / `ChatController` / `RuntimeConfigurationRepository`）**：
+   - 仅作用于显式 `@agentId` 且绑定受控 `workflow` 清单的智能体；附件输入与超过 `max-llm-check-chars`（默认 120 字）的长文本零额外延迟直通；
+   - **第一层（零耗时确定性快筛）**：拦截空白、纯标点与常见纯寒暄/测试短语；
+   - **第二层（轻量通用 LLM 判定，零领域硬编码、严格 fail-open）**：动态读取智能体名称、说明与总控 SKILL 简介，宁宽勿严；使用固定 4 线程 + 容量 64 的有界守护线程池执行短超时（默认 3000 ms）判定，超时 `cancel(true)`、队列满拒绝、异常或非法 JSON 均严格 fail-open 放行，容器关闭时 `shutdownNow` 释放线程；
+   - **请求级总控画像缓存**：通过 `RuntimeConfigurationRepository.openOrchestratorProfileScope()` 在同步/流式单次请求作用域内复用 `findOrchestratorProfile` 结果，避免门禁与任务构造重复查库；
+   - **拦截降级**：`platform.supervisor.enabled=true` 时移除 `agentId` 自动降级转交主智能体回复（同步走 `handleSync`，流式走 `streamWithSupervisor` 推送标准 SSE 事件），不创建 `jng_agent_session`、不拉起沙箱；`supervisor` 关闭时通过 `ChatService.recordDirectReply`（带 `content`/`agentId`/`modelName` 幂等校验）直接落库礼貌引导回复。
+
+#### 涉及文件
+- **后端生产代码（相对 `src/main/java/com/hzbank/risk/newsagent/`）**：
+  - 新增：`config/platform/WorkflowIntakeGateProperties.java`、`service/platform/WorkflowIntakeGateService.java`
+  - 修改：`common/platform/constant/ChatLimits.java`、`controller/platform/ChatController.java`、`repository/platform/RuntimeConfigurationRepository.java`、`service/platform/ChatService.java`
+- **配置**：修改 `src/main/resources/application.yml`（不改动 `application-local.yml`）
+- **测试（相对 `src/test/java/com/hzbank/risk/newsagent/`）**：
+  - 新增：`controller/platform/ChatControllerIntakeDowngradeTest.java`、`service/platform/ChatServiceContextIsolationTest.java`、`service/platform/WorkflowIntakeGateServiceTest.java`
+  - 修改：`controller/platform/ChatControllerDetailTest.java`
+- **文档**：修改 `docs/release-1218/README.md`
+
+#### 新增配置项及默认值（`application.yml`，前缀 `platform.workflow-intake-gate`）
+- `enabled`: `true`（环境变量 `PLATFORM_WORKFLOW_INTAKE_GATE_ENABLED`）
+- `max-llm-check-chars`: `120`（环境变量 `PLATFORM_WORKFLOW_INTAKE_GATE_MAX_CHARS`）
+- `llm-timeout-ms`: `3000`（环境变量 `PLATFORM_WORKFLOW_INTAKE_GATE_TIMEOUT_MS`）
+
+#### 内网待执行 SQL
+无（零 DDL，不改动任何 SKILL、前端或门禁四件套）。
+
+#### 已知事项
+1. 流式接口在进入 `evaluate` 或 `recordDirectReply` 阶段抛出未捕获异常（如 409 对话忙、DB 异常）时，沿用基线外层异常处理逻辑直接关闭 SSE 连接，未推送 `error` 事件，后续可与 `prepareMessageTurn` 统一补齐；
+2. 入口门禁仅拦截显式 `@agentId`；当 `supervisor` 关闭且意图识别开启时，由意图路由自动选中的工作流智能体会绕过前置门禁（上下文隔离仍对其生效）。
+
+---
+
 ## 三、SQL 执行顺序与内网缺失 `.py` 资产说明
 
 - **数据库表结构与发版严格执行顺序**：
@@ -516,6 +557,11 @@ platform:
     enable-updown-name-reverse-lookup: true    # 渠道 C 无客户号的关联企业是否按企业名反查客户号
     single-call-timeout-ms: 30000              # 单次远端 Lucene 或关联图谱调用超时保护（毫秒）
     preview-sample-limit: 15                   # 回传给模型的精简摘要代表客户样例条数上限
+  # 受控工作流智能体入口前置轻量准入门禁（Item 14，绑定 WorkflowIntakeGateProperties，均有默认值）
+  workflow-intake-gate:
+    enabled: true                              # 门禁总开关（仅作用于显式 @ 受控工作流智能体）
+    max-llm-check-chars: 120                   # 超过该字数的短文本直通不做轻量 LLM 判定
+    llm-timeout-ms: 3000                       # 轻量 LLM 判定超时阈值（毫秒），超时按 fail-open 放行
 ```
 
 ---
@@ -547,7 +593,7 @@ platform:
 
 ## 六、本地验证基线
 
-- **Java 17 平台 `mvn verify -DrunOpenSandboxLive=true`** 构建成功，210 项通过，0 失败，0 错误，0 跳过，含真实 Docker OpenSandbox 隔离与非 ASCII 中文标签实测；Item 12 全部 41 个新增及修改生产 Java 类 Checkstyle 0 违规。
+- **Java 17 平台 `mvn verify -DrunOpenSandboxLive=true`** 构建成功，250 项通过，0 失败，0 错误，0 跳过，含真实 Docker OpenSandbox 隔离与非 ASCII 中文标签实测；Item 14 全部 6 个新增及修改生产 Java 类 Checkstyle 0 违规。
 - **Java 17 独立 MCP `mvn -f risk-news-mcp/pom.xml verify`**：`BUILD SUCCESS`（**2 项测试：2 通过，0 失败，0 错误，0 跳过**）
 - **前端 `web/` 回归**：
   - `pnpm test` 共 24 项通过，0 失败，0 跳过（`asyncJobUtils.test.js`、`taskMailSelection.test.js` 和 `waitingAsyncJobComposables.test.js`）。

@@ -426,6 +426,12 @@ platform:
       global-max: 8
       poll-interval-ms: 5000
 
+  # ========== 受控工作流智能体入口前置轻量准入门禁配置 ==========
+  workflow-intake-gate:
+    enabled: ${PLATFORM_WORKFLOW_INTAKE_GATE_ENABLED:true}
+    max-llm-check-chars: ${PLATFORM_WORKFLOW_INTAKE_GATE_MAX_CHARS:120}
+    llm-timeout-ms: ${PLATFORM_WORKFLOW_INTAKE_GATE_TIMEOUT_MS:3000}
+
   # ========== OpenSandbox 沙箱服务配置（仅对子智能体生效，主智能体绝不开放沙箱） ==========
   sandbox:
     enabled: true
