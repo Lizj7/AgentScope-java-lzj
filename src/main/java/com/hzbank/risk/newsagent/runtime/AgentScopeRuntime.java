@@ -771,7 +771,8 @@ public class AgentScopeRuntime {
                                         sessionId,
                                         runId,
                                         offloadActive,
-                                        sandboxActive))
+                                        sandboxActive,
+                                        readOnlyResume))
                         .model(buildChatModel(definition))
                         .toolkit(toolkit)
                         .permissionContext(buildWorkflowPermissionContext(sandboxActive, readOnlyResume))
@@ -1502,6 +1503,18 @@ public class AgentScopeRuntime {
             String runId,
             boolean offloadActive,
             boolean sandboxActive) {
+        return buildSystemPrompt(definition, spec, sessionId, runId, offloadActive, sandboxActive, false);
+    }
+
+    /** 透传只读恢复模式，确保未启用工具卸载时仍说明文件根目录。 */
+    String buildSystemPrompt(
+            AgentDefinition definition,
+            WorkflowManifestValidator.WorkflowSpec spec,
+            String sessionId,
+            String runId,
+            boolean offloadActive,
+            boolean sandboxActive,
+            boolean readOnlyResume) {
         SkillPackage orchestrator =
                 definition.skills().stream()
                         .filter(skill -> SkillTypes.ORCHESTRATOR.equals(skill.role()))
@@ -1522,12 +1535,19 @@ public class AgentScopeRuntime {
                             + "containing file_ref, array counts, and sample_items.\n"
                             + "Whenever a tool output has \"offloaded\": true, NEVER draw conclusions from "
                             + "sample_items alone. "
+                            + "For task_read_json_page, pass file_ref relative to work/ without the work/ prefix.\n"
                             + "Use task_read_json_page(file_ref, array_path, offset, limit) to iterate "
                             + "through ALL records page by page "
                             + "(or task_filter_json / read_file), record every item's decision via "
                             + "task_record_screening_decisions, "
                             + "and call task_verify_screening_ledger to guarantee 100% coverage with zero "
                             + "missing records.\n");
+        }
+        if (!sandboxActive && (offloadActive || readOnlyResume)) {
+            sb.append("Read-only tools read_file / list_files / grep_files / glob_files ")
+                    .append("are rooted directly at work/. ")
+                    .append("Use \"screening_result.json\" instead of \"work/screening_result.json\".\n")
+                    .append("Keep using \"work/<file>.json\" for SavePatrolReport and PublishStageResult.\n");
         }
         String wsRoot = sandboxActive ? workspaceRoot() : null;
         if (sandboxActive) {
@@ -1559,6 +1579,11 @@ public class AgentScopeRuntime {
                 sb.append("After editing JSON, rerun the loaded SKILL's validators and wait for exit code 0 ")
                         .append("before PublishStageResult.\n");
             }
+            sb.append("Run each official validator as a single direct execute command ")
+                    .append("(python3 <script> <target_json>) without trailing \"; echo ...\", pipes \"|\" or \"||\". ")
+                    .append("execute already returns Exit code.\n")
+                    .append("Omit working_directory or use \".\" only. ")
+                    .append("Never pass an absolute path like \"/workspace\".\n");
             sb.append("Official scripts:\n");
             SkillAssetIntegrityValidator.collectScriptFiles(definition.skills())
                     .forEach(path -> sb.append("- ").append(Path.of(wsRoot).resolve(path)).append('\n'));

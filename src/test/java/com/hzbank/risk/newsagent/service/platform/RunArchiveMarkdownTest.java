@@ -238,7 +238,17 @@ class RunArchiveMarkdownTest {
         stage.setSummary("命中 1 户客户");
         stage.setContentMarkdown("报告正文内容");
         when(stageResultMapper.selectList(any())).thenReturn(List.of(stage));
-        when(runEventMapper.loadLatestRunEventsBySessionId("sess-1")).thenReturn(List.of());
+        var first = new JngAgentRunEventEntity();
+        first.setRunId("workflow");
+        first.setEventType("THINKING_BLOCK_DELTA");
+        first.setPayloadJson("{\"text\":\"前三阶段核验完成\"}");
+        var resumed = new JngAgentRunEventEntity();
+        resumed.setRunId("resume");
+        resumed.setEventType("THINKING_BLOCK_DELTA");
+        resumed.setPayloadJson("{\"text\":\"恢复后整理报告\"}");
+        when(runEventMapper.loadSessionTimelineEvents(
+                "sess-1", List.of("THINKING_BLOCK_DELTA", "TEXT_BLOCK_DELTA"), 4000))
+                .thenReturn(List.of(first, resumed));
         when(titleGenerateService.generateCompactFileName("恒大暴雷排查")).thenReturn("恒大暴雷排查");
 
         BsgNewsPatrolReportEntity report = new BsgNewsPatrolReportEntity();
@@ -291,6 +301,10 @@ class RunArchiveMarkdownTest {
         Path pdfPath = outputDir.resolve("恒大暴雷排查_排查报告.pdf");
         Path xlsxPath = outputDir.resolve("恒大暴雷排查_排查名单.xlsx");
         assertTrue(Files.isRegularFile(mdPath));
+        String process = Files.readString(mdPath);
+        assertTrue(process.contains("前三阶段核验完成"));
+        assertTrue(process.indexOf("恢复后整理报告") > process.indexOf("前三阶段核验完成"));
+        assertTrue(process.contains("### [2] 思考"));
         assertTrue(Files.isRegularFile(pdfPath));
         assertTrue(Files.isRegularFile(xlsxPath));
         try (PDDocument doc = PDDocument.load(pdfPath.toFile())) {

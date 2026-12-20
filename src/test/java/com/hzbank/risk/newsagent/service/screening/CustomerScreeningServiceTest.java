@@ -306,6 +306,72 @@ class CustomerScreeningServiceTest {
         assertEquals("work/screening_result.json", summary.path("screening_result_file_ref").asText());
         assertEquals(outcome.resultSha256(), summary.path("screening_result_sha256").asText());
         assertEquals(3, summary.path("sample_records").size());
+        assertEquals("制造业", summary.at("/sample_records/0/industry_agg").asText());
+        assertEquals("直接", summary.at("/tier_summary/0/conduction_type").asText());
+        assertEquals("间接", summary.at("/tier_summary/1/conduction_type").asText());
+        assertEquals("传导", summary.at("/tier_summary/2/conduction_type").asText());
+        assertEquals(3, summary.at("/tier_summary/1/count").asInt());
+        assertEquals(5, summary.at("/industry_distribution/0/count").asInt());
+        assertEquals(5, summary.at("/branch_distribution/0/count").asInt());
+        assertDistributionsBalance(summary);
+    }
+
+    private static void assertDistributionsBalance(JsonNode summary) {
+        for (String name : List.of("tier_summary", "industry_distribution", "branch_distribution")) {
+            int count = 0;
+            BigDecimal amount = BigDecimal.ZERO;
+            for (JsonNode group : summary.required(name)) {
+                count += group.required("count").asInt();
+                amount = amount.add(group.required("total_used_amt").decimalValue());
+            }
+            assertEquals(summary.at("/summary/total_customers").asInt(), count, name);
+            assertEquals(summary.at("/summary/total_used_amt").decimalValue(), amount, name);
+        }
+    }
+
+    @Test
+    void ranksFullDistributionsAndCombinesTailWithoutLosingCents(@TempDir Path workDir) throws Exception {
+        Files.writeString(workDir.resolve("transmission_output.json"), """
+                {"analysis_status":"完成","results":[{"formal_screening_allowed":true,
+                  "affected_industries":[{"industry":"造纸","impact_degree":"间接"}]}]}
+                """);
+        List<RiskProfileCustInfo> customers = new ArrayList<>();
+        for (int i = 1; i <= 12; i++) {
+            var info = custInfo("C" + i, "客户" + i, BigDecimal.valueOf(i).add(new BigDecimal("0.005")));
+            info.setIndustryAgg("行业" + i);
+            info.setNodeName("分行" + i);
+            customers.add(info);
+        }
+        for (int i = 13; i <= 14; i++) {
+            var info = custInfo("C" + i, "客户" + i, new BigDecimal("6.0025"));
+            info.setIndustryAgg(" ");
+            info.setNodeName(null);
+            customers.add(info);
+        }
+        var snapshot = mock(RiskProfileSnapshotService.class);
+        when(snapshot.searchByIndustryKeyword("造纸")).thenReturn(customers.stream()
+                .map(info -> RiskProfileCustomerItem.builder().custNo(info.getCustNo()).build()).toList());
+        when(snapshot.batchQueryCustInfoByCustNos(anyList())).thenReturn(RiskProfileBatchCustInfoResult.builder()
+                .requestedCount(14).foundCount(14).records(customers).notFoundCustNos(List.of()).build());
+        ScreeningProperties props = new ScreeningProperties();
+        props.setExpandIndustryCustomersInUpdown(false);
+        props.setExpandIndustryCustomersInAtlas(false);
+        props.setPreviewSampleLimit(1);
+        var service = new CustomerScreeningService(props, new SandboxProperties(), mock(CustomerLookupAdapter.class),
+                snapshot, mock(NewsCustUpdownRelationService.class), mock(RelationAtlasAdapter.class), mapper);
+        JsonNode summary = service.execute(new StubContext(workDir), null).summaryJson();
+        assertEquals(1, summary.path("sample_records").size());
+        assertEquals("未分类", summary.at("/industry_distribution/0/industry_agg").asText());
+        assertEquals("未知机构", summary.at("/branch_distribution/0/node_name").asText());
+        assertEquals("行业12", summary.at("/industry_distribution/1/industry_agg").asText());
+        assertEquals("分行4", summary.at("/branch_distribution/9/node_name").asText());
+        assertEquals("其他", summary.at("/industry_distribution/10/industry_agg").asText());
+        assertEquals("其他", summary.at("/branch_distribution/10/node_name").asText());
+        for (String name : List.of("industry_distribution", "branch_distribution")) {
+            assertEquals(11, summary.path(name).size());
+            assertEquals(3, summary.path(name).get(10).path("count").asInt());
+        }
+        assertDistributionsBalance(summary);
     }
 
     @Test

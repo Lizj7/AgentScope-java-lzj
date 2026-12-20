@@ -194,6 +194,24 @@ class AgentScopeRuntimeSandboxSpecTest {
                         List.of());
 
         String prompt = runtime.buildSystemPrompt(definition, null, "sess-1", "run-1", false, true);
+        assertTrue(prompt.contains("single direct execute command"));
+        assertTrue(prompt.contains("without trailing \"; echo ...\", pipes \"|\" or \"||\""));
+        assertTrue(prompt.contains("Omit working_directory or use \".\" only"));
+        assertTrue(prompt.contains("Never pass an absolute path like \"/workspace\""));
+        assertFalse(prompt.contains("rooted directly at work/"));
+        String resume = runtime.buildSystemPrompt(definition, null, "s", "r", false, false, true);
+        assertTrue(resume.contains("read_file / list_files / grep_files / glob_files are rooted directly at work/"));
+        assertTrue(resume.contains("Use \"screening_result.json\" instead of \"work/screening_result.json\""));
+        assertTrue(resume.contains("\"work/<file>.json\" for SavePatrolReport and PublishStageResult."));
+        assertFalse(resume.contains("task_read_json_page"));
+        assertFalse(prompt.contains("task_read_json_page"));
+        assertFalse(resume.contains("single direct execute command"));
+        String offloaded = runtime.buildSystemPrompt(definition, null, "s", "r", true, false);
+        assertTrue(offloaded.contains("rooted directly at work/"));
+        String pagePath = "For task_read_json_page, pass file_ref relative to work/ without the work/ prefix.";
+        assertTrue(offloaded.contains(pagePath));
+        assertTrue(runtime.buildSystemPrompt(definition, null, "s", "r", true, true).contains(pagePath));
+        assertTrue(runtime.buildSystemPrompt(definition, null, "s", "r", true, false, true).contains(pagePath));
         assertTrue(prompt.contains("Place ALL intermediate scripts, temporary data, "
                 + "and working files under /workspace/work/"));
         assertTrue(prompt.contains("Do NOT write extra files into /workspace/output/ "

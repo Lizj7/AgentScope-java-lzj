@@ -40,6 +40,15 @@ import java.util.Optional;
 @lombok.RequiredArgsConstructor
 public class SessionQueryRepository {
 
+    /** 覆盖会话详情和任务进度探查，排除工具参数与结果增量。 */
+    private static final List<String> DISPLAY_EVENT_TYPES = List.of(
+            "THINKING_BLOCK_DELTA", "TEXT_BLOCK_DELTA", "TOOL_CALL_START", "TOOL_RESULT_END",
+            "ASYNC_SERVICE_DISPATCHED", "ASYNC_SERVICE_PROGRESS", "ASYNC_SERVICE_COMPLETED",
+            "ASYNC_SERVICE_FAILED", "FINAL_MESSAGE", "RUN_ERROR", "MODEL_CALL_START", "MODEL_CALL_END",
+            "REQUIRE_EXTERNAL_EXECUTION", "CONTEXT_COMPACTED", "TOOL_CALL_TURN_TRUNCATED",
+            "WORKFLOW_GUARD_CONTINUATION", "WORKFLOW_GATE_REJECTED",
+            "SANDBOX_SCRIPT_GUARD_BLOCKED", "SKILL_ASSET_CHECK_FAILED");
+
     private static final DateTimeFormatter DATE_TIME_FORMATTER =
             DateTimeFormatter.ofPattern(DateTimeConstant.DATE_TIME_PATTERN);
 
@@ -147,9 +156,9 @@ public class SessionQueryRepository {
                 .toList();
     }
 
-    /** 读取会话最近一次运行的有序事件。 */
+    /** 读取会话跨运行的有效时间线，保留挂起和断点续跑前已产出结果的运行。 */
     private List<RunEventView> loadEvents(String sessionId) {
-        return jngAgentRunEventMapper.loadLatestRunEventsBySessionId(sessionId).stream()
+        return jngAgentRunEventMapper.loadSessionTimelineEvents(sessionId, DISPLAY_EVENT_TYPES, 2000).stream()
                 .map(
                         data ->
                                 new RunEventView(

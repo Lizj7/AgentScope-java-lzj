@@ -31,6 +31,41 @@
         ORDER BY sequence_no
     </select>
 
+    <select id="loadSessionTimelineEvents" resultMap="loadEventsResult">
+        <!-- 先截取最新的有效事件，再恢复时间顺序，避免长会话丢失终态。 -->
+        SELECT id, run_id, sequence_no, event_type, payload_json, created_at
+        FROM (
+            SELECT e.id, e.run_id, e.sequence_no, e.event_type, e.payload_json, e.created_at,
+                   r.created_at AS run_created_at
+            FROM jng_agent_run r
+            JOIN jng_agent_run_event e ON e.run_id = r.id
+            WHERE r.session_id = #{sessionId}
+              AND (
+                  r.id = (
+                      SELECT id FROM jng_agent_run WHERE session_id = #{sessionId}
+                      ORDER BY created_at DESC, id DESC LIMIT 1
+                  )
+                  OR r.status IN ('waiting_human', 'waiting_async_job', 'succeeded')
+                  OR (r.status IN ('failed', 'interrupted', 'stopped') AND EXISTS (
+                      SELECT 1 FROM jng_agent_stage_result sr
+                      WHERE sr.session_id = #{sessionId} AND sr.run_id = r.id
+                  ))
+              )
+              <choose>
+                  <when test="eventTypes != null and !eventTypes.isEmpty()">
+                      AND e.event_type IN
+                      <foreach collection="eventTypes" item="type" open="(" separator="," close=")">
+                          #{type}
+                      </foreach>
+                  </when>
+                  <otherwise>AND 1 = 0</otherwise>
+              </choose>
+            ORDER BY r.created_at DESC, r.id DESC, e.sequence_no DESC
+            LIMIT #{maxEvents}
+        ) timeline
+        ORDER BY run_created_at ASC, run_id ASC, sequence_no ASC
+    </select>
+
     <select id="selectExpiredSessionIds" resultType="java.lang.String">
         SELECT id FROM jng_agent_session
         WHERE created_at &lt; DATE_SUB(NOW(), INTERVAL #{retentionDays} DAY)

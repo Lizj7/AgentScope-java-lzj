@@ -95,6 +95,7 @@ public class CustomerScreeningService {
     private static final int UPDOWN_BATCH_SIZE = 200;
     private static final long CANCEL_POLL_SLICE_MS = 100L;
     private static final long DEFAULT_CANCEL_CHECK_INTERVAL_MS = 600L;
+    private static final int DISTRIBUTION_LIMIT = 10;
     private static final int MAX_SUMMARY_WARNINGS = 10;
     private static final int MAX_SAMPLE_DESC_CHARS = 80;
 
@@ -984,6 +985,7 @@ public class CustomerScreeningService {
         }
         compact.set("summary", summaryNode.deepCopy());
         compact.set("channel_stats", channelStatsNode.deepCopy());
+        appendDistributions(compact, verifiedRecords);
 
         ArrayNode warningSlice = compact.putArray("warnings");
         synchronized (warnings) {
@@ -1006,6 +1008,64 @@ public class CustomerScreeningService {
         return compact;
     }
 
+    /** 统计全量已核验客户，空级别也按固定顺序展示，不受样例条数限制。 */
+    private void appendDistributions(ObjectNode compact, List<ScreeningRecord> records) {
+        Map<String, GroupTotal> tiers = new LinkedHashMap<>();
+        for (String tier : List.of(DEGREE_DIRECT, DEGREE_INDIRECT, DEGREE_CONDUCTION)) {
+            tiers.put(tier, GroupTotal.EMPTY);
+        }
+        Map<String, GroupTotal> industries = new HashMap<>();
+        Map<String, GroupTotal> branches = new HashMap<>();
+        for (ScreeningRecord record : records) {
+            RiskProfileCustInfo info = record.info();
+            GroupTotal customer = new GroupTotal(1, info.getUsedAmt() == null ? BigDecimal.ZERO : info.getUsedAmt());
+            tiers.merge(normalizeDegree(record.merged().conductionType()), customer, GroupTotal::plus);
+            industries.merge(firstNonBlank(info.getIndustryAgg(), "未分类"), customer, GroupTotal::plus);
+            branches.merge(firstNonBlank(info.getNodeName(), "未知机构"), customer, GroupTotal::plus);
+        }
+        appendGroups(compact.putArray("tier_summary"), "conduction_type", tiers);
+        appendGroups(compact.putArray("industry_distribution"), "industry_agg", topGroups(industries));
+        appendGroups(compact.putArray("branch_distribution"), "node_name", topGroups(branches));
+    }
+
+    /** 按余额、户数降序及名称升序稳定取前十，合并同名的“其他”项。 */
+    private Map<String, GroupTotal> topGroups(Map<String, GroupTotal> groups) {
+        var order = Comparator.comparing(GroupTotal::amount).thenComparingInt(GroupTotal::count).reversed();
+        var sorted = groups.entrySet().stream()
+                .sorted(Map.Entry.<String, GroupTotal>comparingByValue(order).thenComparing(Map.Entry::getKey))
+                .toList();
+        Map<String, GroupTotal> result = new LinkedHashMap<>();
+        for (int i = 0; i < sorted.size(); i++) {
+            var entry = sorted.get(i);
+            result.merge(i < DISTRIBUTION_LIMIT ? entry.getKey() : "其他", entry.getValue(), GroupTotal::plus);
+        }
+        return result;
+    }
+
+    /** 对累计金额取分再差分，避免多组独立四舍五入导致合计与 summary 不一致。 */
+    private void appendGroups(ArrayNode array, String field, Map<String, GroupTotal> groups) {
+        BigDecimal cumulative = BigDecimal.ZERO;
+        BigDecimal previous = BigDecimal.ZERO;
+        for (var entry : groups.entrySet()) {
+            GroupTotal total = entry.getValue();
+            cumulative = cumulative.add(total.amount());
+            BigDecimal rounded = cumulative.setScale(2, RoundingMode.HALF_UP);
+            array.addObject().put(field, entry.getKey()).put("count", total.count())
+                    .put("total_used_amt", rounded.subtract(previous));
+            previous = rounded;
+        }
+    }
+
+    /** 分组内的客户数和未舍入用信余额。 */
+    private record GroupTotal(int count, BigDecimal amount) {
+        private static final GroupTotal EMPTY = new GroupTotal(0, BigDecimal.ZERO);
+
+        /** 无损合并客户或分组。 */
+        GroupTotal plus(GroupTotal other) {
+            return new GroupTotal(count + other.count, amount.add(other.amount));
+        }
+    }
+
     /** 构造精简代表客户样例条目，避免回传给模型的回执体积膨胀。 */
     private ObjectNode toSampleRecordNode(ScreeningRecord record) {
         RiskProfileCustInfo info = record.info();
@@ -1020,6 +1080,7 @@ public class CustomerScreeningService {
             node.putNull("used_amt");
         }
         putNullableText(node, "node_name", info.getNodeName());
+        putNullableText(node, "industry_agg", info.getIndustryAgg());
         putNullableText(node, "busi_type", info.getBusiType());
         putNullableText(node, "guar_mode", info.getGuarMode());
         ArrayNode channels = node.putArray("hit_channels");

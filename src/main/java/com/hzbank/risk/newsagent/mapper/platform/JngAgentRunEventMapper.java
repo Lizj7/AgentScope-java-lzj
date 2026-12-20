@@ -22,6 +22,12 @@ public interface JngAgentRunEventMapper extends BaseMapper<JngAgentRunEventEntit
     List<JngAgentRunEventEntity> loadLatestRunEventsBySessionId(
             @Param("sessionId") String sessionId);
 
+    /** 按运行时间与事件顺序读取有效会话时间线，过滤工具大载荷并限制返回行数。 */
+    List<JngAgentRunEventEntity> loadSessionTimelineEvents(
+            @Param("sessionId") String sessionId,
+            @Param("eventTypes") List<String> eventTypes,
+            @Param("maxEvents") int maxEvents);
+
     /** 分批查询超过保留天数的过期会话 ID 列表。 */
     List<String> selectExpiredSessionIds(
             @Param("retentionDays") int retentionDays,

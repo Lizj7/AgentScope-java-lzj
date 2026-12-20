@@ -146,7 +146,7 @@ public class RunArchiveService {
             }
             String resolvedConversationId = conversationId == null || conversationId.isBlank()
                     ? lookupConversationId(sessionId) : conversationId;
-            // 1. 聚合查询会话、阶段产物与最新事件（锁外只读，避免拉长数据库锁持有时间）
+            // 1. 聚合查询会话、阶段产物与跨运行的推理事件（锁外只读，避免拉长数据库锁持有时间）
             List<AgentSessionSummaryProjection> sessions = sessionMapper.findSummaryById(sessionId, null);
             AgentSessionSummaryProjection sessionSummary = sessions.isEmpty() ? null : sessions.get(0);
             List<JngAgentStageResultEntity> stages =
@@ -155,7 +155,8 @@ public class RunArchiveService {
                                     .eq(JngAgentStageResultEntity::getSessionId, sessionId)
                                     .orderByAsc(JngAgentStageResultEntity::getSequenceNo));
             List<JngAgentRunEventEntity> events =
-                    runEventMapper.loadLatestRunEventsBySessionId(sessionId);
+                    runEventMapper.loadSessionTimelineEvents(
+                            sessionId, List.of("THINKING_BLOCK_DELTA", "TEXT_BLOCK_DELTA"), 4000);
 
             // 2. 锁外完成 LLM 短标题生成与 Markdown 渲染
             String compactBaseName = resolveCompactBaseName(sessionId, sessionSummary);
