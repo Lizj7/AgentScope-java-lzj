@@ -79,6 +79,17 @@ public class AsyncServiceJobRepository {
                 .eq(JngAsyncServiceJobEntity::getStatus, RecordStatus.COMPLETED));
     }
 
+    /** 查询指定会话最近一次已完成的指定工具异步作业，用于落库前 SHA-256 防篡改校验。 */
+    public JngAsyncServiceJobEntity findLatestCompleted(String sessionId, String toolName) {
+        return jobs.selectOne(new LambdaQueryWrapper<JngAsyncServiceJobEntity>()
+                .eq(JngAsyncServiceJobEntity::getSessionId, sessionId)
+                .eq(JngAsyncServiceJobEntity::getToolName, toolName)
+                .eq(JngAsyncServiceJobEntity::getStatus, RecordStatus.COMPLETED)
+                .orderByDesc(JngAsyncServiceJobEntity::getFinishedAt)
+                .orderByDesc(JngAsyncServiceJobEntity::getCreatedAt)
+                .last("LIMIT 1"));
+    }
+
     /** 释放池满时的认领，或在用户重试时复用失败作业与原请求。 */
     public boolean requeue(JngAsyncServiceJobEntity job) {
         var update = change(job).eq(JngAsyncServiceJobEntity::getStatus, job.getStatus())

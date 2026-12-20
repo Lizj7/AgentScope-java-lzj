@@ -64,7 +64,9 @@ public class StructuredToolResultOffloadMiddleware implements HarnessRuntimeMidd
                     "task_read_json_page",
                     "task_filter_json",
                     "task_record_screening_decisions",
-                    "task_verify_screening_ledger");
+                    "task_verify_screening_ledger",
+                    "ExecuteCustomerScreening",
+                    "SavePatrolReport");
 
     private final Path taskWorkDir;
     private final ObjectMapper objectMapper;

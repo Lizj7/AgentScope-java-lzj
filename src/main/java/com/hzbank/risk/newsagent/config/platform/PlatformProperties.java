@@ -40,9 +40,9 @@ public class PlatformProperties {
     /** 数据清理保留天数，超过该天数的 session/run/event/NAS tmp 将被清理。 */
     private int dataCleanupRetentionDays = 15;
 
-    /** 受控工作流权限上下文中默认自动放行的 MCP 工具名列表（替代运行时硬编码）。 */
+    /** 受控工作流权限上下文中默认自动放行的 MCP / 平台受控写工具名列表（替代运行时硬编码）。 */
     private java.util.List<String> runtimeAutoAllowTools =
-            new java.util.ArrayList<>(java.util.List.of("news_save_data"));
+            new java.util.ArrayList<>(java.util.List.of("news_save_data", "SavePatrolReport"));
 
     /** 受控工作流在阶段切换后仅向模型提供上游摘要和当前阶段历史。 */
     private boolean stageContextEnabled = true;

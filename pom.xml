@@ -780,6 +780,7 @@
                                 <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/FlyWolfServiceImpl.java</exclude>
                                 <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/LoginServiceImpl.java</exclude>
                                 <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/LuceneServiceImpl.java</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/screening/LuceneCustomerLookupAdapter.java</exclude>
                                 <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/MenuServiceImpl.java</exclude>
                                 <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/MessageServiceImpl.java</exclude>
                                 <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/MpssServiceImpl.java</exclude>
@@ -877,6 +878,7 @@
                                 <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/FlyWolfServiceImpl*.class</exclude>
                                 <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/LoginServiceImpl*.class</exclude>
                                 <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/LuceneServiceImpl*.class</exclude>
+                                <exclude>com/hzbank/risk/newsagent/service/screening/LuceneCustomerLookupAdapter*.class</exclude>
                                 <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/MenuServiceImpl*.class</exclude>
                                 <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/MessageServiceImpl*.class</exclude>
                                 <exclude>com/hzbank/risk/newsagent/service/common/persistent/impl/MpssServiceImpl*.class</exclude>

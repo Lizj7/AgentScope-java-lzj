@@ -522,5 +522,9 @@ public class AsyncServiceJobEngineTest {
         assertTrue(jobs.active(current));
         service.complete(current, outcome());
         assertEquals("completed", job().getStatus());
+        var latest = jobs.findLatestCompleted("s", "LongLookup");
+        assertEquals(current.getId(), latest.getId());
+        assertEquals(outcome().resultSha256(), latest.getResultSha256());
+        assertNull(jobs.findLatestCompleted("s", "OtherTool"));
     }
 }

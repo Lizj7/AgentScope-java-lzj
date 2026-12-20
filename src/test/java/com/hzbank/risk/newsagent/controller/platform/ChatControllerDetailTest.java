@@ -39,6 +39,15 @@ class ChatControllerDetailTest {
             desktop.add(tool);
         }
         stored.add(event(stored.size(), "TOOL_CALL_DELTA", "other", "工具参数"));
+        for (String asyncType : List.of(
+                "ASYNC_SERVICE_DISPATCHED",
+                "ASYNC_SERVICE_PROGRESS",
+                "ASYNC_SERVICE_COMPLETED",
+                "ASYNC_SERVICE_FAILED")) {
+            RunEventView asyncEvent = event(stored.size(), asyncType, "async", asyncType);
+            stored.add(asyncEvent);
+            desktop.add(asyncEvent);
+        }
 
         var task = Map.of("outputText", longText, "events", stored);
         var message = Map.of("task", task, "tasks", List.of(task));

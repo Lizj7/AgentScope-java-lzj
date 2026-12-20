@@ -76,9 +76,16 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class ChatController {
 
-    /** GET /{id} 白名单：仅保留关键 CoT 文本（Thinking/Text）与极轻量工具起止状态，剔除工具入参/出参大载荷。 */
-    private static final Set<String> SLIM_EVENT_TYPES =
-            Set.of("THINKING_BLOCK_DELTA", "TEXT_BLOCK_DELTA", "TOOL_CALL_START", "TOOL_RESULT_END");
+    /** GET /{id} 白名单：保留关键 CoT 文本、轻量工具起止与异步外部服务进度事件，剔除工具入参/出参大载荷。 */
+    private static final Set<String> SLIM_EVENT_TYPES = Set.of(
+            "THINKING_BLOCK_DELTA",
+            "TEXT_BLOCK_DELTA",
+            "TOOL_CALL_START",
+            "TOOL_RESULT_END",
+            "ASYNC_SERVICE_DISPATCHED",
+            "ASYNC_SERVICE_PROGRESS",
+            "ASYNC_SERVICE_COMPLETED",
+            "ASYNC_SERVICE_FAILED");
 
     /** Mobile 端白名单：events 仅保留关键推理文本。 */
     private static final Set<String> MOBILE_EVENT_TYPES =

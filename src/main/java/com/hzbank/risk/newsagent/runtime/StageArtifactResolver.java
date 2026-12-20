@@ -32,9 +32,9 @@ public final class StageArtifactResolver {
             String prettyJson, String sha256, long bytes) {}
 
     /** 仅携带可公开的诊断，避免泄露宿主机路径和解析异常中的文件内容。 */
-    static final class StageArtifactException extends RuntimeException {
+    public static final class StageArtifactException extends RuntimeException {
         /** 创建可直接返回给模型的产物错误。 */
-        StageArtifactException(String message) {
+        public StageArtifactException(String message) {
             super(message);
         }
     }
