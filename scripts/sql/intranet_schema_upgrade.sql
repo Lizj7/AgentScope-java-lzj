@@ -1,9 +1,9 @@
 -- ============================================================================
 -- intranet_schema_upgrade.sql
--- 目标：将内网 riskagent（30 张基线表）一次性升级至当前主子智能体（Super-Agent / Claw）多副本版本（33 张表）
+-- 目标：将内网 riskagent（30 张基线表）一次性升级至当前主子智能体（Super-Agent / Claw）+ 阶段四 Service 化多副本版本（34 张表）
 -- 整合范围：
---   - V0013__supervisor_architecture.sql（主子智能体调度、多任务关联、受控归档产物、工作区状态）
---   - V0014__conversation_history_archive.sql（历史会话归档、重命名、最后查看时间、未读提醒语义校正）
+--   - V0013__supervisor_architecture.sql（主子智能体调度、多任务关联、受控归档产物、工作区状态与会话归档/未读提醒）
+--   - V0014__async_service_job.sql（外部异步服务作业表 jng_async_service_job、jng_runtime_lock 异步调度/回收哨兵、jng_agent_session.status 含 waiting_async_job 注释）
 --   - V0015__patrol_customer_relation_and_path.sql（排查名单关联关系及传导路径，要求已有 bsg_news_patrol_customers）
 --   - 多副本纯 TiDB 分布式控制（jng_runtime_lock 全局行锁表、jng_agent_session.sandbox_id 容器追踪列）
 --
@@ -68,6 +68,9 @@ ALTER TABLE `jng_agent_session`
     ADD COLUMN IF NOT EXISTS `queued_at` datetime DEFAULT NULL COMMENT '进入 queued 排队队列时间 UTC',
     ADD COLUMN IF NOT EXISTS `storage_mode` varchar(32) NOT NULL DEFAULT 'nas_task_workspace' COMMENT '工作区存储模式：nas_task_workspace/legacy_run_dir',
     ADD COLUMN IF NOT EXISTS `sandbox_id` varchar(128) DEFAULT NULL COMMENT '当前关联的 OpenSandbox 容器实例 ID（用于跨副本停止与僵尸清理）';
+
+ALTER TABLE `jng_agent_session`
+    MODIFY COLUMN `status` varchar(24) NOT NULL COMMENT '对象状态：queued/running/waiting_human/waiting_async_job/succeeded/failed/stopped/cancelled';
 
 CREATE UNIQUE INDEX IF NOT EXISTS `uq_jng_session_dispatch`
     ON `jng_agent_session` (`conversation_id`, `dispatch_request_id`, `dispatch_seq`);
@@ -144,7 +147,9 @@ CREATE TABLE IF NOT EXISTS `jng_runtime_lock` (
 
 INSERT IGNORE INTO `jng_runtime_lock` (`lock_key`, `owner_instance`) VALUES
     ('subagent_dispatch', 'init'),
-    ('expired_recovery', 'init');
+    ('expired_recovery', 'init'),
+    ('async_job_dispatch', 'init'),
+    ('async_job_recovery', 'init');
 
 
 -- ----------------------------------------------------------------------------
@@ -156,7 +161,42 @@ ALTER TABLE `jng_agent_stage_result`
 
 
 -- ----------------------------------------------------------------------------
--- 7. bsg_news_patrol_customers（V0015）：
+-- 7. 新增表 jng_async_service_job（V0014）：
+--    持久化外部异步服务作业流水、实时进度、结果文件 SHA-256 指纹及挂起检查点，支撑多副本租约认领与超时回收
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `jng_async_service_job` (
+    `id` varchar(36) NOT NULL COMMENT 'ajob-yyyyMMdd-xxxxxxxxxxxx',
+    `session_id` varchar(36) NOT NULL,
+    `run_id` varchar(36) NOT NULL COMMENT '发起外部调用的运行',
+    `resume_run_id` varchar(36) DEFAULT NULL COMMENT '最近一次消费结果的恢复运行',
+    `reply_id` varchar(64) NOT NULL,
+    `tool_call_id` varchar(64) NOT NULL,
+    `tool_name` varchar(128) NOT NULL,
+    `status` varchar(24) NOT NULL COMMENT 'queued/running/completed/failed/cancelled',
+    `request_json` json NOT NULL,
+    `progress_json` json DEFAULT NULL,
+    `result_summary_json` json DEFAULT NULL,
+    `result_file_ref` varchar(500) DEFAULT NULL,
+    `result_sha256` varchar(64) DEFAULT NULL,
+    `error_message` text DEFAULT NULL,
+    `checkpoint_state_json` json DEFAULT NULL,
+    `checkpoint_workflow_state_json` json DEFAULT NULL,
+    `checkpoint_current_stage` varchar(128) DEFAULT NULL,
+    `owner_instance` varchar(128) DEFAULT NULL COMMENT '每次认领使用唯一实例令牌',
+    `lease_until` datetime DEFAULT NULL,
+    `started_at` datetime DEFAULT NULL,
+    `finished_at` datetime DEFAULT NULL,
+    `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`) /*T![clustered_index] CLUSTERED */,
+    UNIQUE KEY `uq_jng_async_job_tool_call` (`tool_call_id`),
+    KEY `idx_jng_async_job_session` (`session_id`, `created_at`),
+    KEY `idx_jng_async_job_status_lease` (`status`, `lease_until`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='外部异步服务作业及恢复检查点';
+
+
+-- ----------------------------------------------------------------------------
+-- 8. bsg_news_patrol_customers（V0015）：
 --    - 新增可选的逐户关联关系及风险传导路径列，不修改报表和历史行
 -- ----------------------------------------------------------------------------
 ALTER TABLE `bsg_news_patrol_customers`
@@ -189,6 +229,7 @@ WHERE `read_status` IS NULL OR `read_status` <> 0;
 -- SHOW CREATE TABLE `jng_chat_message_task`;
 -- SHOW CREATE TABLE `jng_task_artifact`;
 -- SHOW CREATE TABLE `jng_runtime_lock`;
+-- SHOW CREATE TABLE `jng_async_service_job`;
 -- SHOW CREATE TABLE `jng_agent_stage_result`;
 -- SELECT * FROM `jng_runtime_lock`;
 -- SELECT COUNT(*) AS total_sessions, SUM(conversation_id IS NOT NULL) AS linked_sessions FROM `jng_agent_session`;

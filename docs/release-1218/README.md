@@ -1,12 +1,13 @@
 # 1218 内网大版本后续整改与上线说明
 
 - **基线版本**：`5538780`（分支 `sync/20261218`，2026-12-18 内网同步大版本）
-- **数据库 DDL 变更**：**有（2 项必执行 DDL）** — ① 将 `jng_agent_stage_result.content_markdown` 从 `TEXT`（64 KB）扩容至 `MEDIUMTEXT`（16 MB）；② V0015（`scripts/sql/migrations/V0015__patrol_customer_relation_and_path.sql`）为 `bsg_news_patrol_customers` 新增可空列 `relation_desc varchar(255)` 与 `conduction_path varchar(1000)`（均须在部署新版后端前执行，详见 [sync-20261218-intranet.sql](./sync-20261218-intranet.sql)）
-- **前端代码变更**：**无**（复用前端已有的 `ERROR` / `DENIED` 工具状态展示）
-- **已发布 SKILL 正文变更**：**无**（全部通过运行时展示渲染与资产校验兼容，保留不可变快照）
+- **数据库 DDL 变更**：**有（3 项必执行 DDL）** — ① 将 `jng_agent_stage_result.content_markdown` 从 `TEXT`（64 KB）扩容至 `MEDIUMTEXT`（16 MB）；② **V0014**（`scripts/sql/migrations/V0014__async_service_job.sql`）补充 `jng_agent_session.status` 注释、写入 `jng_runtime_lock` 哨兵行（`async_job_dispatch`/`async_job_recovery`）并新建 `jng_async_service_job` 表；③ **V0015**（`scripts/sql/migrations/V0015__patrol_customer_relation_and_path.sql`）为 `bsg_news_patrol_customers` 新增可空列 `relation_desc varchar(255)` 与 `conduction_path varchar(1000)`（均须在部署新版后端前按序执行，详见 [sync-20261218-intranet.sql](./sync-20261218-intranet.sql)）
+- **前端代码变更**：**有（M3）** — 新增 `waiting_async_job` 状态展示、轮询续拉与阶段四后端异步排查实时步骤进度条（零侵入现有聊天与人工检查点交互）
+- **已发布 SKILL 与智能体变更**：**原 v1 零改动，独立新增可回滚 v2** — 保留全部既有 v1 智能体与 v1 SKILL 不可变快照；发版后通过独立幂等脚本 `scripts/sql/intranet_seed_stage4_service_v2.sql` 新增 `舆情风险排查（阶段四Service化）`（`agent-risk-patrol-analyst-v2`）与独立 v2 总控/阶段四 SKILL（前 3 阶段与 v1 100% 一致，随时可切回 v1 零成本回滚）
 - **配套 SQL 与独立资产文件**：
-  - [sync-20261218-intranet.sql](./sync-20261218-intranet.sql)：与分支 `sync/20261218` 对应的内网执行 SQL 总清单（含只读核查、必执行 DDL、缺失资产指引与上线后回归核验）
-  - [intranet-sql-checklist.sql](./intranet-sql-checklist.sql)：内网只读核查 SQL 及阶段二缺失 `scripts/validate_output.py`（`sast-event-valid-py-v1`）补齐 SQL
+  - [sync-20261218-intranet.sql](./sync-20261218-intranet.sql)：与分支 `sync/20261218` 对应的内网执行 SQL 总清单（含只读核查、必执行 DDL `content_markdown` + V0014 + V0015、发版后独立 v2 种子导入指引、缺失资产指引与上线后回归核验）
+  - [intranet-sql-checklist.sql](./intranet-sql-checklist.sql)：内网只读核查 SQL（含 V0014/V0015、v1/v2 绑定与 MCP 白名单对照、异步作业流水查询）及阶段二缺失 `scripts/validate_output.py`（`sast-event-valid-py-v1`）补齐 SQL
+  - `scripts/sql/intranet_seed_stage4_service_v2.sql`：阶段四 Service 化独立可回滚 v2 智能体与 v2 SKILL 幂等种子 SQL（发版后执行）
   - [risk-event-analyze-validate_output.py](./risk-event-analyze-validate_output.py)：从 `scripts/sql/intranet_seed_agents_v1.sql` 原样还原并通过字节数（`11756`）与 SHA-256 校验的独立脚本文件，供内网工作台发新版时直接上传
 
 ---
@@ -17,12 +18,12 @@
 
 | 阶段 | 整改项 | 状态 | 解决的核心问题 |
 |---|---|---|---|
-| 前置治理 | 跨阶段上下文管理 + 阶段内确定性压缩 | ✅ 已完成（未提交） | 四阶段共享全部历史导致上下文膨胀、Qwen 长上下文指令遵循下降；新增 Token 与压缩事件 |
-| 第 1 步 | 门禁机制整改 | ✅ 已完成（未提交） | 首阶段漏调 `UpdateStage` 错位补搜、门禁拒绝返回 `SUCCESS`、拒绝后偷跑下一阶段业务、终态未校验 `exit_requires` |
-| 第 2 步 | 沙箱路径和脚本整改（方案 A） | ✅ 已完成（未提交） | `/workspace` 与 `/home/app/nas-data/workspace` 冲突导致阶段二反复试探重写 JSON、缺失校验脚本未启动前发现、模型自写临时校验脚本替代官方脚本 |
-| 第 3 步 | 阶段产物复用 | ✅ 已完成（未提交） | 阶段二、三落盘 JSON 后发布时重复生成导致耗时与数据漂移；支持 `artifact_file_ref` 零重复复用、兼容降级与唯一已校验文件自动兜底 |
-| 联调修复 | SDK 回执解包、并发序号、正文扩容与重试恢复 | ✅ 已完成（未提交） | 修复 JSON 包装的 `Exit code: 0`/`Error:` 误判、TiDB `REPEATABLE-READ` 并发事件序号冲突、`content_markdown` 64 KB 截断、重试检查点残留 pending tool call 及 `conversationId` 丢失 |
-| 第 4 步 | 阶段四 Service 化 | ⏳ 待规划 | 固定客户查询、传导匹配、去重与名单生成逻辑，保障结果一致性 |
+| 前置治理 | 跨阶段上下文管理 + 阶段内确定性压缩 | ✅ 已完成 | 四阶段共享全部历史导致上下文膨胀、Qwen 长上下文指令遵循下降；新增 Token 与压缩事件 |
+| 第 1 步 | 门禁机制整改 | ✅ 已完成 | 首阶段漏调 `UpdateStage` 错位补搜、门禁拒绝返回 `SUCCESS`、拒绝后偷跑下一阶段业务、终态未校验 `exit_requires` |
+| 第 2 步 | 沙箱路径和脚本整改（方案 A） | ✅ 已完成 | `/workspace` 与 `/home/app/nas-data/workspace` 冲突导致阶段二反复试探重写 JSON、缺失校验脚本未启动前发现、模型自写临时校验脚本替代官方脚本 |
+| 第 3 步 | 阶段产物复用 | ✅ 已完成 | 阶段二、三落盘 JSON 后发布时重复生成导致耗时与数据漂移；支持 `artifact_file_ref` 零重复复用、兼容降级与唯一已校验文件自动兜底 |
+| 联调修复 | SDK 回执解包、并发序号、正文扩容与重试恢复 | ✅ 已完成 | 修复 JSON 包装的 `Exit code: 0`/`Error:` 误判、TiDB `REPEATABLE-READ` 并发事件序号冲突、`content_markdown` 64 KB 截断、重试检查点残留 pending tool call 及 `conversationId` 丢失 |
+| 第 4 步 | 阶段四 Service 化（M1~M4 全闭环） | ✅ 已完成 | 通用异步外部服务引擎（M1）+ 确定性四渠道排查 Service 与受控落库工具（M2）+ 前端 `waiting_async_job` 实时进度展示（M3）+ 独立可回滚 v2 智能体与 v2 SKILL（M4），门禁四件套 0 改动 |
 | 报表导出 | 排查名单 Excel 样式与表头调整 | ✅ 已完成 | 统一各列左对齐，在用信余额表头标明单位 |
 | 报表导出 | 排查报告 PDF 新模板重构与关联关系/传导路径扩展 | ✅ 已完成 | A4 横排、双字重思源宋体真粗体、页眉居中藏青「风险部预警监测中心」、经办人反查推送人、去二章且排查名单换页、PDF 10 列 & Excel 11 列（含关联关系/传导路径） |
 
@@ -234,19 +235,81 @@
   - 修改：`src/test/java/com/hzbank/risk/newsagent/service/platform/MultiReplicaRuntimeControlTest.java`
 
 #### 内网待执行 SQL
-- **必执行迁移**：`scripts/sql/migrations/V0015__patrol_customer_relation_and_path.sql`（已同步汇总至 [sync-20261218-intranet.sql](./sync-20261218-intranet.sql) 第 2.2 节与 `scripts/sql/intranet_schema_upgrade.sql`）：
+- **必执行迁移**：`scripts/sql/migrations/V0015__patrol_customer_relation_and_path.sql`（已同步汇总至 [sync-20261218-intranet.sql](./sync-20261218-intranet.sql) 第 2.3 节与 `scripts/sql/intranet_schema_upgrade.sql`）：
   - 为 `bsg_news_patrol_customers` 新增可空列 `relation_desc varchar(255) DEFAULT NULL` 与 `conduction_path varchar(1000) DEFAULT NULL`；
-  - **执行时机与部署顺序**：须在**部署新版平台后端之前**手工执行，核对建表语句、行数、索引与外键无误后再部署新版平台后端，最后部署声明新可选字段的独立 MCP（`risk-news-mcp`）。
+  - **执行时机与部署顺序**：须在**部署新版平台后端之前**手工执行（紧随 V0014 之后），核对建表语句、行数、索引与外键无误后再部署新版平台后端，最后部署声明新可选字段的独立 MCP（`risk-news-mcp`）。
 
 ---
 
-## 三、SQL 与内网缺失 `.py` 资产说明
+### （七）第 4 步：阶段四 Service 化（M1~M4 全闭环）
 
-- **数据库表结构（必执行 DDL）**：
-  - 本次 `sync/20261218` 升级须在部署新包前按序执行 [sync-20261218-intranet.sql](./sync-20261218-intranet.sql) 中的两项 DDL：
-    1. `ALTER TABLE jng_agent_stage_result MODIFY COLUMN content_markdown mediumtext NOT NULL ...`，解决阶段三产物 JSON 水合落库超 `TEXT`（64 KB）上限问题；
-    2. `scripts/sql/migrations/V0015__patrol_customer_relation_and_path.sql`（`ALTER TABLE bsg_news_patrol_customers ADD COLUMN IF NOT EXISTS relation_desc varchar(255) ... / conduction_path varchar(1000) ...`），为排查报告 PDF（10 列）与 Excel（11 列）提供关联关系和传导路径字段；
-    同步已更新 `scripts/sql/tidb_schema.sql` 与 `scripts/sql/intranet_schema_upgrade.sql`。
+以**门禁四件套 0 改动**（`WorkflowGuard` / `WorkflowGateMiddleware` / `WorkflowState` / `WorkflowManifestValidator` 全程只读未动）与**原 v1 舆情智能体零改动可一键回滚**为前提，分 4 个里程碑完成阶段四 Service 化：
+
+#### 1. M1：通用异步外部服务作业引擎（commit `63c873e`）
+- **核心能力**：
+  - 扩展会话状态 `waiting_async_job`，模型触发受控异步外部工具时安全挂起检查点、释放模型并发槽位与容器沙箱、写入 `jng_async_service_job`，在独立外部线程池（`asyncServiceJobExecutor`）基于 TiDB 行锁哨兵（`async_job_dispatch` / `async_job_recovery`）与租约认领异步执行；
+  - 作业实时写回 `progress_json` 并按序落库 `ASYNC_SERVICE_DISPATCHED` / `ASYNC_SERVICE_PROGRESS` / `ASYNC_SERVICE_COMPLETED` / `ASYNC_SERVICE_FAILED` 审计事件；
+  - 完成后自动高优（`priority=10`）重新入队触发 `async_job_resume` 恢复运行，若后续可达阶段无需容器命令则自动启用只读本地工作区恢复；支持跨副本取消同步与超时回收；
+  - `AsyncServiceJobRegistry` 按现有 `WorkflowSpec.exit_requires.tools` 声明精确按需挂载受控工具，未声明的智能体（含 v1）与普通聊天绝不挂载。
+- **涉及文件**：
+  - SQL 与文档：`scripts/sql/migrations/V0014__async_service_job.sql`、`scripts/sql/tidb_schema.sql`、`docs/TIDB_SCHEMA.md`
+  - 持久化与实体：`entity/platform/JngAsyncServiceJobEntity.java`、`mapper/platform/JngAsyncServiceJobMapper.java`、`resources/mapper/platform/JngAsyncServiceJobMapper.xml`、`resources/mapper/platform/JngAgentSessionMapper.xml`、`repository/platform/AsyncServiceJobRepository.java`、`repository/platform/SessionQueryRepository.java`、`repository/platform/SupervisorTaskRepository.java`
+  - 异步框架与运行时：`runtime/async/{AsyncJobContext,AsyncJobOutcome,AsyncServiceJobHandler,AsyncServiceJobRegistry,AsyncServiceTool,ControlledToolProvider}.java`、`service/platform/{AsyncServiceJobDispatcher,AsyncServiceJobQueuedEvent,AsyncServiceJobService,RuntimeJournalService,RuntimeCommandService,SubagentTaskDispatcher,ChatService,SupervisorChatService}.java`、`runtime/{AgentScopeRuntime,RuntimeModels,RuntimeRecoveryService,SessionExecutionCoordinator,StageContextMiddleware,StageHistoryCompactor,StageToolHistory}.java`、`runtime/taskworkspace/StructuredToolResultOffloadMiddleware.java`、`runtime/supervisor/{CancelTaskTool,InspectTaskProgressTool,ListConversationTasksTool}.java`、`controller/platform/ChatController.java`、`dto/platform/{ChatDtos,SessionViews}.java`、`config/platform/{PlatformProperties,RuntimeExecutorConfiguration}.java`、`common/platform/constant/RecordStatus.java`
+  - 测试：`runtime/AsyncServiceRuntimeTest.java`、`service/platform/AsyncServiceJobEngineTest.java`（及配套回归调整）
+
+#### 2. M2：阶段四确定性排查 Service 与两大受控工具（commit `a84cb4a`）
+- **核心能力**：
+  - `CustomerScreeningService` 实现确定性五步客户排查流水线：读取阶段三 `work/transmission_output.json` → `formal_screening_allowed` 开关判定（不支持正式排查时自动短路输出空名单与原因）→ 渠道 A 具名企业查号 → 渠道 B 行业检索 → 渠道 C 上下游拓展（支持企业名反查与可配置开关）→ 渠道 D 行内关联图谱扩围（默认仅对渠道 A 核心种子扩围，`expand-industry-customers-in-atlas` 默认 `false` 随时可开）→ 按最高传导级别（`直接 > 间接 > 传导`）与主渠道优先级（`A > C > D > B`）去重合并、宽表批量核验、生成逐户 `relation_desc` 与 `conduction_path`、精确汇总 `total_used_amt` 并原子落盘 `work/screening_result.json`（带 SHA-256 指纹）；
+  - 通过 `CustomerLookupAdapter`（默认 `LuceneCustomerLookupAdapter`，local fallback 切换 `LocalSnapshotCustomerLookupAdapter`）与 `RelationAtlasAdapter`（`DefaultRelationAtlasAdapter`）封装外部查号与图谱差异，带任务内缓存、有界并发信号量、单次超时保护与取消响应；
+  - 受控异步工具 **`ExecuteCustomerScreening`**（`ExecuteCustomerScreeningJobHandler`）仅回传精简统计摘要与前 N 条代表样例，且 `requiresSandboxOnResume` 返回 `false`；
+  - 受控同步落库工具 **`SavePatrolReport`**（`SavePatrolReportTool` / `SavePatrolReportToolProvider`）强校验入参（含 `report_summary <= 300` 字）并核对 `work/screening_result.json` 与已完成排查作业的 `result_sha256` 指纹后直接从磁盘读取全量去重客户（含 `relation_desc` 与 `conduction_path`）执行会话级幂等落库，彻底杜绝模型手抄/漏抄/篡改客户名单。
+- **涉及文件**：
+  - 配置与适配：`config/platform/ScreeningProperties.java`、`config/platform/PlatformProperties.java`、`service/screening/{CustomerScreeningService,CustomerLookupAdapter,LuceneCustomerLookupAdapter,LocalSnapshotCustomerLookupAdapter,RelationAtlasAdapter,DefaultRelationAtlasAdapter,ScreeningAdapterConfiguration}.java`
+  - 受控工具与接口：`runtime/screening/{ExecuteCustomerScreeningJobHandler,SavePatrolReportTool,SavePatrolReportToolProvider}.java`、`runtime/StageArtifactResolver.java`、`runtime/taskworkspace/StructuredToolResultOffloadMiddleware.java`、`repository/platform/AsyncServiceJobRepository.java`、`controller/platform/ChatController.java`
+  - 测试：`service/screening/{CustomerScreeningServiceTest,ScreeningAdaptersTest}.java`、`runtime/screening/{SavePatrolReportToolTest,Stage4ScreeningHarnessE2ETest}.java`、`controller/platform/ChatControllerDetailTest.java`
+
+#### 3. M3：前端 `waiting_async_job` 轮询与实时进度展示（commit `469d57a`）
+- **核心能力**：
+  - `StatusBadge`、会话任务卡片（`AgentTaskCard`）、运行进度面板（`RunProgressPanel`）、任务进度面板（`TaskProgressPanel`）与对话任务看板（`useConversationPolling` / `useConversationTaskBoard`）完整识别 `waiting_async_job` 为活跃状态并持续轮询；
+  - 新增 `asyncJobUtils.js` 解析 `active_async_job` 与 `ASYNC_SERVICE_*` 实时进度事件，动态呈现步骤名称、已完成/总计计数进度条、取消操作与失败告警；保持与人工检查点（`waiting_human`）及原 v1 智能体完全兼容。
+- **涉及文件**：
+  - 工具与 Composable：`web/src/composables/sessions/{asyncJobUtils,sessionTaskUtils,useAgentTaskCard,useTaskStagesAndCot}.js`、`web/src/composables/conversation/{useConversationPolling,useConversationTaskBoard}.js`、`web/src/composables/history/useHistoryFormatting.js`
+  - 组件与页面：`web/src/components/common/StatusBadge.vue`、`web/src/components/sessions/{AgentTaskCard,RunProgressPanel,StageResultsPanel,TaskProgressPanel}.vue`、`web/src/views/agentTask/index.vue`、`web/src/views/skillWorkbench/library.vue`
+  - 测试：`web/tests/{asyncJobUtils.test.js,waitingAsyncJobComposables.test.js}`、`web/tests/helpers/{mock-apis,mock-element-plus,mock-loader,register-mocks}.mjs`、`web/package.json`
+
+#### 4. M4：独立可回滚 v2 舆情智能体配置、v2 SKILL 与全量回归收口
+- **核心能力**：
+  - 新增独立幂等种子脚本 `scripts/sql/intranet_seed_stage4_service_v2.sql`：
+    - 新增独立智能体 **`agent-risk-patrol-analyst-v2`**（显示名称 `舆情风险排查（阶段四Service化）`），前 3 阶段自动继承现网 v1 舆情智能体（`risk-patrol-analyst`）当前绑定的 SKILL 版本与模型参数；
+    - 新增独立不可变 v2 总控 SKILL（`skill-risk-patrol-orch-v2` / `risk-patrol-orchestrator-v2` / `sver-risk-patrol-orch-v2`）：仅使用现有 `workflow` 语法（零 `builtin_tools` 扩展），前 3 阶段与 v1 100% 一致，仅第 4 阶段 `final_report_and_save` 的 `exit_requires.tools` 声明 `[ExecuteCustomerScreening, SavePatrolReport]`；
+    - 新增独立不可变 v2 阶段四 SKILL（`skill-risk-patrol-save-v2` / `risk-final-report-and-save-v2` / `sver-risk-patrol-save-v2`）：清晰 3 步流程（`ExecuteCustomerScreening` → `SavePatrolReport` → `PublishStageResult`），严格对齐最新两节式 PDF 模板（仅撰写 `1. 舆情事件概述` 与 `2. 舆情事件解析`）并严禁手抄客户名单；
+    - 权限层彻底隔离：v2 仅绑定 `risk-common-mcp` 的 `["bd_search"]`，移除 `lookup_customer_by_name` 与 `public-opinion-analyzer-mcp` 全部 6 个旧阶段四工具；原 v1 智能体与全部 v1 SKILL **零改动**。
+  - 幂等补齐 `scripts/sql/intranet_schema_upgrade.sql` 中的 `V0014`；追加整合 `docs/release-1218/` 全部交接文档与 SQL 清单；
+  - 新增 `Stage4V2SeedWorkflowValidationTest.java` 自动化校验 v2 YAML 合法性、前 3 阶段一致性、受控工具仅对 v2 挂载（v1 与普通聊天不挂载）、v2 阶段四正文约束及全量 SKILL 资产零误报。
+- **涉及文件**：
+  - 新增：`scripts/sql/intranet_seed_stage4_service_v2.sql`
+  - 新增测试：`src/test/java/com/hzbank/risk/newsagent/runtime/screening/Stage4V2SeedWorkflowValidationTest.java`
+  - 修改：`scripts/sql/intranet_schema_upgrade.sql`、`docs/release-1218/README.md`、`docs/release-1218/sync-20261218-intranet.sql`、`docs/release-1218/intranet-sql-checklist.sql`
+
+---
+
+## 三、SQL 执行顺序与内网缺失 `.py` 资产说明
+
+- **数据库表结构与发版严格执行顺序**：
+  本次 `sync/20261218` 内网升级请严格按以下 4 步顺序执行（详见 [sync-20261218-intranet.sql](./sync-20261218-intranet.sql)）：
+  1. **【部署前 DDL ①】`content_markdown` 扩容 + `V0014__async_service_job.sql`**：
+     - `ALTER TABLE jng_agent_stage_result MODIFY COLUMN content_markdown mediumtext NOT NULL ...`，解决阶段三产物 JSON 水合落库超 `TEXT`（64 KB）上限问题；
+     - 执行 `scripts/sql/migrations/V0014__async_service_job.sql`：更新 `jng_agent_session.status` 注释增加 `waiting_async_job`，在 `jng_runtime_lock` 幂等插入 `async_job_dispatch` / `async_job_recovery` 哨兵行，新建 `jng_async_service_job` 表（23 列、4 索引）。
+  2. **【部署前 DDL ②】`V0015__patrol_customer_relation_and_path.sql`**：
+     - 执行 `scripts/sql/migrations/V0015__patrol_customer_relation_and_path.sql`：为 `bsg_news_patrol_customers` 新增可空列 `relation_desc varchar(255)` 与 `conduction_path varchar(1000)`，支撑排查报告 PDF（10 列）与 Excel（11 列）展示逐户关联关系与传导路径；
+     - 存量基线整包升级脚本 `scripts/sql/intranet_schema_upgrade.sql` 与全量建表脚本 `scripts/sql/tidb_schema.sql` 均已完整同步包含 `V0014` 与 `V0015`。
+  3. **【应用发版 ③】部署新版平台后端 + 前端 + 独立 MCP（`risk-news-mcp`）**：
+     - 完成所有后端多副本升级后再启用声明异步工具的 v2 编排，避免旧副本消费新版本恢复队列；
+     - 前端同步发版以支持 `waiting_async_job` 状态轮询与实时进度条；
+     - 独立 MCP（`risk-news-mcp`）同步发版以兼容新可选字段 `relationDesc` / `conductionPath`。
+  4. **【发版后独立种子 ④】执行 `scripts/sql/intranet_seed_stage4_service_v2.sql`**：
+     - 幂等新增独立 v2 智能体 `agent-risk-patrol-analyst-v2`（`舆情风险排查（阶段四Service化）`）与独立 v2 总控/阶段四 SKILL；
+     - **对原 v1 智能体（`agent-risk-patrol-analyst`）与全部 v1 SKILL 零改动**，不影响现网在途任务，随时可一键切回 v1。
   - 同时，运行代码已将 `findNextEventSequence`/`findNextStageSequence`/`findNextMessageSequence` 改为 `ORDER BY sequence_no DESC LIMIT 1 FOR UPDATE` 当前读，消除 TiDB `REPEATABLE-READ` 并发序号冲突；并在 `StageArtifactResolver` 中增加 8 MB UTF-8 极端体积保护。
 - **内网缺失 `.py` 资产（必须上线前核查！）**：
   - 在样本 `run-20261218-d1e5537178d0` 中，模型在阶段二提示找不到 `scripts/validate_output.py`（阶段三存在）。
@@ -279,38 +342,72 @@ platform:
   # 排查报告 PDF 默认推送人（可选；仅在经办人工号为空或 default 时兜底，未配置显示 '-'）
   pdf:
     default-pusher: ""
+  # 阶段四异步外部服务作业线程池（M1，均有默认值）
+  async-job-core-pool-size: 4
+  async-job-max-pool-size: 8
+  # 阶段四确定性客户排查 Service 配置（M2，绑定 ScreeningProperties，均有默认值）
+  screening:
+    per-task-concurrency: 3                    # 单任务内部 Lucene / 关联图谱有界并发数
+    expand-industry-customers-in-updown: true  # 渠道 B 行业命中客户是否进入渠道 C 上下游拓展
+    expand-industry-customers-in-atlas: false  # 渠道 B 行业命中客户是否进入渠道 D 关联图谱扩围（默认关闭，随时可开）
+    enable-updown-name-reverse-lookup: true    # 渠道 C 无客户号的关联企业是否按企业名反查客户号
+    single-call-timeout-ms: 30000              # 单次远端 Lucene 或关联图谱调用超时保护（毫秒）
+    preview-sample-limit: 15                   # 回传给模型的精简摘要代表客户样例条数上限
 ```
 
 ---
 
-## 五、上线后核查顺序
+## 五、上线后核查与一键回滚指引
 
-1. **上线前**：执行 [intranet-sql-checklist.sql](./intranet-sql-checklist.sql) 只读核查并补齐阶段二缺失的 `scripts/validate_output.py`（如有缺失）。
-2. **部署新包**：保持内网现有 `application.yml` / `sit` / `lp` 的 `workspace-root` 与 `mount-path` 不变；重启后端服务。
-3. **跑一笔回归舆情排查任务**，核查事件表（SQL 见 [intranet-sql-checklist.sql](./intranet-sql-checklist.sql) 第 1.4 节）：
-   - 确认不再出现 `SKILL_ASSET_CHECK_FAILED`、`SANDBOX_SCRIPT_GUARD_BLOCKED`；
-   - 确认阶段一不再因漏调 `UpdateStage` 出现反复 `WORKFLOW_GATE_REJECTED` 和补搜；
-   - 确认阶段二一次写入正确路径并通过官方 `validate_output.py`（不再出现两次 `write_file` 和多轮 `execute` 探查路径）；
-   - 对比 `MODEL_CALL_END` / `CONTEXT_COMPACTED` 事件，确认内网网关是否返回流式 token usage 及耗时改善幅度。
-4. **紧急回退开关**：若内网某特殊环境临时需要跳过严格资产校验或脚本门禁，可通过配置中心/环境变量将 `platform.sandbox.strict-asset-check` 或 `platform.sandbox.enforce-official-validation-script` 设为 `false`，无需回滚代码。
+### 5.1 上线与验证步骤
+1. **上线前准备**：执行 [sync-20261218-intranet.sql](./sync-20261218-intranet.sql) 第一节只读核查，补齐阶段二缺失的 `scripts/validate_output.py`（如有缺失），并按序执行第二节全部必执行 DDL（`content_markdown` 扩容 → **V0014** → **V0015**）后核对表结构与行数。
+2. **部署新包**：保持内网现有 `application.yml` / `sit` / `lp` 的 `workspace-root` 与 `mount-path` 不变；升级全部平台后端副本、前端静态资源与独立 MCP（`risk-news-mcp`）。
+3. **导入独立可回滚 v2 智能体**：执行 `scripts/sql/intranet_seed_stage4_service_v2.sql`，再执行 [intranet-sql-checklist.sql](./intranet-sql-checklist.sql) 第 1.7 节对照 SQL，确认：
+   - v1（`agent-risk-patrol-analyst`）与 v2（`agent-risk-patrol-analyst-v2`）并存且 v1 零改动；
+   - v2 前 3 阶段 SKILL 版本与 v1 完全一致，仅总控与阶段四为 v2；
+   - v2 MCP 绑定仅保留 `risk-common-mcp` 的 `["bd_search"]`。
+4. **独立灰度验证 v2**：
+   - 在聊天框通过 **`@舆情风险排查（阶段四Service化）`**（或会话 API 指定 `agent_id = agent-risk-patrol-analyst-v2`）发起一笔回归舆情排查任务；
+   - 核查页面与数据库（SQL 见 [sync-20261218-intranet.sql](./sync-20261218-intranet.sql) 第五节）：
+     - 前 3 阶段行为与 v1 一致，无 `SKILL_ASSET_CHECK_FAILED` / `SANDBOX_SCRIPT_GUARD_BLOCKED` / 首阶段 `WORKFLOW_GATE_REJECTED`；
+     - 进入阶段四后触发 `ExecuteCustomerScreening`，会话切换为 `waiting_async_job` 且前端实时展示 A/B/C/D 步骤进度条；
+     - 异步排查完成后自动恢复并执行 `SavePatrolReport` → `PublishStageResult`，`jng_async_service_job` 记录 `status = completed` 与 `result_sha256`；
+     - 下载归档 PDF 与 Excel，核实 A4 横排 10 列 PDF（两节分析总结 + 换页排查名单含关联关系）与 11 列 Excel（含关联关系与传导路径）数据与 `work/screening_result.json` 100% 一致。
+5. **（可选）主智能体默认切流**：验证通过后，如需主智能体（Super-Agent）默认派发 v2，在配置中心 `platform.supervisor.allowed-subagents` 中追加或替换为 `agent-risk-patrol-analyst-v2` 即可。
+
+### 5.2 一键回滚步骤（零代码回滚）
+1. **智能体层一键回滚（秒级）**：若 v2 灰度验证发现任何业务口径或外部接口适配异常，**无需回滚代码或删表**——直接切回原 v1 舆情排查智能体（`@risk-patrol-analyst` / `agent-risk-patrol-analyst`）；若已调整过 `platform.supervisor.allowed-subagents`，改回仅保留 `agent-risk-patrol-analyst` 即可立即恢复 v1 链路。
+2. **排查渠道微调开关**：可通过配置中心动态调节 `platform.screening.expand-industry-customers-in-updown` / `expand-industry-customers-in-atlas` / `enable-updown-name-reverse-lookup` / `per-task-concurrency` / `single-call-timeout-ms` 控制排查范围与并发，无需发版。
+3. **沙箱门禁紧急降级开关**：若某特殊环境临时需要跳过严格资产校验或脚本门禁，可将 `platform.sandbox.strict-asset-check` 或 `platform.sandbox.enforce-official-validation-script` 设为 `false`，无需回滚代码。
 
 ---
 
 ## 六、本地验证基线
 
-- **Java 17 平台 `mvn verify`**：`BUILD SUCCESS`（162 项测试：161 通过，0 失败，0 错误，1 跳过需显式开启的真实 Docker 沙箱测试）
-- **Java 17 独立 MCP `mvn -f risk-news-mcp/pom.xml verify`**：`BUILD SUCCESS`（2 项测试：2 通过，0 失败，0 错误，0 跳过）
+- **Java 17 平台 `mvn verify -DrunOpenSandboxLive=true`**：`BUILD SUCCESS`（**187 项测试：187 通过，0 失败，0 错误，0 跳过**；含真实 Docker OpenSandbox 隔离实测）
+- **Java 17 独立 MCP `mvn -f risk-news-mcp/pom.xml verify`**：`BUILD SUCCESS`（**2 项测试：2 通过，0 失败，0 错误，0 跳过**）
+- **前端 `web/` 回归**：
+  - `pnpm test`：**10 项测试：10 通过，0 失败，0 跳过**（`asyncJobUtils.test.js` + `waitingAsyncJobComposables.test.js`）
+  - `pnpm build`：`vite build --mode production` 构建成功（0 构建错误）
 - **专项测试覆盖**：
+  - `Stage4V2SeedWorkflowValidationTest`：3/3 通过（v2 YAML 合法性、前 3 阶段一致、受控工具仅对 v2 挂载不对 v1/普通聊天挂载、v2 阶段四两节约束与 SKILL 资产零误报）
+  - `Stage4ScreeningHarnessE2ETest`：3/3 通过
+  - `CustomerScreeningServiceTest`：10/10 通过
+  - `SavePatrolReportToolTest`：7/7 通过
+  - `ScreeningAdaptersTest`：2/2 通过
+  - `AsyncServiceRuntimeTest`：6/6 通过
+  - `AsyncServiceJobEngineTest`：14/14 通过
+  - `OpenSandboxIsolationTest`（含真实容器 `liveDockerSandboxIsolationPythonAndCleanup`）：8/8 通过
   - `PatrolReportPdfServiceTest`：4/4 通过
   - `PatrolListExcelServiceTest`：3/3 通过
   - `NewsPatrolServiceImplTest`：2/2 通过
   - `PatrolPusherResolverTest`：3/3 通过
   - `NewsPatrolCustomerQueryControllerTest`：1/1 通过
   - `RunArchiveMarkdownTest`：4/4 通过
-  - `AsyncServiceRuntimeTest`：6/6 通过
-  - `AsyncServiceJobEngineTest`：14/14 通过
   - `StageArtifactReuseTest`：21/21 通过
   - `SandboxPathAndScriptGuardTest`：29/29 通过
   - `WorkflowGuardAndGateTest`：19/19 通过
   - `StageContextMiddlewareTest` + `StageBudgetMiddlewareTest`：14/14 通过
-- **真实内网种子校验**：用 `scripts/sql/intranet_seed_agents_v1.sql` 中全部 7 个 SKILL、15 条资产校验零误报；移除阶段二 `scripts/validate_output.py` 或宿主机文件后均精准报出唯一缺失项。
+- **TiDB 7.5.3 隔离临时副本表幂等验证**：
+  - 在 `8.0.11-TiDB-v7.5.3` 隔离临时副本表上对 `V0014__async_service_job.sql`、`V0015__patrol_customer_relation_and_path.sql` 与 `scripts/sql/intranet_seed_stage4_service_v2.sql` 均连续执行 2 遍 0 报错且完全幂等，原 v1 智能体与 SKILL 零改动，验证后所有临时表已彻底清理（残留 0）。
+- **门禁四件套核验**：`WorkflowGuard.java`、`WorkflowGateMiddleware.java`、`WorkflowState.java`、`WorkflowManifestValidator.java` 在阶段四全里程碑（M1~M4）**0 改动**。

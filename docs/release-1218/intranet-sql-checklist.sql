@@ -3,12 +3,16 @@
 -- 适用版本：1218 内网大版本（基线 commit 5538780）之后的运行时治理与整改升级
 -- 数据库变更说明：
 --   - 前置整改（上下文治理 + 第 1 步门禁 + 第 2 步沙箱路径和脚本）无 DDL 变更；
---   - 后续联调与排查报告新模板新增必执行 DDL：
+--   - 后续联调、阶段四 Service 化与排查报告新模板新增必执行 DDL 与独立种子：
 --       1) jng_agent_stage_result.content_markdown 扩容为 mediumtext；
---       2) V0015（scripts/sql/migrations/V0015__patrol_customer_relation_and_path.sql）：
+--       2) V0014（scripts/sql/migrations/V0014__async_service_job.sql）：
+--          jng_agent_session.status 注释补充 waiting_async_job、jng_runtime_lock 写入
+--          async_job_dispatch/async_job_recovery 哨兵、新建 jng_async_service_job 表；
+--       3) V0015（scripts/sql/migrations/V0015__patrol_customer_relation_and_path.sql）：
 --          bsg_news_patrol_customers 新增可空列 relation_desc varchar(255) 与 conduction_path varchar(1000)，
 --          须在部署新版后端前执行；
---     上述 DDL 请统一按同目录 docs/release-1218/sync-20261218-intranet.sql 顺序执行。
+--       4) 发版后独立可回滚种子：scripts/sql/intranet_seed_stage4_service_v2.sql（新增 v2 智能体与 v2 SKILL，原 v1 零改动）；
+--     上述 DDL 与发版顺序请统一按同目录 docs/release-1218/sync-20261218-intranet.sql 执行。
 --   - 本文件用于：
 --       1) 只读核查内网库各已绑定 SKILL 版本的资产完整性（重点排查阶段二缺失 .py）；
 --       2) 提供内网初始化漏导的阶段二 scripts/validate_output.py（sast-event-valid-py-v1）
@@ -87,6 +91,10 @@ WHERE run_id = '<替换为内网run_id>'
       'SKILL_ASSET_CHECK_FAILED',
       'SANDBOX_SCRIPT_GUARD_BLOCKED',
       'WORKFLOW_GUARD_CONTINUATION',
+      'ASYNC_SERVICE_DISPATCHED',
+      'ASYNC_SERVICE_PROGRESS',
+      'ASYNC_SERVICE_COMPLETED',
+      'ASYNC_SERVICE_FAILED',
       'MODEL_CALL_END',
       'CONTEXT_COMPACTED'
   )
@@ -107,6 +115,54 @@ WHERE TABLE_SCHEMA = DATABASE()
 
 SELECT COUNT(*) AS patrol_customers_row_count
 FROM `bsg_news_patrol_customers`;
+
+-- 1.6 核查 V0014 异步外部服务表与分布式锁哨兵是否就绪
+SHOW CREATE TABLE `jng_async_service_job`;
+
+SELECT `lock_key`, `owner_instance`, `updated_at`
+FROM `jng_runtime_lock`
+WHERE `lock_key` IN ('subagent_dispatch', 'expired_recovery', 'async_job_dispatch', 'async_job_recovery')
+ORDER BY `lock_key`;
+
+-- 1.7 对照核查 v1 与 v2 舆情排查智能体的 SKILL 绑定及 MCP 白名单（验证前 3 阶段一致、v2 移除旧阶段四 MCP 工具）
+SELECT
+    a.id AS agent_id,
+    a.name AS agent_name,
+    b.binding_role,
+    s.name AS skill_name,
+    sv.id AS skill_version_id,
+    sv.version_no
+FROM pmg_agent a
+JOIN pmg_agent_skill_binding b ON b.agent_id = a.id AND b.enabled = 1
+JOIN pmg_skill s ON s.id = b.skill_id
+JOIN pmg_skill_version sv ON sv.id = b.skill_version_id
+WHERE a.id IN ('agent-risk-patrol-analyst', 'agent-risk-patrol-analyst-v2')
+ORDER BY a.id, b.binding_role DESC, s.name;
+
+SELECT
+    a.id AS agent_id,
+    a.name AS agent_name,
+    m.name AS mcp_name,
+    bm.tool_allowlist_json
+FROM pmg_agent a
+JOIN pmg_agent_mcp_binding bm ON bm.agent_id = a.id AND bm.enabled = 1
+JOIN pmg_mcp_server m ON m.id = bm.mcp_server_id
+WHERE a.id IN ('agent-risk-patrol-analyst', 'agent-risk-patrol-analyst-v2')
+ORDER BY a.id, m.name;
+
+-- 1.8 核查最近 10 条阶段四异步排查作业状态与结果指纹
+SELECT
+    id,
+    session_id,
+    tool_name,
+    status,
+    result_file_ref,
+    result_sha256,
+    started_at,
+    finished_at
+FROM `jng_async_service_job`
+ORDER BY created_at DESC
+LIMIT 10;
 
 -- ============================================================================
 -- 二、阶段二缺失 scripts/validate_output.py 资产补齐方案
