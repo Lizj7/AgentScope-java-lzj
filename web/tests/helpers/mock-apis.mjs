@@ -52,3 +52,9 @@ export async function sessionsRespondApi(...args) {
   apiCalls.push({ name: 'sessionsRespondApi', args })
   return handlers.sessionsRespondApi(...args)
 }
+
+export async function fetchWorkspaceFilePreviewUrl() {
+  return { result: '' }
+}
+
+export async function downloadWorkspaceFile() {}

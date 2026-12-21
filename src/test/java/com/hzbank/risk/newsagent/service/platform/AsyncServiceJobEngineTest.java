@@ -12,6 +12,7 @@ import com.hzbank.risk.newsagent.dto.platform.SessionViews.AgentSessionView;
 import com.hzbank.risk.newsagent.entity.platform.JngAgentRunEntity;
 import com.hzbank.risk.newsagent.entity.platform.JngAgentSessionEntity;
 import com.hzbank.risk.newsagent.entity.platform.JngAsyncServiceJobEntity;
+import com.hzbank.risk.newsagent.entity.platform.JngTaskArtifactEntity;
 import com.hzbank.risk.newsagent.mapper.platform.JngAgentRunEventMapper;
 import com.hzbank.risk.newsagent.mapper.platform.JngAgentRunMapper;
 import com.hzbank.risk.newsagent.mapper.platform.JngAgentSessionMapper;
@@ -122,8 +123,7 @@ public class AsyncServiceJobEngineTest {
         config.setEnvironment(new Environment("test", new JdbcTransactionFactory(), source));
         config.setMapUnderscoreToCamelCase(true);
         config.addMapper(JngChatMessageMapper.class);
-        config.addMapper(JngTaskArtifactMapper.class);
-        for (var type : List.of(JngAgentSessionMapper.class, JngAgentRunMapper.class, JngAgentRunEventMapper.class,
+        for (var type : List.of(JngTaskArtifactMapper.class, JngAgentSessionMapper.class, JngAgentRunMapper.class, JngAgentRunEventMapper.class,
                 JngHumanInteractionMapper.class, JngAsyncServiceJobMapper.class, JngRuntimeLockMapper.class)) {
             String path = "mapper/platform/" + type.getSimpleName() + ".xml";
             try (var xml = getClass().getClassLoader().getResourceAsStream(path)) {
@@ -164,7 +164,7 @@ public class AsyncServiceJobEngineTest {
         var viewRepository = mock(SessionQueryRepository.class);
         when(viewRepository.findById("s")).thenReturn(java.util.Optional.of(mock(AgentSessionView.class)));
         commands = new RuntimeCommandService(null, null, sessionCommands, viewRepository, null, journal, null,
-                codec, coordinator, null, null, mapper, null, null, null, mock(OpenSandboxLifecycleManager.class));
+                codec, coordinator, null, null, mapper, null, null, mock(OpenSandboxLifecycleManager.class));
         when(transactions.execute(any())).thenAnswer(inv ->
                 inv.<TransactionCallback<?>>getArgument(0).doInTransaction(new SimpleTransactionStatus()));
         subagents = new SubagentTaskDispatcher(new SupervisorProperties(), tasks, null, sessionCommands, coordinator,
@@ -209,6 +209,50 @@ public class AsyncServiceJobEngineTest {
                 checkpoint.workflowState(), "last", null, null, List.of(),
                 new PendingAsyncJob("reply", "call", "LongLookup", mapper.createObjectNode().put("n", 1))));
         sql.commit();
+    }
+
+    @Test
+    void workspaceOnlyPublishesSuccessfulRunsAndSupervisorDocuments() {
+        var report = new JngTaskArtifactEntity();
+        report.setId("art-report");
+        report.setConversationId("c");
+        report.setTaskSessionId("s");
+        report.setRunId("r");
+        report.setArtifactType("REPORT_PDF");
+        report.setFileName("report.pdf");
+        report.setArchiveRelPath("report.pdf");
+        tasks.insertArtifact(report);
+        var doc = new JngTaskArtifactEntity();
+        doc.setId("art-doc");
+        doc.setConversationId("c");
+        doc.setTaskSessionId("supervisor");
+        doc.setArtifactType("SUPERVISOR_DOC");
+        doc.setFileName("summary.md");
+        doc.setArchiveRelPath("summary.md");
+        tasks.insertArtifact(doc);
+
+        // 挂起、停止和失败时，旧索引不能通过列表或产物 ID 访问。
+        var session = sessions.selectById("s");
+        for (String status : List.of(RecordStatus.WAITING_ASYNC_JOB, RecordStatus.STOPPED, RecordStatus.FAILED)) {
+            session.setStatus(status);
+            sessions.updateById(session);
+            assertEquals(List.of("art-doc"), tasks.listArtifactsByConversation("c").stream()
+                    .map(JngTaskArtifactEntity::getId).toList());
+            assertTrue(tasks.listArtifactsByTask("s").isEmpty());
+            assertTrue(tasks.findOwnedArtifact("art-report", "c", "op").isEmpty());
+        }
+        session.setStatus(RecordStatus.SUCCEEDED);
+        sessions.updateById(session);
+        var run = runs.selectById("r");
+        run.setStatus(RecordStatus.FAILED);
+        runs.updateById(run);
+        assertTrue(tasks.listArtifactsByTask("s").isEmpty());
+        run.setStatus(RecordStatus.SUCCEEDED);
+        runs.updateById(run);
+        assertEquals(2, tasks.listArtifactsByConversation("c").size());
+        assertEquals("report.pdf", tasks.listArtifactsByTask("s").get(0).getFileName());
+        assertTrue(tasks.findOwnedArtifact("art-report", "c", "op").isPresent());
+        assertTrue(tasks.findOwnedArtifact("art-report", "other", "op").isEmpty());
     }
 
     @AfterEach

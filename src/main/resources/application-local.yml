@@ -70,7 +70,9 @@ platform:
     system-prompt-skill-name: ${PLATFORM_SUPERVISOR_PROMPT_SKILL:supervisor-system-prompt}
     # 外网本地回归环境白名单（保留白名单配置项，新增子智能体按需追加至此）
     allowed-subagents:
-      - risk-patrol-analyst
+      # 回滚为旧版 v1 只需取消下行注释并注释 agent-risk-patrol-analyst-v2
+      # - risk-patrol-analyst
+      - agent-risk-patrol-analyst-v2
       - python-sandbox-runner
     concurrency:
       per-conversation: 2

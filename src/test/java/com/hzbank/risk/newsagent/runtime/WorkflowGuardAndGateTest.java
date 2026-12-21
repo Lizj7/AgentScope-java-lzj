@@ -581,7 +581,7 @@ class WorkflowGuardAndGateTest {
         var view = mock(AgentSessionView.class);
         when(queries.findById("session")).thenReturn(Optional.of(view));
         var service = new RuntimeCommandService(null, configuration, commands, queries, null, journal,
-                null, codec, coordinator, runtime, null, mapper, null, mock(ChatRepository.class), null, null);
+                null, codec, coordinator, runtime, null, mapper, null, mock(ChatRepository.class), null);
         var failed = new LockedSession("session", "fixture", RecordStatus.FAILED, "last", "go",
                 result.stateJson(), checkpoint.workflowSpec(), result.workflowStateJson(), binding, null);
         when(commands.lockSession("session")).thenReturn(Optional.of(failed));
@@ -730,7 +730,7 @@ class WorkflowGuardAndGateTest {
                         mapper.valueToTree(WorkflowState.initial("first")), binding, null));
         var service = new RuntimeCommandService(null, configuration, commands, queries, null, journal,
                 null, codec, mock(SessionExecutionCoordinator.class), null, null, mapper, null,
-                chatRepository, null, null);
+                chatRepository, null);
         assertSame(view, service.retrySession("session"));
         verify(commands).checkpoint(eq(failed), eq("run-2"), any(), eq("conv-from-session"), any());
     }

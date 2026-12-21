@@ -7,7 +7,7 @@ import TaskBoardView from './TaskBoardView.vue'
 import { useTaskStagesAndCot } from '@/composables/sessions/useTaskStagesAndCot'
 import { useWorkspaceFilePreview } from '@/composables/sessions/useWorkspaceFilePreview'
 import { useTaskElapsedTimer } from '@/composables/sessions/useTaskElapsedTimer'
-import { isActiveTaskStatus } from '@/composables/sessions/asyncJobUtils'
+import { getTaskBoardCategory } from '@/composables/sessions/sessionTaskUtils'
 import {
   clampBoardHeightRatio,
   maxBoardHeightRatioForHeight,
@@ -67,6 +67,7 @@ const {
 const {
   workspaceExpanded,
   fileScope,
+  availableFiles,
   currentTaskFiles,
   supervisorFiles,
   visibleFiles,
@@ -88,15 +89,7 @@ const {
 const mailDialogRef = ref(null)
 const mailContext = ref({ source: 'workspace', task: null, files: null })
 
-const canSendWorkspaceMail = computed(() => {
-  if (!visibleFiles.value.length) {
-    return false
-  }
-  if (fileScope.value === 'current' && isActiveTaskStatus(props.task?.status)) {
-    return false
-  }
-  return true
-})
+const canSendWorkspaceMail = computed(() => visibleFiles.value.length > 0)
 
 const activeMailTask = computed(() =>
   mailContext.value.source === 'board' && mailContext.value.task
@@ -284,7 +277,7 @@ const { elapsedDisplay } = useTaskElapsedTimer({
             :filter="boardFilter"
             :expanded="boardExpanded"
             :task-meta-map="taskMetaMap"
-            :workspace-files="workspaceFiles"
+            :workspace-files="availableFiles"
             :retrying-task-id="retryingTaskId"
             :tool-name-map="toolNameMap"
             :stage-name-map="stageNameMap"
@@ -558,7 +551,7 @@ const { elapsedDisplay } = useTaskElapsedTimer({
                 汇总 ({{ supervisorFiles.length }})
               </button>
               <button type="button" :class="{ active: fileScope === 'all' }" @click="fileScope = 'all'">
-                全部 ({{ workspaceFiles.length }})
+                全部 ({{ availableFiles.length }})
               </button>
             </div>
           </div>
@@ -585,8 +578,8 @@ const { elapsedDisplay } = useTaskElapsedTimer({
         <div v-show="workspaceExpanded" class="wb-dock-body">
           <div v-if="!visibleFiles.length" class="wb-empty-state is-compact">
             {{
-              isActiveTaskStatus(task.status)
-                ? '产物（PDF / Excel / Markdown）生成后将固定在此，点击可预览或下载。'
+              fileScope === 'current' && getTaskBoardCategory(task.status) !== 'succeeded'
+                ? '任务成功完成后才会生成产物。'
                 : '当前范围暂无产物文件。'
             }}
           </div>

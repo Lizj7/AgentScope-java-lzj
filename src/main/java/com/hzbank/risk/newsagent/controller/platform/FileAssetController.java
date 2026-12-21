@@ -3,6 +3,7 @@ package com.hzbank.risk.newsagent.controller.platform;
 import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.hzbank.risk.newsagent.common.platform.constant.ErrorMessages;
+import com.hzbank.risk.newsagent.common.platform.constant.RecordStatus;
 import com.hzbank.risk.newsagent.common.platform.exception.ApiRequestException;
 import com.hzbank.risk.newsagent.common.platform.exception.ResourceNotFoundException;
 import com.hzbank.risk.newsagent.entity.platform.JngAgentSessionEntity;
@@ -80,7 +81,7 @@ public class FileAssetController {
     }
 
     /**
-     * 按会话 ID 预览该会话下所有文件资产，以文件夹结构返回。
+     * 按会话 ID 预览成功任务和主控的文件资产，以文件夹结构返回。
      *
      * <p>逻辑：
      * <ol>
@@ -94,7 +95,8 @@ public class FileAssetController {
      * @return key 为翻译后的会话标题（文件夹名），value 为该文件夹下所有文件信息列表
      */
     @GetMapping("/fileList")
-    public Map<String, List<Map<String, Object>>> listConversationFileAssets(@RequestParam("conversationId") String conversationId) {
+    public Map<String, List<Map<String, Object>>> listConversationFileAssets(
+            @RequestParam("conversationId") String conversationId) {
         if (StrUtil.isBlank(conversationId)) {
             throw new ApiRequestException(
                     HttpStatus.BAD_REQUEST, ErrorMessages.MISSING_OR_EMPTY_REQUIRED_PARAMETER_PATH);
@@ -128,7 +130,9 @@ public class FileAssetController {
 
         for (JngFileAssetEntity asset : fileAssets) {
             String sessionId = asset.getSessionId();
-            if (StrUtil.isBlank(sessionId)) {
+            JngAgentSessionEntity session = sessionIdToSessionMap.get(sessionId);
+            if (!"supervisor".equals(sessionId)
+                    && (session == null || !RecordStatus.SUCCEEDED.equals(session.getStatus()))) {
                 continue;
             }
 

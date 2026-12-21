@@ -42,11 +42,15 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -121,7 +125,7 @@ class RunArchiveMarkdownTest {
     }
 
     @Test
-    void retryRefreshesWorkspaceAndRetainsBothRunArchives(@TempDir Path tempDir) throws Exception {
+    void retryPublishesOnlySuccessfulRunAndKeepsHistoricalArchive(@TempDir Path tempDir) throws Exception {
         JngAgentSessionMapper sessions = mock(JngAgentSessionMapper.class);
         JngAgentStageResultMapper stages = mock(JngAgentStageResultMapper.class);
         JngFileAssetMapper assets = mock(JngFileAssetMapper.class);
@@ -140,18 +144,28 @@ class RunArchiveMarkdownTest {
 
         AgentSessionSummaryProjection summary = new AgentSessionSummaryProjection();
         summary.setTitle("恒大事件");
-        summary.setStatus("failed");
         when(sessions.findSummaryById("sess-1", null)).thenReturn(List.of(summary));
-        when(titles.generateCompactFileName("恒大事件")).thenReturn("首次标题", "不同标题");
         JngAgentStageResultEntity stage = new JngAgentStageResultEntity();
         stage.setStageName("结果产出");
         stage.setSummary("首次失败");
         when(stages.selectList(any())).thenReturn(List.of(stage));
-        service.archiveSync("sess-1", "run-failed", "op01", "conv-1");
+        for (String status : List.of("failed", "stopped", "cancelled", "running", "queued",
+                "waiting_async_job", "waiting_human")) {
+            summary.setStatus(status);
+            service.archiveSync("sess-1", "run-" + status, "op01", "conv-1");
+        }
+        verifyNoInteractions(assets, titles, stages, reports, customers);
+        verify(tasks, never()).insertArtifact(any());
+        assertFalse(Files.exists(workspace));
+        assertFalse(Files.exists(archives));
 
-        ArgumentCaptor<JngFileAssetEntity> initial = ArgumentCaptor.forClass(JngFileAssetEntity.class);
-        verify(assets, times(3)).insert(initial.capture());
-        when(assets.selectOne(any())).thenReturn(initial.getAllValues().get(0));
+        // 模拟升级前的失败归档，重试复用原文件名，原始归档仍保留。
+        Path original = archives.resolve("old/首次标题_分析过程.md");
+        Files.createDirectories(original.getParent());
+        Files.writeString(original, "首次失败");
+        JngFileAssetEntity previous = new JngFileAssetEntity();
+        previous.setRelativePath(original.getFileName().toString());
+        when(assets.selectOne(any())).thenReturn(previous);
         when(assets.update(any())).thenReturn(1);
         when(tasks.hasArchivedArtifact("sess-1", "ANALYSIS")).thenReturn(true);
         when(tasks.hasArchivedArtifactForRun("sess-1", "run-retry", "ANALYSIS")).thenReturn(false, true);
@@ -171,29 +185,20 @@ class RunArchiveMarkdownTest {
         service.archiveSync("sess-1", "run-retry", "op01", "conv-1");
         service.archiveSync("sess-1", "run-retry", "op01", "conv-1");
 
-        verify(titles).generateCompactFileName("恒大事件");
-        verify(assets, times(3)).insert(any(JngFileAssetEntity.class));
-        verify(assets, times(6)).update(any());
+        verifyNoInteractions(titles);
+        verify(assets, times(3)).update(any());
         ArgumentCaptor<JngTaskArtifactEntity> records = ArgumentCaptor.forClass(JngTaskArtifactEntity.class);
-        verify(tasks, times(6)).insertArtifact(records.capture());
+        verify(tasks, times(3)).insertArtifact(records.capture());
         List<JngTaskArtifactEntity> all = records.getAllValues();
         Path output = workspace.resolve("op01/conv-1/tasks/sess-1/output");
-        for (int i = 0; i < 3; i++) {
-            JngTaskArtifactEntity old = all.get(i);
-            JngTaskArtifactEntity current = all.get(i + 3);
-            assertEquals("run-failed", old.getRunId());
+        for (JngTaskArtifactEntity current : all) {
             assertEquals("run-retry", current.getRunId());
-            assertEquals(old.getFileName(), current.getFileName());
-            Path original = archives.resolve(old.getArchiveRelPath());
             Path latest = archives.resolve(current.getArchiveRelPath());
-            assertTrue(Files.mismatch(original, latest) >= 0);
             assertEquals(-1L, Files.mismatch(latest, output.resolve(current.getFileName())));
         }
+        assertEquals("首次失败", Files.readString(original));
         assertTrue(Files.readString(output.resolve("首次标题_分析过程.md")).contains("命中 2 户"));
-        Path oldList = archives.resolve(all.get(2).getArchiveRelPath());
-        try (XSSFWorkbook old = new XSSFWorkbook(Files.newInputStream(oldList));
-                XSSFWorkbook current = new XSSFWorkbook(Files.newInputStream(output.resolve("首次标题_排查名单.xlsx")))) {
-            assertEquals(0, old.getSheetAt(0).getLastRowNum());
+        try (XSSFWorkbook current = new XSSFWorkbook(Files.newInputStream(output.resolve("首次标题_排查名单.xlsx")))) {
             assertEquals(2, current.getSheetAt(0).getLastRowNum());
             assertEquals("0002", current.getSheetAt(0).getRow(2).getCell(2).getStringCellValue());
         }
@@ -204,7 +209,30 @@ class RunArchiveMarkdownTest {
         ReflectionTestUtils.setField(files, "workspaceRoot", tempDir.resolve("missing").toString());
         var items = files.listUnifiedWorkspaceFiles("op01", "conv-1");
         assertEquals(3, items.size());
-        assertTrue(items.stream().anyMatch(item -> item.target().equals("artifact:" + all.get(5).getId())));
+        assertTrue(items.stream().anyMatch(item -> item.target().equals("artifact:" + all.get(2).getId())));
+    }
+
+    @Test
+    void stoppedTaskHidesExistingOutputAndRejectsDirectReads(@TempDir Path root) throws Exception {
+        var tasks = mock(SupervisorTaskRepository.class);
+        var session = new JngAgentSessionEntity();
+        session.setId("sess-1");
+        session.setStatus("stopped");
+        when(tasks.listSessionsByConversation("conv-1")).thenReturn(List.of(session));
+        when(tasks.findOwnedSession("sess-1", "conv-1", "op01")).thenReturn(Optional.of(session));
+        var files = new SupervisorWorkspaceService(tasks, null, new NasTextWriter());
+        ReflectionTestUtils.setField(files, "workspaceRoot", root.toString());
+        String target = "tasks/sess-1/output/old.pdf";
+        Path old = root.resolve("op01/conv-1").resolve(target);
+        Files.createDirectories(old.getParent());
+        Files.writeString(old, "old");
+
+        assertTrue(files.listUnifiedWorkspaceFiles("op01", "conv-1").isEmpty());
+        assertEquals(List.of(), files.listWorkspaceFiles("op01", "conv-1").get("task_output_files"));
+        assertThrows(IllegalArgumentException.class, () -> files.downloadFile("op01", "conv-1", target));
+        assertTrue(Files.exists(old));
+        session.setStatus("succeeded");
+        assertEquals(target, files.listUnifiedWorkspaceFiles("op01", "conv-1").get(0).target());
     }
 
     @Test
@@ -338,8 +366,11 @@ class RunArchiveMarkdownTest {
         }
 
         // 验证 SupervisorWorkspaceService 可直接提取 .xlsx 文本内容
+        var session = new JngAgentSessionEntity();
+        session.setId("sess-1");
+        session.setStatus("succeeded");
         when(supervisorTaskRepository.findOwnedSession("sess-1", "conv-1", "op01"))
-                .thenReturn(Optional.of(new JngAgentSessionEntity()));
+                .thenReturn(Optional.of(session));
         SupervisorWorkspaceService workspaceService =
                 new SupervisorWorkspaceService(supervisorTaskRepository, fileAssetMapper, nasTextWriter);
         ReflectionTestUtils.setField(workspaceService, "workspaceRoot", workspaceRoot.toString());

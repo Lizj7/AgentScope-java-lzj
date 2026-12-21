@@ -1,6 +1,7 @@
 package com.hzbank.risk.newsagent.service.platform;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.hzbank.risk.newsagent.common.platform.constant.RecordStatus;
 import com.hzbank.risk.newsagent.entity.platform.JngAgentSessionEntity;
 import com.hzbank.risk.newsagent.entity.platform.JngFileAssetEntity;
 import com.hzbank.risk.newsagent.entity.platform.JngTaskArtifactEntity;
@@ -114,6 +115,9 @@ public class SupervisorWorkspaceService {
         Path tasksRoot = resolveConversationTasksRoot(operNo, conversationId);
         if (Files.isDirectory(tasksRoot)) {
             for (JngAgentSessionEntity session : supervisorTaskRepository.listSessionsByConversation(conversationId)) {
+                if (!RecordStatus.SUCCEEDED.equals(session.getStatus())) {
+                    continue;
+                }
                 Path outputDir = tasksRoot.resolve(sanitizeSegment(session.getId())).resolve("output").normalize();
                 if (!outputDir.startsWith(tasksRoot) || !Files.isDirectory(outputDir)) {
                     continue;
@@ -351,6 +355,9 @@ public class SupervisorWorkspaceService {
         if (Files.isDirectory(tasksRoot)) {
             for (JngAgentSessionEntity session :
                     supervisorTaskRepository.listSessionsByConversation(conversationId)) {
+                if (!RecordStatus.SUCCEEDED.equals(session.getStatus())) {
+                    continue;
+                }
                 Path outputDir =
                         tasksRoot.resolve(sanitizeSegment(session.getId())).resolve("output").normalize();
                 if (!outputDir.startsWith(tasksRoot) || !Files.isDirectory(outputDir)) {
@@ -565,6 +572,7 @@ public class SupervisorWorkspaceService {
             String relFile = parts[3];
             supervisorTaskRepository
                     .findOwnedSession(sessionId, conversationId, operNo)
+                    .filter(session -> RecordStatus.SUCCEEDED.equals(session.getStatus()))
                     .orElseThrow(() -> new IllegalArgumentException("无权访问目标子任务输出目录: " + sessionId));
             Path outputRoot =
                     resolveConversationTasksRoot(operNo, conversationId)

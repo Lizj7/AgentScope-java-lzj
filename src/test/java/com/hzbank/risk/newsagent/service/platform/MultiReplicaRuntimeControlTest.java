@@ -184,6 +184,28 @@ class MultiReplicaRuntimeControlTest {
     }
 
     @Test
+    void coordinatorArchivesOnlySuccessfulCheckpoints() {
+        var runtime = mock(AgentScopeRuntime.class);
+        var journal = mock(RuntimeJournalService.class);
+        var archive = mock(RunArchiveService.class);
+        var coordinator = new SessionExecutionCoordinator(
+                Runnable::run, mock(TaskScheduler.class), runtime, journal, new PlatformProperties(),
+                archive, mock(ApplicationEventPublisher.class));
+        var checkpoint = new RuntimeCheckpoint(
+                "sess", "run", "agent", "conv", "op", "input", null, null, null, null, null);
+        when(journal.claimExecution(checkpoint)).thenReturn(true);
+        when(runtime.registeringExecute(eq(checkpoint), any()))
+                .thenThrow(new IllegalStateException("failed"))
+                .thenReturn(new RuntimeResult(RecordStatus.SUCCEEDED, null, null, null, "done", null, null, List.of()));
+
+        coordinator.submitCheckpointAsync(checkpoint);
+        verify(journal).fail(checkpoint, "failed");
+        verify(archive, never()).archiveSync(any(), any(), any(), any());
+        coordinator.submitCheckpointAsync(checkpoint);
+        verify(archive).archiveSync("sess", "run", "op", "conv");
+    }
+
+    @Test
     void heartbeatFailureTriggersLocalAgentInterrupt() {
         TaskExecutor directExecutor = Runnable::run;
         TaskScheduler scheduler = mock(TaskScheduler.class);
@@ -235,7 +257,7 @@ class MultiReplicaRuntimeControlTest {
         coordinator.submitCheckpointAsync(checkpoint);
 
         verify(mockAgent).interrupt("platform", "sess-hb");
-        verify(archiveService).archiveSync("sess-hb", "run-hb", "op01", "conv-1");
+        verify(archiveService, never()).archiveSync("sess-hb", "run-hb", "op01", "conv-1");
     }
 
     @Test
@@ -283,7 +305,6 @@ class MultiReplicaRuntimeControlTest {
         // 2. RuntimeCommandService.stopSession
         SessionCommandRepository sessionCmdRepo = mock(SessionCommandRepository.class);
         SessionQueryRepository sessionQueryRepo = mock(SessionQueryRepository.class);
-        RunArchiveService archiveService = mock(RunArchiveService.class);
         LockedSession locked =
                 new LockedSession(
                         "sess-cross-2",
@@ -297,7 +318,6 @@ class MultiReplicaRuntimeControlTest {
                         null,
                         "op01",
                         "conv-2");
-        when(sessionCmdRepo.findLatestRunId("sess-cross-2")).thenReturn("run-2");
         when(sessionCmdRepo.lockSession("sess-cross-2")).thenReturn(Optional.of(locked));
         when(journalService.stopSession("sess-cross-2")).thenReturn("sbx-remote-002");
         when(sessionQueryRepo.findById("sess-cross-2"))
@@ -319,13 +339,11 @@ class MultiReplicaRuntimeControlTest {
                         new ObjectMapper(),
                         null,
                         null,
-                        archiveService,
                         lifecycleManager);
 
         cmdService.stopSession("sess-cross-2");
 
         verify(lifecycleManager).killSandboxQuietly("sbx-remote-002");
-        verify(archiveService).archive("sess-cross-2", "run-2", "op01", "conv-2");
     }
 
     @Test
@@ -407,6 +425,7 @@ class MultiReplicaRuntimeControlTest {
         NasTextWriter writer = mock(NasTextWriter.class);
         AgentSessionSummaryProjection summary = new AgentSessionSummaryProjection();
         summary.setTitle("恒大事件");
+        summary.setStatus(RecordStatus.SUCCEEDED);
         when(sessions.findSummaryById("sess-1", null)).thenReturn(List.of(summary));
         when(tasks.hasArchivedArtifactForRun("sess-1", "run-2", "ANALYSIS"))
                 .thenReturn(false, true);

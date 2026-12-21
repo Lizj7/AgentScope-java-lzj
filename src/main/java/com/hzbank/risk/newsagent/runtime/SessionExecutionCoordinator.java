@@ -221,14 +221,12 @@ public class SessionExecutionCoordinator {
 
     /**
      * 【异步执行】由 {@code agentRuntimeExecutor} 执行检查点，运行期间由调度器定时续租。
-     * 记录运行结果后取消心跳。成功、失败或停止时，在当前工作线程同步执行 NAS 归档。
+     * 记录运行结果后取消心跳。仅成功完成的任务在当前工作线程同步执行 NAS 归档。
      * 最后释放执行槽位并发布 {@code SubagentSlotReleasedEvent}。
      */
     private void runCheckpointExecution(RuntimeCheckpoint checkpoint) {
         String sessionId = checkpoint.sessionId();
         ScheduledFuture<?> heartbeat = null;
-        // 终态跟踪：finish 分支取 result.status()（SUCCEEDED/FAILED/STOPPED/WAITING_HUMAN），
-        // fail 分支固定为 FAILED。在 finally 中据此触发 NAS 归档（releaseExecutionSlot 之前，operNo/conversationId 仍有效）。
         String terminalStatus = null;
         String finalStage = null;
         long startNanos = System.nanoTime();
@@ -273,7 +271,9 @@ public class SessionExecutionCoordinator {
             LOGGER.info("[执行协调] 子任务执行结束 terminalStatus={} finalStage={} costMs={}",
                     terminalStatus == null ? RecordStatus.FAILED : terminalStatus,
                     finalStage == null ? "-" : finalStage, LogSupport.costMs(startNanos));
-            triggerArchiveIfTerminal(checkpoint, terminalStatus);
+            if (RecordStatus.SUCCEEDED.equals(terminalStatus)) {
+                archiveSuccessfulRun(checkpoint);
+            }
             releaseExecutionSlot(sessionId);
             if (RecordStatus.WAITING_ASYNC_JOB.equals(terminalStatus)) {
                 eventPublisher.publishEvent(new AsyncServiceJobQueuedEvent(sessionId));
@@ -285,19 +285,8 @@ public class SessionExecutionCoordinator {
         }
     }
 
-    /**
-     * 【同步触发】
-     * 终态归档触发：仅 succeeded/failed/stopped 三态触发，WAITING_HUMAN/running 不触发。
-     * 在释放执行槽位前同步完成过程文件与 PDF 报告归档，确保数据状态一致性；失败仅记日志，绝不影响主流程。
-     */
-    private void triggerArchiveIfTerminal(RuntimeCheckpoint checkpoint, String status) {
-        boolean terminal =
-                RecordStatus.SUCCEEDED.equals(status)
-                        || RecordStatus.FAILED.equals(status)
-                        || RecordStatus.STOPPED.equals(status);
-        if (!terminal) {
-            return;
-        }
+    /** 在释放执行槽位前同步归档成功任务，归档异常不影响槽位释放。 */
+    private void archiveSuccessfulRun(RuntimeCheckpoint checkpoint) {
         try {
             runArchiveService.archiveSync(
                     checkpoint.sessionId(),
@@ -306,8 +295,8 @@ public class SessionExecutionCoordinator {
                     checkpoint.conversationId());
         } catch (RuntimeException e) {
             LOGGER.warn(
-                    "[产物归档] 终态同步归档失败（不影响主流程） sessionId={} status={}",
-                    checkpoint.sessionId(), status, e);
+                    "[产物归档] 成功任务归档失败（不影响主流程） sessionId={} runId={}",
+                    checkpoint.sessionId(), checkpoint.runId(), e);
         }
     }
 

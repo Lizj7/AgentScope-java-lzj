@@ -388,15 +388,12 @@ public class SupervisorTaskRepository {
         return entity;
     }
 
-    /** 查询指定对话下的全部归档产物（按创建时间升序）。 */
+    /** 查询指定对话下的可见归档产物（按创建时间升序）。 */
     public List<JngTaskArtifactEntity> listArtifactsByConversation(String conversationId) {
         if (conversationId == null || conversationId.isBlank()) {
             return List.of();
         }
-        return artifactMapper.selectList(
-                new LambdaQueryWrapper<JngTaskArtifactEntity>()
-                        .eq(JngTaskArtifactEntity::getConversationId, conversationId)
-                        .orderByAsc(JngTaskArtifactEntity::getCreatedAt));
+        return artifactMapper.listVisibleByConversation(conversationId);
     }
 
     /** 判断指定子任务是否已存在某类受控归档产物（用于跨副本幂等归档去重）。 */
@@ -418,15 +415,12 @@ public class SupervisorTaskRepository {
         return count != null && count > 0;
     }
 
-    /** 查询指定子任务下的全部归档产物。 */
+    /** 查询指定子任务下的可见归档产物。 */
     public List<JngTaskArtifactEntity> listArtifactsByTask(String taskSessionId) {
         if (taskSessionId == null || taskSessionId.isBlank()) {
             return List.of();
         }
-        return artifactMapper.selectList(
-                new LambdaQueryWrapper<JngTaskArtifactEntity>()
-                        .eq(JngTaskArtifactEntity::getTaskSessionId, taskSessionId)
-                        .orderByAsc(JngTaskArtifactEntity::getCreatedAt));
+        return artifactMapper.listVisibleByTask(taskSessionId);
     }
 
     /** 按产物主键查询并校验归属当前操作员与对话。 */
@@ -435,7 +429,7 @@ public class SupervisorTaskRepository {
         if (artifactId == null || artifactId.isBlank()) {
             return Optional.empty();
         }
-        JngTaskArtifactEntity entity = artifactMapper.selectById(artifactId);
+        JngTaskArtifactEntity entity = artifactMapper.findVisibleById(artifactId);
         if (entity == null) {
             return Optional.empty();
         }

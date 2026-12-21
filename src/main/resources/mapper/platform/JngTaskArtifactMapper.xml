@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hzbank.risk.newsagent.mapper.platform.JngTaskArtifactMapper">
+
+    <!-- 重试成功后仍排除失败运行的旧产物。未记录 run_id 的历史归档按会话状态判断。 -->
+    <sql id="visibleArtifacts">
+        SELECT a.*
+        FROM jng_task_artifact a
+        LEFT JOIN jng_agent_session s ON s.id = a.task_session_id
+        LEFT JOIN jng_agent_run r ON r.id = a.run_id AND r.session_id = s.id
+        WHERE (a.task_session_id = 'supervisor'
+            OR (s.status = 'succeeded' AND (a.run_id IS NULL OR r.status = 'succeeded')))
+    </sql>
+
+    <select id="listVisibleByConversation" resultType="com.hzbank.risk.newsagent.entity.platform.JngTaskArtifactEntity">
+        <include refid="visibleArtifacts"/>
+        AND a.conversation_id = #{conversationId}
+        ORDER BY a.created_at
+    </select>
+
+    <select id="listVisibleByTask" resultType="com.hzbank.risk.newsagent.entity.platform.JngTaskArtifactEntity">
+        <include refid="visibleArtifacts"/>
+        AND a.task_session_id = #{taskSessionId}
+        ORDER BY a.created_at
+    </select>
+
+    <select id="findVisibleById" resultType="com.hzbank.risk.newsagent.entity.platform.JngTaskArtifactEntity">
+        <include refid="visibleArtifacts"/>
+        AND a.id = #{id}
+    </select>
+
+</mapper>

@@ -9,6 +9,7 @@ import com.hzbank.risk.newsagent.util.MdcUtils;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hzbank.risk.newsagent.common.platform.constant.RecordStatus;
 import com.hzbank.risk.newsagent.entity.platform.BsgNewsPatrolCustomersEntity;
 import com.hzbank.risk.newsagent.entity.platform.BsgNewsPatrolReportEntity;
 import com.hzbank.risk.newsagent.entity.platform.JngAgentRunEventEntity;
@@ -46,7 +47,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 运行产物归档服务：会话终态（succeeded/failed/stopped）落库后，按四级 NAS 目录约定
+ * 运行产物归档服务：仅在会话成功（succeeded）落库后，按四级 NAS 目录约定
  * 输出压缩短标题命名的分析过程 Markdown（`.md`）、终态 PDF 报告（含分析总结 + 排查客户名单）
  * 及终态排查名单 Excel（`.xlsx`），并受控归档至 {@code archives/artifacts/} 且登记到 {@code jng_file_asset}。
  *
@@ -104,7 +105,7 @@ public class RunArchiveService {
 
     /**
      * 【异步执行 | @Async 线程池: nasArchiveExecutor】
-     * 会话终态 NAS 归档入口（供人工停止等非执行线程场景异步触发）。
+     * 成功会话 NAS 归档入口。
      */
     @Async("nasArchiveExecutor")
     public void archive(String sessionId, String operNo, String conversationId) {
@@ -113,7 +114,7 @@ public class RunArchiveService {
 
     /**
      * 【异步执行 | @Async 线程池: nasArchiveExecutor】
-     * 指定运行记录 ID 的会话终态 NAS 归档入口。
+     * 指定运行记录 ID 的成功会话 NAS 归档入口。
      */
     @Async("nasArchiveExecutor")
     public void archive(String sessionId, String runId, String operNo, String conversationId) {
@@ -122,7 +123,7 @@ public class RunArchiveService {
 
     /**
      * 【同步执行】
-     * 会话终态 NAS 归档入口（兼容未传入 runId 的历史调用方）。
+     * 成功会话 NAS 归档入口（兼容未传入 runId 的历史调用方）。
      */
     public void archiveSync(String sessionId, String operNo, String conversationId) {
         archiveSync(sessionId, null, operNo, conversationId);
@@ -130,7 +131,7 @@ public class RunArchiveService {
 
     /**
      * 【同步执行】
-     * 会话终态 NAS 归档入口。由 SessionExecutionCoordinator（succeeded/failed/interrupt-stopped）
+     * 成功会话 NAS 归档入口。由 SessionExecutionCoordinator
      * 在释放计算槽位前同步触发，保证任务到达终态时分析过程与 PDF/Excel 报告已完整落库；
      * 内部按 (sessionId, runId) 做进程级与跨副本幂等去重，异常仅记日志不回抛主流程。
      */
@@ -172,6 +173,10 @@ public class RunArchiveService {
             // 1. 聚合查询会话、阶段产物与跨运行的推理事件（锁外只读，避免拉长数据库锁持有时间）
             List<AgentSessionSummaryProjection> sessions = sessionMapper.findSummaryById(sessionId, null);
             AgentSessionSummaryProjection sessionSummary = sessions.isEmpty() ? null : sessions.get(0);
+            // 手动停止可能先于运行结果落库，过期的成功回调不能生成产物。
+            if (sessionSummary == null || !RecordStatus.SUCCEEDED.equals(sessionSummary.getStatus())) {
+                return;
+            }
             List<JngAgentStageResultEntity> stages =
                     stageResultMapper.selectList(
                             new LambdaQueryWrapper<JngAgentStageResultEntity>()
@@ -193,7 +198,7 @@ public class RunArchiveService {
                     resolveArchiveArtifactPath(sessionId, operNo, resolvedConversationId, artifactId, mdFileName);
             byte[] mdBytes = processMarkdown.getBytes(StandardCharsets.UTF_8);
 
-            // 3. 在会话行锁保护下二次确认未归档，防止双副本并发停止 + 终态写重 NAS 文件与产物索引
+            // 3. 在会话行锁保护下二次确认未归档，防止双副本重复写入 NAS 文件与产物索引
             boolean claimedAndPersisted =
                     persistAnalysisArchiveIdempotently(
                             sessionId,

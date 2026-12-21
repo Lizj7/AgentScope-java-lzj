@@ -2,6 +2,7 @@ import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { fetchWorkspaceFilePreviewUrl, downloadWorkspaceFile } from '@/apis/agent'
 import { formatFileSize, fileBadge } from '@/utils/fileHelper'
+import { getTaskBoardCategory } from './sessionTaskUtils'
 
 /**
  * 工作区产物筛选、预览弹窗与下载（单一职责）：
@@ -17,24 +18,34 @@ export function useWorkspaceFilePreview(props) {
   const previewError = ref('')
   const previewUrl = ref('')
 
+  // 看板与文件清单独立刷新，旧清单中的未完成任务文件不能进入计数、预览或邮件。
+  const availableFiles = computed(() => {
+    const completed = new Set(
+      props.allTasks.filter((task) => getTaskBoardCategory(task.status) === 'succeeded')
+        .map((task) => task.id)
+    )
+    return props.workspaceFiles.filter((file) =>
+      file.sessionId === 'supervisor' || completed.has(file.sessionId)
+    )
+  })
   const currentTaskFiles = computed(() =>
-    (props.workspaceFiles ?? []).filter((f) => f.sessionId === props.task?.id)
+    availableFiles.value.filter((f) => f.sessionId === props.task?.id)
   )
   const supervisorFiles = computed(() =>
-    (props.workspaceFiles ?? []).filter((f) => f.sessionId === 'supervisor')
+    availableFiles.value.filter((f) => f.sessionId === 'supervisor')
   )
   const visibleFiles = computed(() => {
     if (fileScope.value === 'supervisor') {
       return supervisorFiles.value
     }
     if (fileScope.value === 'all') {
-      return props.workspaceFiles ?? []
+      return availableFiles.value
     }
     return currentTaskFiles.value
   })
   const showScopeSwitch = computed(
     () =>
-      (props.workspaceFiles?.length || 0) > 0 &&
+      availableFiles.value.length > 0 &&
       (props.allTasks.length > 1 || supervisorFiles.value.length > 0)
   )
 
@@ -104,6 +115,7 @@ export function useWorkspaceFilePreview(props) {
   return {
     workspaceExpanded,
     fileScope,
+    availableFiles,
     currentTaskFiles,
     supervisorFiles,
     visibleFiles,

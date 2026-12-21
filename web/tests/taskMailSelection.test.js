@@ -190,10 +190,8 @@ test('源码防回归：TaskProgressPanel 顶栏统一发邮件且产物行移�
   assert.match(rowActions, /下载/)
   assert.doesNotMatch(rowActions, /发邮件/)
   assert.doesNotMatch(panelSource, /openFileMailDialog/)
-  assert.match(
-    panelSource,
-    /fileScope\.value === 'current' && isActiveTaskStatus\(props\.task\?\.status\)/
-  )
+  assert.match(panelSource, /:workspace-files="availableFiles"/)
+  assert.match(panelSource, /全部 \(\{\{ availableFiles\.length \}\}\)/)
 })
 
 test('源码防回归：TaskMailDialog 支持多选并默认勾选 PDF/Excel，看板卡片快捷入口保持贯通', () => {

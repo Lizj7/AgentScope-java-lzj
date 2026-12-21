@@ -5,6 +5,7 @@ import MarkdownContent from '../common/MarkdownContent.vue'
 import HumanReviewPanel from './HumanReviewPanel.vue'
 import { stageLabel, workflowErrorText } from '@/utils/display'
 import { ArrowDown, Loading } from '@element-plus/icons-vue'
+import { getTaskBoardCategory } from '@/composables/sessions/sessionTaskUtils'
 import { useAgentTaskCard } from '@/composables/sessions/useAgentTaskCard'
 
 const STAGE_STATUS_LABELS = {
@@ -60,10 +61,11 @@ const inspectBtnLabel = computed(() => {
   if (isShownInWorkbench.value) {
     return '已在右侧展示'
   }
-  if (['running', 'queued', 'waiting_async_job', 'waiting_human'].includes(props.task?.status)) {
-    return '查看进度 →'
+  const category = getTaskBoardCategory(props.task?.status)
+  if (category === 'succeeded') {
+    return '查看成果 →'
   }
-  return '查看成果 →'
+  return category === 'abnormal' ? '查看详情 →' : '查看进度 →'
 })
 </script>
 

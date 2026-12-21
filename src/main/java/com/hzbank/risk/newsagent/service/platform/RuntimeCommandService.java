@@ -88,8 +88,6 @@ public class RuntimeCommandService {
 
     private final ChatRepository chatRepository;
 
-    private final RunArchiveService runArchiveService;
-
     private final OpenSandboxLifecycleManager openSandboxLifecycleManager;
 
     /**
@@ -298,11 +296,8 @@ public class RuntimeCommandService {
     }
 
     /**
-     * 用户手动停止会话：先中断执行线程，再在事务内标记 run/session/interaction 为终止态，
-     * 并在事务提交后异步触发 NAS 归档。
-     *
-     * <p>【事务后置异步回调 | TransactionSynchronization.afterCommit -> @Async("nasArchiveExecutor")】
-     * 若会话无活跃执行（如 waiting_human），仅走 DB 路径标记终态。
+     * 用户手动停止会话，先中断执行线程，再在事务内标记终止态。
+     * 事务提交后通过 afterCommit 回调销毁沙箱，保留阶段记录，不生成任务产物。
      */
     @Transactional
     public AgentSessionView stopSession(String sessionId) {
@@ -326,23 +321,7 @@ public class RuntimeCommandService {
                 "[命令入口] 停止会话 DB 状态更新完成 sessionId={} previousSandboxId={}",
                 sessionId,
                 previousSandboxId);
-        // 事务提交后再销毁 OpenSandbox 容器并触发 NAS 归档，确保 DB stopped 状态先于容器终止对其他副本可见。
-        final String runId = sessionCommandRepository.findLatestRunId(sessionId);
-        final String operNo = session.operNo();
-        String boundConversation = executionCoordinator.findBoundConversationId(sessionId);
-        final String conv =
-                boundConversation != null && !boundConversation.isBlank()
-                        ? boundConversation
-                        : resolveConversationId(session);
-        runAfterTransactionCommit(
-                () -> {
-                    openSandboxLifecycleManager.killSandboxQuietly(previousSandboxId);
-                    try {
-                        runArchiveService.archive(sessionId, runId, operNo, conv);
-                    } catch (RuntimeException e) {
-                        LOGGER.warn("[产物归档] 提交异步归档任务失败 sessionId={}", sessionId, e);
-                    }
-                });
+        runAfterTransactionCommit(() -> openSandboxLifecycleManager.killSandboxQuietly(previousSandboxId));
         return sessionQueryRepository.findById(sessionId).orElseThrow();
     }
 
